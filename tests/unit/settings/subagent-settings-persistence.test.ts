@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { deferred } from '../support/deferred'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
@@ -24,11 +25,6 @@ const selected = {
   ...DEFAULT_SUBAGENT_SETTINGS,
   defaultModel: { provider: 'exact-provider', id: 'exact-model' },
   defaultThinkingLevel: 'high'
-}
-function deferred() {
-  let resolve!: () => void
-  const promise = new Promise<void>((done) => { resolve = done })
-  return { promise, resolve }
 }
 beforeAll(async () => {
   ;({ readFile: actualRead } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises'))
@@ -237,7 +233,7 @@ it.each(['load', 'queued', 'precommit'] as const)('preserves the source when its
   await store.shutdown()
 })
 
-it('rejects the retired UI receipt while preserving successful atomic publication', async () => {
+it('returns the committed settings when the UI retires after publication', async () => {
   let current = true
   const assertCurrent = vi.fn(() => { if (!current) throw new Error('retired owner') })
   mocks.publish.mockImplementationOnce(async (file, value, beforeCommit) => {
@@ -245,7 +241,8 @@ it('rejects the retired UI receipt while preserving successful atomic publicatio
     current = false
   })
   const store = new SubagentSettingsStore(() => path)
-  await expect(store.set(selected, assertCurrent)).rejects.toThrow('retired owner')
+  await expect(store.set(selected, assertCurrent)).resolves.toEqual(selected)
+  expect(assertCurrent).toHaveBeenCalledTimes(3)
   expect(current).toBe(false)
   expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(selected)
   await store.shutdown()

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { constants as bufferConstants } from 'node:buffer'
-import * as fs from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import type { ImageContent } from '../../../shared/types'
 import { decodeImageBase64 } from '../../../shared/tool-images'
@@ -17,14 +16,6 @@ export type NativeAttachmentGuard = () => void
 export type { NativeAttachmentSnapshot } from '../../../shared/desktop-protocol/native-attachments'
 interface Entry { scope: NativeConversationTarget; receipt: NativeAttachmentReceipt; bytes: Uint8Array }
 interface Imported { scope: NativeConversationTarget; receipts: NativeAttachmentReceipt[] }
-const localFiles: ImageInputFileSystem = {
-  realpath: path => fs.realpath(path),
-  lstat: path => fs.lstat(path, { bigint: true }),
-  open: async (path, flags) => {
-    const handle = await fs.open(path, flags)
-    return { stat: () => handle.stat({ bigint: true }), read: (bytes, offset, length, position) => handle.read(bytes, offset, length, position), close: () => handle.close() }
-  }
-}
 function fail(): never { throw new Error('Native attachment operation rejected') }
 function target(value: NativeConversationTarget): NativeConversationTarget {
   const checked = nativeConversationTarget(value)
@@ -44,7 +35,7 @@ export class NativeAttachmentStore {
   private readonly pending = new Set<Promise<unknown>>()
   private readonly entries = new Map<string, Entry>()
   private readonly imported = new Map<string, Imported>()
-  constructor(private readonly owner: object, private readonly files: ImageInputFileSystem = localFiles) {
+  constructor(private readonly owner: object, private readonly files?: ImageInputFileSystem) {
     if (!owner || typeof owner !== 'object') fail()
   }
   private check(owner: object, guard: NativeAttachmentGuard): void {

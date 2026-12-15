@@ -30,8 +30,9 @@ it('commits a catalog preset once, preserving hidden providers outside the snaps
 it('serializes loads and defaults to visible without saving a missing file', async () => {
   const { root, store } = await fixture()
   await Promise.all([store.load(), store.load()])
+  expect(store.getRevision()).toBe(2)
   await store.load()
-  expect(store.getRevision()).toBe(1)
+  expect(store.getRevision()).toBe(3)
   expect(store.disabledProviderIds).toEqual([])
   const model = Object.freeze({ provider: 'openai', id: 'test-model' })
   const models = [model]
@@ -44,19 +45,6 @@ it('serializes loads and defaults to visible without saving a missing file', asy
   expect(await readdir(root)).toEqual([])
 })
 
-it('refuses retired native publication after staging and preserves the prior file', async () => {
-  const { root, path, store } = await fixture()
-  await store.setEnabled('openai', false)
-  const before = await readFile(path, 'utf8')
-  let checks = 0
-  await expect(store.setEnabled('anthropic', false, () => {
-    if (++checks === 3) throw new Error('retired before commit')
-  })).rejects.toThrow('retired before commit')
-  expect(await readFile(path, 'utf8')).toBe(before)
-  expect(await readdir(root)).toEqual(['pion-provider-visibility.json'])
-  expect(store.disabledProviderIds).toEqual(['openai'])
-  await store.shutdown()
-})
 
 it('serializes concurrent changes, persists only disabled IDs, and restores them', async () => {
   const { path, store } = await fixture()
@@ -102,14 +90,8 @@ it('folds duplicate IDs without normalizing their spelling or rewriting during l
 it.each([
   '{broken', 'null', '[]', '{}',
   JSON.stringify({ version: 2, disabledProviderIds: [] }),
-  JSON.stringify({ version: 1, disabledProviderIds: [], extra: true }),
   JSON.stringify({ version: 1, disabledProviderIds: {} }),
-  JSON.stringify({ version: 1, disabledProviderIds: ['OpenAI'] }),
-  JSON.stringify({ version: 1, disabledProviderIds: [' openai'] }),
-  JSON.stringify({ version: 1, disabledProviderIds: ['openai\n'] }),
-  JSON.stringify({ version: 1, disabledProviderIds: ['__proto__'] }),
-  JSON.stringify({ version: 1, disabledProviderIds: ['a'.repeat(129)] }),
-  JSON.stringify({ version: 1, disabledProviderIds: Array(257).fill('openai') })
+  ...['', null, {}, 5].map(id => JSON.stringify({ version: 1, disabledProviderIds: [id] }))
 ])('rejects corrupt/schema-invalid records and never overwrites them: %s', async (content) => {
   const { path, store } = await fixture()
   await writeFile(path, content)
@@ -123,21 +105,32 @@ it.each([
   expect(store.getRevision()).toBe(0)
 })
 
-it('rejects files over 64 KiB before parsing, accepts the exact bound, and blocks writes after a failed read', async () => {
+it('blocks saves after a failed read until explicit reload, preserving unknown fields beyond 64 KiB', async () => {
   const { path, store } = await fixture()
-  const content = JSON.stringify({ version: 1, disabledProviderIds: [] }).padEnd(64 * 1024 + 1, ' ')
-  await writeFile(path, content)
-  await expect(store.load()).rejects.toThrow('64 KiB')
-  await expect(store.setEnabled('openai', false)).rejects.toThrow('64 KiB')
-  expect(await readFile(path, 'utf8')).toBe(content)
-  await writeFile(path, content.slice(0, -1))
-  await expect(store.setEnabled('openai', false)).rejects.toThrow('64 KiB')
+  const source = { version: 1, disabledProviderIds: [], extra: 'x'.repeat(64 * 1024) }
+  await writeFile(path, '{broken')
+  await expect(store.load()).rejects.toThrow(SyntaxError)
+  await expect(store.setEnabled('openai', false)).rejects.toThrow(SyntaxError)
+  expect(await readFile(path, 'utf8')).toBe('{broken')
+  await writeFile(path, JSON.stringify(source))
+  await expect(store.setEnabled('openai', false)).rejects.toThrow(SyntaxError)
   await store.load()
   expect(store.disabledProviderIds).toEqual([])
   await store.setEnabled('openai', false)
+  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ ...source, disabledProviderIds: ['openai'] })
+})
+
+it('round-trips nonempty provider IDs verbatim and coalesces duplicates', async () => {
+  const { path, store } = await fixture()
+  const ids = ['OpenAI', ' openai', 'openai ', 'openai\n', '__proto__', '../auth', 'a'.repeat(129)]
+  await writeFile(path, JSON.stringify({ version: 1, disabledProviderIds: Array(257).fill('openai') }))
+  await store.load()
+  expect(store.disabledProviderIds).toEqual(['openai'])
+  for (const id of ids) await store.setEnabled(id, false)
   const fresh = new ProviderVisibilityStore(path)
   await fresh.load()
-  expect(fresh.disabledProviderIds).toEqual(['openai'])
+  expect(fresh.disabledProviderIds).toEqual([...ids, 'openai'].sort())
+  expect(await fresh.filterModels(ids.map(provider => ({ provider })))).toEqual([])
 })
 
 it('drains admitted operations during shutdown and rejects later work', async () => {
@@ -153,7 +146,7 @@ it('drains admitted operations during shutdown and rejects later work', async ()
 
 it('rejects invalid setter arguments before creating any files or normalizing IDs', async () => {
   const { root, store } = await fixture()
-  for (const id of ['', 'OpenAI', ' openai', 'openai ', 'openai\n', '__proto__', '../auth', 'a'.repeat(129), null, {}, 5]) {
+  for (const id of ['', null, {}, 5]) {
     await expect(store.setEnabled(id as string, false)).rejects.toThrow('参数无效')
   }
   for (const enabled of [null, undefined, 'false', 0, {}]) {
@@ -162,17 +155,17 @@ it('rejects invalid setter arguments before creating any files or normalizing ID
   expect(await readdir(root)).toEqual([])
 })
 
-it('enforces the disabled-provider bound while allowing a disabled provider to be re-enabled', async () => {
+it('persists more than 256 distinct providers and re-enables an exact ID', async () => {
   const { path, store } = await fixture()
   const ids = Array.from({ length: 256 }, (_, i) => `provider-${i}`)
   await writeFile(path, JSON.stringify({ version: 1, disabledProviderIds: ids }))
   await store.load()
   const revision = store.getRevision()
-  await expect(store.setEnabled('another', false)).rejects.toThrow('上限')
-  expect(store.getRevision()).toBe(revision)
-  await store.setEnabled(ids[0], true)
   await store.setEnabled('another', false)
-  expect(store.disabledProviderIds).toHaveLength(256)
+  expect(store.getRevision()).toBe(revision + 1)
+  expect(store.disabledProviderIds).toHaveLength(257)
+  await store.setEnabled(ids[0], true)
+  expect(store.disabledProviderIds).toEqual([...ids.slice(1), 'another'].sort())
 })
 
 it('preserves committed state after a rejected rename and permits an explicit retry after repair', async () => {

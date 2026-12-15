@@ -77,7 +77,7 @@ AI 视频轨和配乐轨的[属性面板](../../native/gpui/src/creation/video/m
 
 ## 本地样例与验证边界
 
-[即梦模拟回执](../../tests/unit/creation-dreamina.test.ts)、[整轨编排](../../tests/unit/creation-storyboard.test.ts)、[选角与请求对照](../../tests/unit/creation-request-parity.test.ts)和 [Codex 模拟传输](../../tests/unit/creation-codex.test.ts)是本地样例。示例模型、时长、参考数量和积分仅用于说明流程。真实目录、上传权限、消费与恢复、文件质量、音画同步和账单均需另行授权核验。
+[即梦模拟回执](../../tests/unit/creation/generation/dreamina.test.ts)、[整轨编排](../../tests/unit/creation/generation/storyboard.test.ts)、[选角与请求对照](../../tests/unit/creation/generation/request-parity.test.ts)和 [Codex 模拟传输](../../tests/unit/creation/generation/codex.test.ts)是本地样例。示例模型、时长、参考数量和积分仅用于说明流程。真实目录、上传权限、消费与恢复、文件质量、音画同步和账单均需另行授权核验。
 
 ## MCP 的价值
 

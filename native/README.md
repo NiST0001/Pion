@@ -22,12 +22,12 @@ ComputerUse 的 helper、Bridge、runtime 与维护入口已退出，无 `option
 
 各 crate 的 manifest 独立维护，当前并无统一 workspace。`gpui/` 和 `raytrace/` 各有 `Cargo.lock`；`gpui/` 与 `raytrace/` 各有 `rust-toolchain.toml`。`ui/` 当前没有独立锁文件或 toolchain 文件，作为路径依赖参与调用方的解析。依赖和工具链按各自边界维护。`gpui-wgpu/` 和 `gpui-linux/` 作为 `gpui` 的固定版本路径补丁沿其锁文件解析，保留上游许可与来源。
 
-普通交互会话先显示 Pi 当前上下文的单帧尾窗，原 GPUI 后台执行器经 guardian 补齐完整分支；完整缓存、索引、图片和未读进度在根传输终点原子采用。接线与验证见[Pi 当前上下文首显](../docs/native/history/gpui-pi-context-first-history.md)；编辑器作用域、旧传输收口和异步关闭见[大会话切换与打开](../docs/native/history/gpui-large-history-switch-performance.md)。物理G1帧保1MiB；长逻辑response/event按真实JSON编码chunk，逐块等实际write callback，history baseline仅末块written后复用；私有大文本输入沿既有textTransfer，其他request沿原方法。命令intent/callback按根ticket分持，同target实际writer仍核。当前限定验证与最终总批／构件分层见[完整验证](../docs/native/audits/defensive-measures/complete-validation.md)；真实窗口／SDK/Auth／费用和迁移G4–G7独立验收。
+普通交互会话先读最近一页，随后补齐关联、索引和进入阅读范围的历史。当前分段读取与锚点规则见[布局、历史与阅读](../docs/feature-contracts.md#布局历史与阅读)。早期实现见[Pi 当前上下文首显](../docs/native/history/gpui-pi-context-first-history.md)；编辑器作用域、旧传输收口和异步关闭见[大会话切换与打开](../docs/native/history/gpui-large-history-switch-performance.md)。物理G1帧保1MiB；长逻辑response/event按真实JSON编码chunk，逐块等实际write callback，history baseline仅末块written后复用；私有大文本输入沿既有textTransfer，其他request沿原方法。命令intent/callback按根ticket分持，同target实际writer仍核。当前限定验证与最终总批／构件分层见[完整验证](../docs/native/audits/defensive-measures/complete-validation.md)；真实窗口／SDK/Auth／费用和迁移G4–G7独立验收。
 
 聊天的实测玻璃、裁剪和预绘制帧发布集中在 [`gpui/src/chat_view/glass_frame.rs`](gpui/src/chat_view/glass_frame.rs)，由 `chat_view` 复用于气泡、历史跳转短条与浮层。历史行 Entity 与元素生命周期归 [`history_rows.rs`](gpui/src/chat_view/history_rows.rs)，实高缓存、锚点及预热几何归其 [`measurements.rs`](gpui/src/chat_view/measurements.rs) 子模块；设置下拉接线归 [`settings/panel_style/picker.rs`](gpui/src/settings/panel_style/picker.rs)，继续使用现成 Select／Popup。
 
 当前应用源码按功能归组：`gpui/src/settings/` 持模型、认证、能力、用量及插件页，`workbench/` 持 Git、会话、任务与验证，`layout/` 持显示和 Dock，`terminal/` 持终端状态，`system/` 持系统回执和文件选择。物理文件省去阶段前缀，库导出和协议身份保持兼容。
 
-[GPUI 源码组织](gpui/README.md#当前源码组织)列出窗口、聊天、侧栏、草稿与设置的入口；原状态仍由各根模块持有。Node 的 `main/agent/agent-bridge/` 分持显示／历史／会话投影、来源、运行事件、命令与检查点；PTY 共用 `host/native/system/node-pty-loader.mjs`，脚本仅持准备与 CLI。实现和验证见[结构与复用收敛](../docs/native/history/gpui-structure-reuse-cleanup.md)。
+[GPUI 源码组织](gpui/README.md#当前源码组织)列出窗口、聊天、侧栏、草稿与设置的入口；原状态仍由各根模块持有。[Node 宿主](../src/host/README.md)组合历史与媒体请求，`main/agent/agent-bridge/` 分持投影、来源、运行事件、命令、检查点、会话文件事务与生成图交接；PTY 共用 `host/native/system/node-pty-loader.mjs`，脚本仅持准备与 CLI。此前实现和验证见[结构与复用收敛](../docs/native/history/gpui-structure-reuse-cleanup.md)。
 
 开发、退役与交付边界见 [GPUI 切换台账](../docs/native/gpui-transition-ledger.md)；更多原生文档见 [原生文档索引](../docs/native/README.md)；光追背景历史及所属快照见 [背景记录](../docs/gpui-ui-background-reset.md)。

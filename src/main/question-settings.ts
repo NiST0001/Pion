@@ -1,17 +1,15 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DEFAULT_QUESTION_SETTINGS, validateQuestionSettings, type QuestionSettings } from '../shared/question-settings'
-import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
+import { JsonSettingsStore, writeAtomicJson } from './atomic-json-file'
 
 export function questionSettingsFilePath(userData: string): string { return join(userData, 'pion-questions.json') }
 
 /** Serialize actual disk operations and share only the current read. */
-export class QuestionSettingsStore {
+export class QuestionSettingsStore extends JsonSettingsStore {
   private reading: Promise<QuestionSettings> | undefined
   private writing = false
-  private operations: Promise<void> = Promise.resolve()
-  private closed = false
-  constructor(private readonly path: () => string) {}
+  constructor(private readonly path: () => string) { super('Question') }
 
   private async read(path: string): Promise<QuestionSettings> {
     let raw: string
@@ -44,28 +42,14 @@ export class QuestionSettingsStore {
     this.writing = true
     const operation = this.enqueue(async () => {
       const path = this.path()
-      const current = assertCurrent
-      current()
+      assertCurrent()
       const previous = await this.read(path)
-      current()
+      assertCurrent()
       const next = { ...previous, ...settings }
-      await writeAtomicJson(path, next, current)
+      await writeAtomicJson(path, next, assertCurrent)
       return { ...next }
     })
     void operation.then(() => { this.writing = false }, () => { this.writing = false })
     return operation
-  }
-
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new Error('Question settings are closed'))
-    const result = this.operations.then(operation)
-    this.operations = settleJsonQueue(result)
-    return result
-  }
-
-  /** Close admission and drain actual FS operations. */
-  shutdown(): Promise<void> {
-    this.closed = true
-    return this.operations
   }
 }

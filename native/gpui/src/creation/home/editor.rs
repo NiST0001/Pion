@@ -1,5 +1,4 @@
 use super::*;
-use crate::system::file_picker::PickerOutcome;
 use gpui::ExternalPaths;
 use std::path::{Path, PathBuf};
 
@@ -138,22 +137,8 @@ impl CreationPanel {
                 let Some(id) = (if directory { request.start_directory(cx) } else { request.start(cx) }) else { return; };
                 drop(request);
                 cx.stop_propagation();
-                let picker = picker.clone();
-                cx.spawn_in(window, async move |this, cx| {
-                    std::future::poll_fn(|task| picker.borrow_mut().poll(id, task, false)).await;
-                    if picker.borrow().closing() { return; }
-                    let outcome = picker.borrow().outcome(id);
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        // The portal owns focus while open. Match the original field, not transient window activation.
-                        if this.fields.get(key).is_none_or(|f| f.entity_id() != editor) { return; }
-                        match outcome {
-                            Some(PickerOutcome::Selected(paths)) => this.fill_project_path(key, &paths, window, cx),
-                            Some(PickerOutcome::Unknown(message)) => this.error = Some(message),
-                            Some(PickerOutcome::Cancelled) | None => {}
-                        }
-                        cx.notify();
-                    });
-                }).detach();
+                Self::receive_paths(picker.clone(), id, key, editor, window, cx,
+                    move |this, paths, window, cx| this.fill_project_path(key, paths, window, cx));
                 cx.notify();
             })))
     }

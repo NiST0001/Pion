@@ -22,11 +22,11 @@ GPUI 显式 `--background-image` / `--background-video` 可选用本机媒体，
 
 ### Screen 逐层合成
 
-GPUI 在实测玻璃与灯提交后借用 `Renderer::glass_frame()`，正文准入、guide 和编码只做一次跨层重叠判定。`renderer_layered.rs` 在需要合成时才排序、合并等深层并计算灯面分界，侧栏单独重放仍按分层路径处理。计划随借用结束释放。
+GPUI 在实测玻璃与灯提交后借用 `Renderer::glass_frame()`，正文准入、guide 和编码只做一次跨层重叠判定。[分层计划](src/renderer/layered.rs)在需要合成时才排序、合并等深层并计算灯面分界，侧栏单独重放仍按分层路径处理。计划随借用结束释放。
 
 层叠帧复用输入缓冲、选择器表和绑定；用编码器顺序复制当前层参数，重放 Frost 另用独立输入。从末层倒推读写顺序，原 HDR／guide 各与一张同规格纹理交替，直视灯只换颜色。首层直接读背景及已有壁纸 Frost；上层从前一层颜色生成磨砂，每条 Frost 链在同一个 compute pass 内按 mip 顺序调度。末层写回固定 HDR／guide，resolve 与 GPUI 保持原视图。无 UI 灯和附件发光时跳过直视灯阶段。限定对照见[帧耗时优化](../../docs/native/history/gpui-frame-cost.md)。
 
-可见表面的实测包围盒出现跨层重叠时，生产 renderer 使用 `renderer_layered.rs`：BodyBase／BodyRaised → Composer／Topbar → localRaised／附件 3001 → Popup。附件与局部 Raised 共用 rank 4，按真实 frontZ 排序；3000／3002／3003 保 rank 3，退场、零尺寸及未登记形状／材质的结构面退出层计划。有限 UI 直视灯按真实 mount-plane 的深度区间穿插，只合成一次，后方灯随下层颜色透过上层玻璃。同一语义层按真实前面 Z 分组，同 Z 逆绘制替代，所有已准入描述符完整参与。scope 继续决定最前显示归属，后方光学表面保留。每个组复用同一 Screen 配方，从已着色下层重建 Frost，再求折射、反射和逐采样涂层；无重叠路径保原单次 optical 输出。
+可见表面的实测包围盒出现跨层重叠时，按 `renderer/layered.rs` 定义的顺序合成：BodyBase／BodyRaised → Composer／Topbar → localRaised／附件 3001 → Popup。附件与局部 Raised 共用 rank 4，按真实 frontZ 排序；3000／3002／3003 保 rank 3，退场、零尺寸及未登记形状／材质的结构面退出层计划。有限 UI 直视灯按真实 mount-plane 的深度区间穿插，只合成一次，后方灯随下层颜色透过上层玻璃。同一语义层按真实前面 Z 分组，同 Z 逆绘制替代，所有已准入描述符完整参与。scope 继续决定最前显示归属，后方光学表面保留。每个组复用同一 Screen 配方，从已着色下层重建 Frost，再求折射、反射和逐采样涂层；无重叠路径保原单次 optical 输出。
 
 Lower／Topbar 来源初始化为已合成 Body；Popup 来源按真实 foreground owner 的描述符索引取得语义 rank／frontZ，在该 seat 前紧邻捕获已合成下层，包含更低深度的 Popup。来源 crop 仅在所属 seat 保留，rank 4 的合法 foreground 同样准入，结构 rank 3 保 Lower／Topbar，权限与提问面板所在层复用 Lower。每个 band 回调仍只调用一次。回调签名保持；`transcript_guide_view()` 仅在层叠时提供固定视图，Popup 回调前按需同步该裁剪区内的 base-5 coverage；已合成的下层 RGB 与不透明 alpha 在同一次局部绘制写入下一张颜色纹理，作为重放临时画布；单面返回 None 并跳过 HDR 退休快照。Popup 源紧邻实际 owner 的语义层及深度捕获，保留下方不同深度 Popup 的完整着色。guide 最终 owner 仍取前层；覆盖数字逐层累积，供锐利正文去重。旧单回调 API 继续调用一次；逐来源时序由 `render_into_with_glass_sources` 提供。
 
@@ -134,6 +134,8 @@ F12 →「玻璃」→「反射与模糊」另提供 `反光曝光(EV)` 和 `反
 直视灯的前景遮挡由 `shaders/lens_direct_visibility.wgsl` 复用同帧表面描述符、实际灯面 Z 与有限轮廓求值。宿主前景几何登记独立于三源重放准入，共用 256 描述符预算。只在活灯覆盖的最终像素内粗筛较近前景；圆角和独立裁剪与灯体共用同一足迹，按覆盖并集扣除。源的边、圆弧转折及足迹交点参与正权重积分分段，细线／薄环与部分像素保真实共同面积，无遮挡精确旁路。反射、透射、功率和色散沿原参数；无重叠沿原单面阶段，重叠按 mount-plane 区间进入逐层图，限定历史 GPU 证据见[菜单层级记录](../../docs/native/history/gpui-menu-light-layers-local-drafts.md)。
 
 ## 渲染资源与范围
+
+[`renderer.rs`](src/renderer.rs) 组织帧与编码顺序。[`renderer/`](src/renderer/) 内，`resources` 创建和核算 GPU 资源，`settings` 处理参数，`layered` 规划分层，`transcript` 管理正文重放，`reflections` 准备反射。
 
 CPU 场景 BVH 使用 median 分割，leaf 至多 4 个 primitive，校验最大深度 64；近端优先、同距 right 优先，保 closest-hit 拾取。
 

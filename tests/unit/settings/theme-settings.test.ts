@@ -1,4 +1,5 @@
 import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
+import { deferred } from '../support/deferred'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -16,11 +17,6 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => { resolve = done })
-  return { promise, resolve }
-}
 
 it('uses the injected path lazily and propagates path errors without a fallback', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-theme-path-'))

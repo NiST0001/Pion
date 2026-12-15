@@ -9,7 +9,10 @@ use std::rc::Rc;
 
 #[path = "transcript_replay.rs"]
 mod replay;
-pub(crate) use replay::{replay_batches, composited_segments};
+pub(crate) use replay::replay_batches;
+#[path = "transcript_segments.rs"]
+mod segments;
+pub(crate) use segments::composited_segments;
 #[path = "transcript_ink_retire.rs"]
 mod ink_retire;
 pub(crate) use ink_retire::InkRetire;

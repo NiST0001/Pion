@@ -60,10 +60,14 @@ it('accepts the locked SDK thinking levels and inheritance, rejecting arbitrary 
   }
 })
 
-it.each([undefined, '', [], { provider: 'p' }, { provider: 'p', id: '' },
-  { provider: 'p', id: 'm', apiKey: 'do-not-save' }, { provider: 'p', id: 'm', name: 'display-only' }
-])('rejects an invalid explicit model selection: %j', (model) => {
+it.each([undefined, '', [], { provider: 'p' }, { provider: 'p', id: '' }, { provider: 1, id: 'm' },
+  { provider: 'p', id: false }])('rejects an invalid explicit model selection: %j', (model) => {
   expect(() => validateSubagentModelSelection(model)).toThrow()
+})
+
+it('projects only the exact provider and id from model metadata', () => {
+  const identity = { provider: 'p', id: 'm' }
+  expect(validateSubagentModelSelection({ ...identity, apiKey: 'do-not-save', name: 'display-only' })).toEqual(identity)
 })
 
 it('persists captured model/thinking across store reopening without aliasing queued input or returned values', async () => {
@@ -72,7 +76,7 @@ it('persists captured model/thinking across store reopening without aliasing que
   const path = join(root, 'settings.json')
   const store = new SubagentSettingsStore(() => path)
   vi.stubEnv('PION_SUBAGENT_SETTINGS_FILE', path)
-  const input = { ...DEFAULT_SUBAGENT_SETTINGS, defaultModel: { provider: 'provider-a', id: 'model-a' }, defaultThinkingLevel: 'high' as const }
+  const input = { ...DEFAULT_SUBAGENT_SETTINGS, defaultModel: { provider: 'provider-a', id: 'model-a', apiKey: 'do-not-save' }, defaultThinkingLevel: 'high' as const }
   const savedPromise = store.set(input)
   input.defaultModel.id = 'changed-before-write'
   Object.assign(input, { defaultThinkingLevel: 'off' })
@@ -82,7 +86,9 @@ it('persists captured model/thinking across store reopening without aliasing que
   expect((await store.get()).defaultModel).toEqual({ provider: 'provider-a', id: 'model-a' })
   expect(await readRuntimeSubagentSettings()).toMatchObject({ defaultModel: { provider: 'provider-a', id: 'model-a' }, defaultThinkingLevel: 'high' })
   expect(await new SubagentSettingsStore(() => path).get()).toMatchObject({ defaultModel: { provider: 'provider-a', id: 'model-a' }, defaultThinkingLevel: 'high' })
-  expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ defaultModel: { provider: 'provider-a', id: 'model-a' }, defaultThinkingLevel: 'high' })
+  const persisted = JSON.parse(await readFile(path, 'utf8'))
+  expect(persisted.defaultModel).toEqual({ provider: 'provider-a', id: 'model-a' })
+  expect(persisted.defaultThinkingLevel).toBe('high')
 })
 
 it('persists global defaults atomically and existing runtimes read the next saved configuration', async () => {
@@ -99,7 +105,7 @@ it('persists global defaults atomically and existing runtimes read the next save
   expect(await store.get()).toEqual(last)
   expect(await readRuntimeSubagentSettings()).toEqual(last)
   expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(last)
-  expect(() => store.set({ ...last, maxParallel: 101 })).toThrow()
+  expect(() => store.set({ ...last, maxParallel: 0 })).toThrow()
   expect(await store.get()).toEqual(last)
   await writeFile(path, '{broken', 'utf8')
   await expect(readRuntimeSubagentSettings()).rejects.toThrow('无法读取子代理设置')

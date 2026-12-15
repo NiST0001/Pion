@@ -9,7 +9,7 @@ test('launcher delegates its sole window and holds both shutdown barriers', () =
   const main = source('native/gpui/src/main.rs')
   assert.equal((main.match(/\bglass_window::run_with_preferences\(/g) ?? []).length, 1)
   assert.match(main, /let render_options = launch_render_options\(probe,/)
-  assert.match(main, /render_options\.glass_reflections = lighting_switch\(GLASS_REFLECTIONS_ENV,[\s\S]*?render_options\.ui_lights = lighting_switch\(UI_LIGHTS_ENV,/)
+  assert.match(main, /options\.glass_reflections = flag\(GLASS_REFLECTIONS_ENV, options\.glass_reflections\);[\s\S]*?options\.ui_lights = flag\(UI_LIGHTS_ENV, options\.ui_lights\);/)
   assert.doesNotMatch(main, /ReflectionQuality|reflection_quality|frost_sampling|screen_glass/)
   assert.match(main, /glass_window::run_with_preferences\(render_options, preferences,[\s\S]*?move \|\|\s*\{\s*close_owner\.borrow_mut\(\)\.request_shutdown\(\)/)
   assert.match(main, /business_owner\.borrow_mut\(\)\.request_shutdown\(\);\s*(?:\/\/[^\n]*\n\s*)*let diagnostic_close/)
@@ -26,7 +26,7 @@ test('window controls keep gesture rollback without retired optical selectors or
   for (const path of [
     'native/raytrace/src/panel.rs', 'native/raytrace/src/panel_layout.rs',
     'native/raytrace/src/control_spec.rs', 'native/raytrace/src/appearance.rs',
-    'native/raytrace/src/renderer_settings.rs', 'native/gpui/src/glass_window/graphics_settings.rs',
+    'native/raytrace/src/renderer/settings.rs', 'native/gpui/src/glass_window/graphics_settings.rs',
     'native/gpui/src/glass_window.rs', 'native/gpui/src/glass_window/startup.rs'
   ]) assert.doesNotMatch(source(path), /FrostSampling|frost_sampling|screen_glass|reflection_quality|PostFrostAdmission|preflight_panel_edit|begin_panel_drag|end_panel_drag|后模糊/, path)
   for (const path of ['main.rs', 'window.rs', 'panel_gpu.rs', 'shaders/panel.wgsl']) {
@@ -36,7 +36,7 @@ test('window controls keep gesture rollback without retired optical selectors or
   assert.match(window, /drag_snapshot\.take\(\)/)
   assert.match(window, /restore_settings\(&before\)/)
   assert.match(window, /finish_panel_drag\(false\)/)
-  assert.match(window, /destination_section\(Destination::Appearance\)/)
+  assert.match(source('native/gpui/src/glass_window/keyboard.rs'), /destination_section\(Destination::Appearance\)/)
   assert.doesNotMatch(source('native/raytrace/src/renderer.rs'), /PanelDraw|PanelGpu|render_overlay|wgpu::Surface</)
 })
 
@@ -44,7 +44,7 @@ test('window startup preserves the explicit forced-colors choice for both the ed
   const view = source('native/gpui/src/glass_window.rs')
   const frame = source('native/gpui/src/glass_window/graphics_frame.rs')
   const startup = source('native/gpui/src/glass_window/startup.rs')
-  for (const part of [view, frame, startup, ...['frame_clock', 'replay_layout', 'root_render'].map(name =>
+  for (const part of [view, frame, startup, ...['frame_clock', 'replay_layout', 'root_render', 'navigation', 'subscriptions', 'owner_pump'].map(name =>
     source(`native/gpui/src/glass_window/${name}.rs`))]) {
     assert.doesNotMatch(part, /\bpreferences\.forced_colors\s*=(?![=>])/)
   }

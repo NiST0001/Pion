@@ -1,13 +1,8 @@
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import { deferred } from '../support/deferred'
 import { describe, expect, it, vi } from 'vitest'
 import { ProviderAuthService } from '../../../src/main/provider-auth'
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (error: unknown) => void
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
-  return { promise, resolve, reject }
-}
 
 const interaction = () => ({ prompt: vi.fn(async () => ''), notify: vi.fn() })
 

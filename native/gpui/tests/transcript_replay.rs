@@ -1,6 +1,8 @@
 // Exercise the production CPU planner without an adapter or gpui's test-support.
 #[path = "../../gpui-wgpu/src/text_outline.rs"]
 mod text_outline;
+#[path = "../../gpui-wgpu/src/projected_text.rs"]
+mod projected_text;
 #[path = "../../gpui-wgpu/src/transcript_replay.rs"]
 mod transcript_replay;
 

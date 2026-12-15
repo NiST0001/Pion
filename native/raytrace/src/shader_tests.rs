@@ -335,7 +335,7 @@ fn replay_frost_seeds_and_samples_each_band_in_its_own_layer() {
     assert!(shader.contains("band != SOURCE_WALL && (mask & band) != 0u"));
     assert!(shader.contains("let layer = lens_band_layer(mask, band)"));
     assert!(shader.contains("screen_frost(composer_frost, layer"));
-    let host = include_str!("renderer_transcript.rs");
+    let host = include_str!("renderer/transcript.rs");
     assert!(host.contains("FOREGROUND") && host.contains("count_ones()"));
     assert!(host.contains("checked_mul(u64::from(self.layers()))"));
 }

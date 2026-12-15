@@ -42,4 +42,4 @@
 - **展平**：嵌套短片沿合成计划展平到主时间线，按当前机位切点与声音选择导出普通轨和对应时段字幕。子短片引用、备选机位、单独的子短片总线留在源工程。AI 轨当前选用的结果转普通片段，分镜预演与未选成片部分只留空隙；生成提示、参考帧、版本和任务记录留在源工程。独奏按实际静音结果导出，省略轨道锁定与音画联动。
 - **外部 OTIO**：仅取活动媒体引用；停用片段转为空隙，普通效果与标记会跳过。外部 `Transition.1`、`LinearTimeWarp`、`FreezeFrame`、`TimeEffect`、嵌套、轨道或堆栈整体裁切需在来源端展平或烘焙。生成器、图片序列、离线占位和缺失音流需先转成本机可匹配的外部引用。同轨重叠或视频与静帧混排请分轨。片段对齐后不足一帧时，请改用更高帧率的参考短片。
 
-[交换接口](../../src/main/creation/exchange.ts) `exchange.import` / `exchange.export` 使用 `{projectId, revision, sequenceId, file}`，完成提示列出涉及的扩展、重连和省略项。[本地样例](../../tests/unit/creation-exchange.test.ts)仅说明 JSON 往返与转换规则，官方 OTIO 库及第三方剪辑软件兼容性另验。
+[交换接口](../../src/main/creation/exchange.ts) `exchange.import` / `exchange.export` 使用 `{projectId, revision, sequenceId, file}`，完成提示列出涉及的扩展、重连和省略项。[本地样例](../../tests/unit/creation/timeline/exchange.test.ts)仅说明 JSON 往返与转换规则，官方 OTIO 库及第三方剪辑软件兼容性另验。

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { NativeAttachmentStore } from './attachments'
 import { isNativeReferencePath } from '../../../shared/desktop-protocol/native-references'
-import * as fs from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { TextDecoder } from 'node:util'
 import { readImageInputFile, type ImageInputFileSystem } from '../../../main/agent/image-inputs'
@@ -16,14 +15,6 @@ export type NativeTextReferenceGuard = () => void
 /** HOST ONLY: complete frozen reference content, excluded from G1. */
 export interface NativeTextReferenceSnapshot { name: string; path: string; content: string }
 interface Entry { scope: NativeConversationTarget; receipt: NativeTextReferenceReceipt; content: string }
-const localFiles: ImageInputFileSystem = {
-  realpath: path => fs.realpath(path),
-  lstat: path => fs.lstat(path, { bigint: true }),
-  open: async (path, flags) => {
-    const handle = await fs.open(path, flags)
-    return { stat: () => handle.stat({ bigint: true }), read: (bytes, offset, length, position) => handle.read(bytes, offset, length, position), close: () => handle.close() }
-  }
-}
 function fail(): never { throw new Error('Native text reference operation rejected') }
 function target(value: NativeConversationTarget): NativeConversationTarget {
   const result = nativeConversationTarget(value)
@@ -42,7 +33,7 @@ export class NativeTextReferenceStore {
   private retired = false
   private readonly entries = new Map<string, Entry>()
   private readonly pending = new Map<Promise<unknown>, NativeConversationTarget>()
-  constructor(private readonly owner: object, private readonly files: ImageInputFileSystem = localFiles) {
+  constructor(private readonly owner: object, private readonly files?: ImageInputFileSystem) {
     if (!owner || typeof owner !== 'object') fail()
   }
   private check(owner: object, guard: NativeTextReferenceGuard): void {

@@ -11,6 +11,12 @@ use gpui::{App, PathPromptOptions};
 
 pub type Picker = Rc<RefCell<LocalFilePicker>>;
 
+pub(crate) async fn wait_for_selection(picker: &Picker, id: u64) -> Option<PickerOutcome> {
+    poll_fn(|cx| picker.borrow_mut().poll(id, cx, false)).await;
+    let picker = picker.borrow();
+    if picker.closing() { None } else { picker.outcome(id) }
+}
+
 type PickerFuture = Pin<Box<dyn Future<Output = PickerOutcome>>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

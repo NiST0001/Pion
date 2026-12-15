@@ -59,7 +59,6 @@ import type { ProjectWorktreeRegistry } from '../main/git'
 import { QuestionSettingsStore, questionSettingsFilePath } from '../main/question-settings'
 import { RunStore } from '../main/run-store'
 import { UsageLedger } from '../main/usage-ledger'
-import { checkDirectories, directoryProof } from '../main/usage-ledger-store'
 import { GitService } from '../main/git-service'
 import { VerificationService } from '../main/verification'
 import type { AgentHostWindow } from './agent-host'
@@ -68,7 +67,7 @@ import { IPC_EVENTS } from '../shared/ipc'
 import { AGENT_METHODS, validateAgentRequest, type AgentDomainParameters, type AgentRequest, type CreationProjectChange, type ParsedAgentRequest } from '../shared/desktop-protocol/agent'
 import { ConnectionOwner } from './connection-owner'
 import { NativeHistoryReader } from './native/conversation/history-reader'
-import { scopedHistoryGuards } from './native/conversation/history-transfer'
+import { createHistoryRequests } from './native/conversation/history-requests'
 import { createLiveToolSummaries } from './native/conversation/tool-summary'
 import { createNativeWorkspaceService, readCatalogWorktrees } from './native/conversation/workspace'
 import { createNativeProjectCatalog, type CatalogPublication } from './native/conversation/project-catalog'
@@ -80,7 +79,7 @@ import { NativeAttachmentStore } from './native/media/attachments'
 import { isNativeClipboardNonce } from '../shared/desktop-protocol/native-attachments'
 import { NativeReferenceService } from './native/media/references'
 import { NativeTextReferenceStore, rebindNativeInputScopes } from './native/media/text-references'
-import type { NativeTextReferencePreview } from '../shared/desktop-protocol/native-text-references'
+import { createInputMediaRequests } from './native/media/input-requests'
 import { NativeAttachmentPreviewService } from './native/media/attachment-preview'
 import { NativeJpegPreviewWorker } from './native/media/jpeg-preview-worker'
 import { NativeDraftStore } from './native/conversation/draft-store'
@@ -172,9 +171,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   let modelView = {}
   const nativeDocument = Object.freeze({})
   let nativeDocumentClosed = false
-  const historyImageGuard = scopedHistoryGuards(() => {
-    if (nativeDocumentClosed) throw new Error('Native history image view retired')
-  })
+  const documentClosed = () => nativeDocumentClosed
   let clipboard: NativeClipboardBroker | undefined
   let clipboardDocumentId: string | undefined
   let clipboardEpoch: number | undefined
@@ -515,6 +512,13 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
       attachments.resolve(owner, ids, [logical, actual], guard, checkOnly)
   })
   const assertSelection = (target: NativeConversationTarget) => { owner.assertCurrent(); conversation.assertSelected(target) }
+  const inputMedia = createInputMediaRequests({
+    owner, attachments, attachmentPreview, references, textReferences, userData, clipboardWindow,
+    documentClosed, assertSelection, canonicalTarget: conversation.canonicalTarget
+  })
+  const readHistory = createHistoryRequests({
+    readOnly, owner, conversation, documentClosed, assertCurrent, getHistoryReader, jpegPreview
+  })
   const queue = createNativeQueueService({
     assertCurrent: assertSelection,
     captureSendSelection: target => conversation.assertSelected(target),
@@ -899,8 +903,31 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     unsubscribeVerificationCompletion?.()
     toolSummaries.clear()
     conversation.retire()
-    clipboard?.retire(); owner.retire(); catalog.retire(); for (const resource of remoteOperations) resource.retire(); generatedImages.retire(); drafts.retire(); draftStore.retire(); nativeSelectionReceipt = null; business.retire(); commandSource.retire(); nativeSessionSource.retire(); nativeGitSource.retire(); historyReader?.retire(); nativeReading.retire(); nativeDisplay.retire(); attachmentPreview.retire(); attachments.retire(); textReferences.retire(); references.retire(); queue.retire(); bridge.retire(); bridge.unbind(surface)
-    externalOpener?.retire(); remoteOpen.retire(); notifications?.retire()
+    clipboard?.retire()
+    owner.retire()
+    catalog.retire()
+    for (const resource of remoteOperations) resource.retire()
+    generatedImages.retire()
+    drafts.retire()
+    draftStore.retire()
+    nativeSelectionReceipt = null
+    business.retire()
+    commandSource.retire()
+    nativeSessionSource.retire()
+    nativeGitSource.retire()
+    historyReader?.retire()
+    nativeReading.retire()
+    nativeDisplay.retire()
+    attachmentPreview.retire()
+    attachments.retire()
+    textReferences.retire()
+    references.retire()
+    queue.retire()
+    bridge.retire()
+    bridge.unbind(surface)
+    externalOpener?.retire()
+    remoteOpen.retire()
+    notifications?.retire()
     for (const unsubscribe of notificationListeners) unsubscribe()
     git.unbind(events); verification.unbind(events)
   }
@@ -917,17 +944,33 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     ledger.stopBackgroundCollection()
     // Stop first: a session operation may await SDK work that requires stop.
     // stop fences selection and waits already-registered backend starts.
-    const stopped = Promise.allSettled([settleShared(() => bridge.stop()), business.shutdown(), commandSource.shutdown(), nativeSessionSource.shutdown(), nativeGitSource.shutdown(), worktreeHelper.shutdown(), settleShared(() => verification.shutdown()), git.shutdown(),
+    const stopped = Promise.allSettled([
+      settleShared(() => bridge.stop()), business.shutdown(), commandSource.shutdown(),
+      nativeSessionSource.shutdown(), nativeGitSource.shutdown(), worktreeHelper.shutdown(),
+      settleShared(() => verification.shutdown()), git.shutdown(),
       Promise.resolve().then(() => plugins?.shutdown()),
-      Promise.resolve().then(() => terminal?.shutdown()), Promise.resolve().then(() => notifications?.shutdown()),
-      Promise.resolve().then(() => historyReader?.shutdown()), Promise.resolve().then(() => externalOpener?.shutdown()), Promise.resolve().then(() => remoteOpen.shutdown()),
-      Promise.resolve().then(() => clipboard?.shutdown())])
+      Promise.resolve().then(() => terminal?.shutdown()),
+      Promise.resolve().then(() => notifications?.shutdown()),
+      Promise.resolve().then(() => historyReader?.shutdown()),
+      Promise.resolve().then(() => externalOpener?.shutdown()),
+      Promise.resolve().then(() => remoteOpen.shutdown()),
+      Promise.resolve().then(() => clipboard?.shutdown())
+    ])
     while (producers.size) await Promise.allSettled([...producers])
     const stopResults = await stopped
     await owner.drain()
     await conversation.shutdownExternalMutations()
-    const stores = await Promise.allSettled([bots?.shutdown(), projectCatalog?.drain(), ...Array.from(remoteOperations, resource => resource.shutdown()), generatedImages.shutdown(), drafts.shutdown(), draftStore.shutdown(), queue.drain(), attachmentPreview.shutdown(), attachments.shutdown(), textReferences.shutdown(), references.shutdown(), nativeReading.shutdown(), nativeDisplay.shutdown(), settleShared(() => nativeTheme.shutdown()), settleShared(() => bridge.shutdownServices()), settleShared(() => runStore.shutdown()), settleShared(() => settings.shutdown()),
-      catalog.shutdown(), settleShared(() => visibility.shutdown()), settleShared(() => capability.shutdown()), settleShared(() => questionSettings.shutdown()), settleShared(() => subagents.shutdown()), settleShared(() => organization.shutdown()), settleShared(() => projects.shutdown()), settleShared(() => ledger.flush())])
+    const stores = await Promise.allSettled([
+      bots?.shutdown(), projectCatalog?.drain(), ...Array.from(remoteOperations, resource => resource.shutdown()),
+      generatedImages.shutdown(), drafts.shutdown(), draftStore.shutdown(), queue.drain(),
+      attachmentPreview.shutdown(), attachments.shutdown(), textReferences.shutdown(), references.shutdown(),
+      nativeReading.shutdown(), nativeDisplay.shutdown(), settleShared(() => nativeTheme.shutdown()),
+      settleShared(() => bridge.shutdownServices()), settleShared(() => runStore.shutdown()),
+      settleShared(() => settings.shutdown()), catalog.shutdown(),
+      ...[visibility, capability, questionSettings, subagents, organization, projects]
+        .map(store => settleShared(() => store.shutdown())),
+      settleShared(() => ledger.flush())
+    ])
     const failures = [...stopResults, ...stores].flatMap(result => result.status === 'rejected' ? [result.reason] : [])
     try { projectCatalog?.assertClosed() } catch (error) { failures.push(error) }
     if (failures.length) throw new AggregateError(failures, 'Agent host shutdown unverified')
@@ -1096,48 +1139,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           ...(readOnly ? { readOnly: true } : {}), methods: [...(readOnly ? AGENT_READ_ONLY_METHODS : AGENT_METHODS)], status: bridge.getStatus(),
           clipboard: 'unavailable', externalUrl: ordinaryOpener ? 'available' : 'unavailable',
           externalUrlBoundary: 'configured-owned-helper-request; desktop/browser/provider compatibility unverified', hardware: 'unavailable' }
-        if (request.method === 'session.history.page' || request.method === 'session.history.index') {
-          // selectionRevision is display correlation only; the connection supplies ownership.
-          // Validate before constructing the lazy reader, including direct service callers.
-          assertCurrent()
-          const value = await (async () => {
-            if (request.method !== 'session.history.page') {
-              const params = request.params
-              if (!readOnly && (params.windowed || params.snapshotId !== undefined)) {
-                const readGuard = historyImageGuard(conversation.assertSelectionInstance(params.target))
-                readGuard()
-                return getHistoryReader().index(params, readGuard)
-              }
-              return getHistoryReader().index(params, assertCurrent)
-            }
-            const params = request.params
-            // The historical read-only and non-selected projections stay text-only.
-            // A peer's revision by itself is display correlation, never media authority.
-            let assertSelected: (() => void) | undefined
-            const selectedHistory = params.windowed || params.transfer
-            if (!readOnly && selectedHistory) {
-              // Windows and complete chunks belong to the same selection, not
-              // the Send preparation generation. Fence stale requests before SDK open.
-              assertSelected = historyImageGuard(conversation.assertSelectionInstance(params.target))
-              assertSelected()
-            } else if (!readOnly && !nativeDocumentClosed) {
-              try {
-                assertSelected = historyImageGuard(conversation.assertSelected(params.target))
-              } catch { /* legacy non-selected text projection */ }
-            }
-            // The selected guard covers the connection and document. Reuse
-            // its identity for context and continuation publication witnesses.
-            const readGuard = !readOnly && selectedHistory && assertSelected ? assertSelected : assertCurrent
-            const reader = getHistoryReader()
-            // A verified draft binding can be visible while the original Send
-            // still settles. An admitted root can already use that same source.
-            if (assertSelected && (params.windowed || params.transfer?.snapshotId === null)) reader.selectSdkSource(params.target)
-            return reader.page(params, readGuard, assertSelected && {
-              assertSelected, jpeg: jpegPreview && ((bytes, guard) => jpegPreview.encode(owner, bytes, guard))
-            })
-          })()
-          return value
-        }
+        if (request.method === 'session.history.page' || request.method === 'session.history.index') return readHistory(request)
         if (request.method === 'project.add' || request.method === 'project.remove') {
           const value = await projectPicker.mutate(request.method, request.params, assertProjectPicker)
           assertProjectPicker()
@@ -1149,46 +1151,16 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
         if (request.method === 'project.catalog' && projectCatalog) {
           return projectCatalog.request(request.params, assertProjectCatalog, catalogPublication)
         }
-        if (request.method === 'references.list') {
-          const { target } = request.params
-          const value = await references.list(owner, request.params, () => assertSelection(target))
-          assertSelection(target)
-          return value
-        }
-        if (request.method === 'references.preview') {
-          const { target, id } = request.params
-          const guard = () => assertSelection(target)
-          guard()
-          const [{ content }] = textReferences.snapshot(owner, [id], conversation.canonicalTarget(target), guard)
-          // Only the explicit preview request returns the original content.
-          return { id, text: content, truncated: false } satisfies NativeTextReferencePreview
-        }
-        if (request.method === 'references.prepare' || request.method === 'references.release') {
-          const { target } = request.params
-          const guard = () => assertSelection(target)
-          const canonical = conversation.canonicalTarget(target)
-          const input = { ...(request.params as object), target: canonical }
-          if (request.method === 'references.release') {
-            const value = textReferences.release(owner, input, guard)
-            guard()
-            return { ...value, target }
-          }
-          const value = await textReferences.prepare(owner, input, guard)
-          // Send may have bound this selection during the read; move only this new receipt.
-          if (canonical.sessionPath === null) {
-            const actual = conversation.canonicalTarget(target)
-            if (actual.sessionPath !== null) textReferences.rebindWithRollback(owner, canonical, actual, guard, [value.reference.id])
-          }
-          guard()
-          return { ...value, target }
-        }
-        if (request.method === 'attachments.preview') {
-          const { target } = request.params
-          const guard = () => assertSelection(target)
-          guard()
-          const value = await attachmentPreview.preview(owner, request.params, guard)
-          guard()
-          return value
+        switch (request.method) {
+          case 'references.list':
+          case 'references.preview':
+          case 'references.prepare':
+          case 'references.release':
+          case 'attachments.prepare':
+          case 'attachments.importClipboard':
+          case 'attachments.release':
+          case 'attachments.preview':
+            return inputMedia(request)
         }
         if (request.method === 'queue.remove' || request.method === 'queue.edit' || request.method === 'queue.send' || request.method === 'queue.move') {
           const value = await queue.requestParsed(request.method, request.params)
@@ -1196,34 +1168,6 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
             return { ...value, payload: { ...value.payload, text: textTransport.download({ target: value.target }, value.payload.text, 'queue.edit') } }
           }
           return value
-        }
-        if (request.method === 'attachments.prepare' || request.method === 'attachments.importClipboard' || request.method === 'attachments.release') {
-          const { target } = request.params
-          const clipboardImport = request.method === 'attachments.importClipboard'
-          const guard = () => {
-            if (clipboardImport && nativeDocumentClosed) throw new Error('Clipboard document closed')
-            assertSelection(target)
-          }
-          const canonical = conversation.canonicalTarget(target)
-          const input = { ...(request.params as object), target: canonical }
-          if (request.method === 'attachments.release') {
-            const value = attachments.release(owner, input, guard)
-            guard()
-            return { ...value, target }
-          }
-          const value = await (async () => {
-            if (!clipboardImport) return attachments.prepare(owner, input, guard)
-            if (clipboardWindow === undefined) throw new Error('Clipboard image import unavailable')
-            const directories = await directoryProof(userData)
-            guard()
-            return attachments.importClipboard(owner, input, userData, clipboardWindow, guard, () => checkDirectories(directories))
-          })()
-          if (canonical.sessionPath === null) {
-            const actual = conversation.canonicalTarget(target)
-            if (actual.sessionPath !== null) attachments.rebindWithRollback(owner, canonical, actual, guard, [value.attachment.id])
-          }
-          guard()
-          return { ...value, target }
         }
         if (request.method === 'session.state' && !readOnly) {
           const target = conversation.selectedTarget()

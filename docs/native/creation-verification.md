@@ -6,18 +6,18 @@
 
 ## 同一个工程交接后能否继续剪辑？
 
-[三机位母版](../../tests/unit/creation-finishing.test.ts)以 96×64、10 fps、48 kHz 做逐帧及逐样本对照。A、B、C 合成三机位短片，再嵌入母版。A 在父级保存后改为两倍速；B 有蒙版、调色和溶解；C 有字幕、两版合成视频及模拟完成记录。B 的原件同时是 C 第一版的参考，第一版又是第二版的参考。
+[三机位母版](../../tests/unit/creation/delivery/finishing.test.ts)以 96×64、10 fps、48 kHz 做逐帧及逐样本对照。A、B、C 合成三机位短片，再嵌入母版。A 在父级保存后改为两倍速；B 有蒙版、调色和溶解；C 有字幕、两版合成视频及模拟完成记录。B 的原件同时是 C 第一版的参考，第一版又是第二版的参考。
 
 1. A 改速后，母版第 6 帧从红变黄。移走 B 原件后通过代理预览，重连后核对第 12 帧亮度和历史引用路径。入场中途切入与原时间线同帧一致。
 2. 以原件导出母版，核对 30 帧画面、字幕出现和消失、原声静音位置及 440 / 660 / 880 Hz 三段声音。另存 OTIO，报告 AI 展平，文件省去旧版本和模拟提交资料。
 3. 只向另一个工程发送母版，再打包。删除两份临时工程目录后换用空配置解包。五条序列、两个版本、当前选片和引用链恢复；旧提交身份和报价已剔除。第 24 帧可对照旧版青色与当前蓝色。
 4. 在恢复工程中按素材名重连 OTIO，作为新短片保存、重开。**恢复的嵌套母版、导回的展平短片分别导出后，解码 RGB 和双声道 PCM 均与原母版逐字节一致。** 范围限本机编码和 Oneiron 自身导回；第三方软件读取扩展的效果待验。
 
-[三方接力](../../tests/unit/creation-finishing-handoff.test.ts)走真实本地业务域及两条内存权限管道。会话导入、逐帧精剪，智能体建代理、重连、做变速动画和混音，人工从窗口业务入口读回。示波与响度报告和窗口一致；OTIO 导入可整步撤销、跨端重做。另一组核对批量动画、切台、字幕导出、撤权及迟到版本。工程栏里的编辑来源只属于当前工程。
+[三方接力](../../tests/unit/creation/collaboration/finishing-handoff.test.ts)走真实本地业务域及两条内存权限管道。会话导入、逐帧精剪，智能体建代理、重连、做变速动画和混音，人工从窗口业务入口读回。示波与响度报告和窗口一致；OTIO 导入可整步撤销、跨端重做。另一组核对批量动画、切台、字幕导出、撤权及迟到版本。工程栏里的编辑来源只属于当前工程。
 
 ## 三分钟四轨样例
 
-[长片测试](../../tests/unit/creation-long-edit.test.ts)使用 **160×96、12 fps、2,160 帧、48 kHz**。调换前两分钟，叠加带透明度动画的图片和独立提示音。原件、移走原件后的代理分别验证直接合成与预渲染；原件离线时导出失败，重连后用原件导出并回读。每帧取 8×6 RGB 网格，左右声道各取 200 个样本，检查色标、叠图、切点、单帧闪白和静音位置。
+[长片测试](../../tests/unit/creation/timeline/long-edit.test.ts)使用 **160×96、12 fps、2,160 帧、48 kHz**。调换前两分钟，叠加带透明度动画的图片和独立提示音。原件、移走原件后的代理分别验证直接合成与预渲染；原件离线时导出失败，重连后用原件导出并回读。每帧取 8×6 RGB 网格，左右声道各取 200 个样本，检查色标、叠图、切点、单帧闪白和静音位置。
 
 | 本机单次测量 | 原件 | 离线代理 |
 | --- | ---: | ---: |
@@ -36,8 +36,8 @@
 
 - [Rust 播放器](../../native/gpui/src/creation/video/playback.rs)：96×64、30000/1001、GOP 30 的 96 帧 H.264/AAC，按 `0, 87, 1, 29, 30, 31, 60, 95, 47, 8` 寻帧，从请求到 RGBA 用时 66–74 ms，像素和绝对 PTS 与顺序解码一致。另测循环、暂停、静音续播以及三路同一 PTS 切台，暂停后可在原帧改切。
 - [音频时钟](../../native/gpui/src/creation/video/playback/audio.rs)：120.12 秒、3,600 帧的独立样例，首帧单独就绪后连续收到余下 3,599 帧。取帧时虚拟音频主时钟减画面 PTS：中位 1.54 ms、P99 6.07 ms、最大 15.23 ms、末帧 0.98 ms。实际扬声器、显示器和两者间的延迟另测。
-- [色卡](../../tests/unit/creation-color-delivery.test.ts)、[多声流与透明代理](../../tests/unit/creation-proxy-parity.test.ts)、[WebM Alpha](../../tests/unit/creation-webm.test.ts)、[字幕](../../tests/unit/creation-captions.test.ts)、[示波](../../tests/unit/creation-analysis.test.ts)、[跟踪与动画](../../tests/unit/creation-post-handoff.test.ts)、[合成输入录音](../../tests/unit/creation-recording.test.ts)覆盖对应的本地处理。MPEG-TS 单独取流、波形及变速沿[同一容器时钟](../../tests/unit/creation-retime.test.ts)。
-- [三镜六帧](../../tests/unit/creation-delivery.test.ts)、[预演附加原件](../../tests/unit/creation-animatic-sync.test.ts)、[三类音轨](../../tests/unit/creation-audio-delivery.test.ts)和[双工程协作](../../tests/unit/creation-collaboration.test.ts)核对请求、回执归属和本地合成。未向服务商发送请求。
+- [色卡](../../tests/unit/creation/delivery/color-delivery.test.ts)、[多声流与透明代理](../../tests/unit/creation/media/proxy-parity.test.ts)、[WebM Alpha](../../tests/unit/creation/media/webm.test.ts)、[字幕](../../tests/unit/creation/post/captions.test.ts)、[示波](../../tests/unit/creation/post/analysis.test.ts)、[跟踪与动画](../../tests/unit/creation/collaboration/post-handoff.test.ts)、[合成输入录音](../../tests/unit/creation/post/recording.test.ts)覆盖对应的本地处理。MPEG-TS 单独取流、波形及变速沿[同一容器时钟](../../tests/unit/creation/timeline/retime.test.ts)。
+- [三镜六帧](../../tests/unit/creation/delivery/delivery.test.ts)、[预演附加原件](../../tests/unit/creation/generation/animatic-sync.test.ts)、[三类音轨](../../tests/unit/creation/delivery/audio-delivery.test.ts)和[双工程协作](../../tests/unit/creation/collaboration/collaboration.test.ts)核对请求、回执归属和本地合成。未向服务商发送请求。
 
 ## 回归与构建
 
@@ -45,6 +45,8 @@
 - GPUI `pion-native-dev` 的 `creation` 常规回归 83 项通过，7 项显式媒体测试分别执行通过（6 项本地监视器、1 项两分钟虚拟音频）。设置页无窗口挂载测试通过。
 - 两版均通过 Cargo `check`、开发配置及 release 构建（`--offline --locked`，基础版加 `--no-default-features`）。本机隔离安装范围见下节；正式发行另验。
 - 临时副本补齐依赖后，导出 [EditInfo 和 VideoPosition](../../src/main/creation/projects.ts) 修复 `CreationWorkspace.run` 的 TS4053。Node 类型检查通过；测试配置仅余 `tests/unit/host/core/host-agent-service.test.ts:94` 的会话统计样例缺少 `runningSince`、`totalRunningSince`、`timedCount` 和 `finishedDurationMs`。工程、工作区、生命周期、协作和剪辑位置定向回归 16 项及选装样例 3 项复核通过。
+
+整理后，[创作测试](../../tests/unit/creation/)按七个领域递归发现。会话统计样例已补齐，隔离副本的 Node 和测试类型检查均通过。48 个创作文件的 255 项用例通过，含显式启用的三分钟四轨剪辑。构建、安装和窗口记录对应整理前版本。
 
 ## 两版隔离安装与开关
 

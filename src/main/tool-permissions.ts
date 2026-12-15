@@ -15,6 +15,7 @@ import type {
   ToolPermissionRules
 } from '../shared/types'
 
+import { TOOL_PERMISSION_CATEGORIES as CATEGORIES } from '../shared/types'
 import type { NativeP4PolicySnapshot } from '../shared/desktop-protocol/native-p4-capabilities'
 
 export const TOOL_PERMISSION_MARKER = '__PION_TOOL_PERMISSION__:'
@@ -35,7 +36,6 @@ interface ToolPermissionFile {
   projects: Record<string, ToolPermissionRules>
 }
 
-const CATEGORIES: ToolPermissionCategory[] = ['read', 'write', 'shell', 'network', 'external']
 /** Shared with the generated gate and the private execution wrapper. toolInfo is the SDK's actual tool descriptor. */
 export function permissionExecutionCategories(toolName: string, value: unknown, _cwd: string, toolInfo?: { sourceInfo?: { source?: string } }): ToolPermissionCategory[] {
   const input = value && typeof value === 'object' ? value as Record<string, unknown> : {}
@@ -517,11 +517,8 @@ const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const WRITE_TOOLS = new Set(["write", "edit"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 const ONEIRON_INTERNAL_TOOLS = new Set(["oneiron_task", "oneiron_ask_user", "oneiron_subagents"]);
-const NETWORK_TOOL = /(web|http|fetch|browser|search|crawl|url|download|upload|request|api)/i;
-const NETWORK_COMMAND = /(^|[;&|\s])(curl|wget|ssh|scp|sftp|rsync|telnet|nc|ncat|ftp|gh\s+api|git\s+(clone|fetch|pull|push)|npm\s+(install|publish|view)|pnpm\s+(add|install)|yarn\s+(add|install)|pip\s+install|cargo\s+install|docker\s+pull|kubectl\s+)/i;
 const DESTRUCTIVE_COMMAND = /(\brm\s+[^\n]*(?:-r|-f|--recursive|--force)|\bsudo\b|\b(?:chmod|chown)\b|\bmkfs\b|\bdd\s+[^\n]*\bof=|\b(?:shutdown|reboot|poweroff)\b|\bgit\s+(?:reset\s+--hard|clean\s+-[^\n]*f|checkout\s+--)|:\s*>\s*\/dev\/sd)/i;
 const sessionAllows = new Set();
-const OPAQUE_CATEGORIES = ["read", "write", "shell", "network", "external"];
 const MCP_RESOURCE_TOOLS = new Set(["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]);
 let getToolInfo = () => undefined;
 

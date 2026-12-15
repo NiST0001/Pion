@@ -1,4 +1,5 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { deferred } from '../support/deferred'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -25,12 +26,6 @@ vi.mock('../../../src/main/capability-catalogue', () => ({
   }))
 }))
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (error: unknown) => void
-  const promise = new Promise<T>((accept, decline) => { resolve = accept; reject = decline })
-  return { promise, resolve, reject }
-}
 async function gap() { for (let i = 0; i < 30; i++) await Promise.resolve() }
 const roots: string[] = []
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))) })

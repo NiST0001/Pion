@@ -102,8 +102,9 @@ mod settings_host_tests {
             .split("cx.observe_window_bounds(window,").next().unwrap();
         assert!(activation.contains("set_workbench_input_enabled(false"));
         assert!(!activation.contains("sync_workbench(false"));
-        assert!(!source.contains("sync_workbench(workbench_visible"));
-        assert!(source.contains("backend.sync_workbench(workbench_presented, cx)"));
+        let pump = include_str!("../glass_window/owner_pump.rs");
+        assert!(!source.contains("sync_workbench(workbench_visible") && !pump.contains("sync_workbench(workbench_visible"));
+        assert!(pump.contains("backend.sync_workbench(workbench_presented, cx)"));
     }
 }
 

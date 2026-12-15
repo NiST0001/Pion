@@ -18,7 +18,7 @@ import { validateNativeReferenceParams, type NativeReferenceParameters } from '.
 import { validateNativeTextReferenceParams, type NativeTextReferenceParameters } from './native-text-references'
 import { validateNativeAttachmentPreviewParams, type NativeAttachmentPreviewParams } from './native-attachment-preview'
 import type { CapabilitySettingsUpdate } from '../capability-settings'
-import type { ExtensionUiResponse, ToolPermissionResolution, ToolPermissionRules } from '../types'
+import { isToolPermissionCategory, type ExtensionUiResponse, type ToolPermissionResolution, type ToolPermissionRules } from '../types'
 import { validateQuestionSettings } from '../question-settings'
 import type { StartVerificationOptions } from '../operations'
 import { parseNativeDockEdit, type NativeDisplayResponse, type NativeDockEdit } from '../native-display-settings'
@@ -113,7 +113,7 @@ function answer(value: unknown): ExtensionUiResponse {
 const rules = (value: unknown): value is Partial<ToolPermissionRules> | null => {
   if (value === null) return true
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  return Object.entries(value).every(([key, decision]) => ['read', 'write', 'shell', 'network', 'external'].includes(key)
+  return Object.entries(value).every(([key, decision]) => isToolPermissionCategory(key)
     && (decision === 'allow' || decision === 'ask' || decision === 'deny'))
 }
 const capabilityUpdate = (v: unknown): v is CapabilitySettingsUpdate => {

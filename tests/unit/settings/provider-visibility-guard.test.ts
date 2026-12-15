@@ -1,30 +1,28 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { deferred } from '../support/deferred'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { ProviderVisibilityStore } from '../../../src/main/provider-visibility'
 
 const mocks = vi.hoisted(() => ({
+  read: vi.fn<typeof import('node:fs/promises').readFile>(),
   open: vi.fn<typeof import('node:fs/promises').open>(),
   rename: vi.fn<typeof import('node:fs/promises').rename>()
 }))
 vi.mock('node:fs/promises', async (importOriginal) => ({
-  ...await importOriginal<typeof import('node:fs/promises')>(), open: mocks.open, rename: mocks.rename
+  ...await importOriginal<typeof import('node:fs/promises')>(), readFile: mocks.read, open: mocks.open, rename: mocks.rename
 }))
 let fs: typeof import('node:fs/promises')
 let root: string
 let path: string
 const source = JSON.stringify({ version: 1, disabledProviderIds: [] })
-function deferred() {
-  let resolve!: () => void
-  const promise = new Promise<void>(done => { resolve = done })
-  return { promise, resolve }
-}
 beforeAll(async () => { fs = await vi.importActual<typeof fs>('node:fs/promises') })
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'pion-provider-guard-'))
   path = join(root, 'visibility.json')
   await writeFile(path, source)
+  mocks.read.mockReset().mockImplementation(fs.readFile)
   mocks.open.mockReset().mockImplementation(fs.open)
   mocks.rename.mockReset().mockImplementation(fs.rename)
 })
@@ -34,10 +32,10 @@ it.each(['load', 'queued'] as const)('refuses a retired owner after %s without s
   const entered = deferred()
   const blocked = deferred()
   let current = true
-  mocks.open.mockImplementationOnce(async (...args) => {
+  mocks.read.mockImplementationOnce(async (...args) => {
     entered.resolve()
     await blocked.promise
-    return fs.open(...args)
+    return fs.readFile(...args)
   })
   const store = new ProviderVisibilityStore(path)
   const preceding = phase === 'queued' ? store.setEnabled('openai', true) : undefined
@@ -48,6 +46,7 @@ it.each(['load', 'queued'] as const)('refuses a retired owner after %s without s
   blocked.resolve()
   await preceding
   await rejected
+  expect(mocks.open).not.toHaveBeenCalled()
   expect(await readFile(path, 'utf8')).toBe(source)
   expect(store.disabledProviderIds).toEqual([])
   expect(mocks.rename).not.toHaveBeenCalled()
@@ -83,13 +82,13 @@ it('cleans a closed staging file on precommit retirement and permits an explicit
   await store.shutdown()
 })
 
-it('retains committed memory and revision while rejecting retired adoption after successful rename', async () => {
+it('reports a committed save when the UI retires after rename', async () => {
   const store = new ProviderVisibilityStore(path)
   await store.load()
   const revision = store.getRevision()
   let current = true
   mocks.rename.mockImplementationOnce(async (...args) => { await fs.rename(...args); current = false })
-  await expect(store.setEnabled('openai', false, () => { if (!current) throw new Error('retired owner') })).rejects.toThrow('retired owner')
+  await expect(store.setEnabled('openai', false, () => { if (!current) throw new Error('retired owner') })).resolves.toBeUndefined()
   expect(current).toBe(false)
   expect(store.disabledProviderIds).toEqual(['openai'])
   expect(store.getRevision()).toBe(revision + 1)

@@ -1,21 +1,8 @@
 import { resolve } from 'node:path'
-import type { ToolPermissionCategory, ToolPermissionRequest } from '../../shared/types'
+import { isToolPermissionCategory, type ToolPermissionRequest } from '../../shared/types'
 import { TOOL_PERMISSION_MARKER } from '../tool-permissions'
 
-export interface ParsedToolPermission {
-  cwd: string
-  sessionPath?: string
-  toolName: string
-  category: ToolPermissionCategory
-  policyCategories: ToolPermissionCategory[]
-  summary: string
-  detail: string
-  risks: ToolPermissionRequest['risks']
-  canRemember: boolean
-  subagent?: boolean
-}
-
-const CATEGORIES = new Set(['read', 'write', 'shell', 'network', 'external'])
+export type ParsedToolPermission = Omit<ToolPermissionRequest, 'id' | 'createdAt' | 'timeoutAt'>
 
 /**
  * Parse and validate the JSON metadata embedded in a tool-permission
@@ -38,9 +25,7 @@ export function parseToolPermissionMetadata(title: string): ParsedToolPermission
       subagent?: unknown
     }
     const categories = Array.isArray(metadata.policyCategories)
-      ? metadata.policyCategories.filter((value): value is ToolPermissionCategory => (
-          typeof value === 'string' && CATEGORIES.has(value)
-        ))
+      ? metadata.policyCategories.filter(isToolPermissionCategory)
       : []
     const category = metadata.category
     if (
@@ -49,15 +34,14 @@ export function parseToolPermissionMetadata(title: string): ParsedToolPermission
       || typeof metadata.summary !== 'string'
       || typeof metadata.detail !== 'string'
       || categories.length === 0
-      || typeof category !== 'string'
-      || !CATEGORIES.has(category)
+      || !isToolPermissionCategory(category)
     ) return null
 
     return {
       cwd: resolve(metadata.cwd),
       sessionPath: typeof metadata.sessionPath === 'string' ? metadata.sessionPath : undefined,
       toolName: metadata.toolName,
-      category: category as ToolPermissionCategory,
+      category,
       policyCategories: [...new Set(categories)],
       summary: metadata.summary,
       detail: metadata.detail,

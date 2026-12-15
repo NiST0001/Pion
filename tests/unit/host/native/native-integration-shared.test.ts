@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const io = vi.hoisted(() => ({ raw: '{}', writes: [] as unknown[], retired: false }))
 vi.mock('node:fs/promises', () => ({ readFile: vi.fn(async () => io.raw) }))
-vi.mock('../../../../src/main/atomic-json-file', () => ({
-  settleJsonQueue: (promise: Promise<unknown>) => promise.then(() => undefined, () => undefined),
+vi.mock('../../../../src/main/atomic-json-file', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../src/main/atomic-json-file')>(),
   writeAtomicJson: vi.fn(async (_path: string, value: unknown, current: () => void) => {
     current(); io.writes.push(value); io.raw = JSON.stringify(value); io.retired = true
   })

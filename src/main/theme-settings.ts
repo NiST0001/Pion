@@ -1,13 +1,11 @@
 import { readFile } from 'node:fs/promises'
 import { isThemeId, type ThemeId } from '../shared/theme'
-import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
+import { JsonSettingsStore, writeAtomicJson } from './atomic-json-file'
 
 /** Separate from both Chromium cache and application files replaced by installs.
  * Older application versions cannot erase this key when saving other settings. */
-export class ThemeSettingsStore {
-  private operations: Promise<void> = Promise.resolve()
-  private closed = false
-  constructor(private readonly path: () => string) {}
+export class ThemeSettingsStore extends JsonSettingsStore {
+  constructor(private readonly path: () => string) { super('Theme') }
 
   private async read(path: string): Promise<ThemeId | null> {
     try {
@@ -33,18 +31,5 @@ export class ThemeSettingsStore {
       await writeAtomicJson(path, value, assertCurrent)
       return value
     })
-  }
-
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new Error('Theme settings are closed'))
-    const result = this.operations.then(operation)
-    this.operations = settleJsonQueue(result)
-    return result
-  }
-
-  /** Close admission and wait for actual reads, writes and staging cleanup. */
-  shutdown(): Promise<void> {
-    this.closed = true
-    return this.operations
   }
 }

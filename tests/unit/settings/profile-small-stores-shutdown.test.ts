@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { deferred } from '../support/deferred'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -7,25 +8,14 @@ vi.mock('node:fs/promises', () => io)
 import { CapabilitySettingsStore } from '../../../src/main/capability-settings'
 import { ProviderVisibilityStore } from '../../../src/main/provider-visibility'
 
-function deferred<T = void>() {
-  let resolve!: (value: T | PromiseLike<T>) => void
-  let reject!: (error: unknown) => void
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
-  return { promise, resolve, reject }
-}
 function missing() { return Object.assign(new Error('missing'), { code: 'ENOENT' }) }
 function writer() {
   return { writeFile: vi.fn().mockResolvedValue(undefined), sync: vi.fn().mockResolvedValue(undefined), close: vi.fn().mockResolvedValue(undefined) }
 }
 function reader(content: unknown) {
-  const bytes = Buffer.from(JSON.stringify(content))
   return {
-    stat: vi.fn().mockResolvedValue({ isFile: () => true, size: bytes.length }),
-    read: vi.fn(async (buffer: Buffer, offset: number, _length: number, position: number) => {
-      if (position >= bytes.length) return { bytesRead: 0 }
-      bytes.copy(buffer, offset)
-      return { bytesRead: bytes.length }
-    }),
+    stat: vi.fn().mockResolvedValue({ isFile: () => true }),
+    readFile: vi.fn().mockResolvedValue(JSON.stringify(content)),
     close: vi.fn().mockResolvedValue(undefined)
   }
 }
@@ -48,18 +38,27 @@ function setup(kind: 'capability' | 'provider') {
 }
 
 beforeEach(() => {
+  io.readFile.mockRejectedValue(missing())
   io.mkdir.mockResolvedValue(undefined)
   io.rename.mockResolvedValue(undefined)
   io.unlink.mockResolvedValue(undefined)
 })
 afterEach(() => { vi.resetAllMocks() })
 
-it.each(['capability', 'provider'] as const)('%s shutdown waits for admitted read close and queued writes', async (kind) => {
+it.each(['capability', 'provider'] as const)('%s shutdown waits for the admitted read and queued writes', async (kind) => {
   const store = setup(kind)
   const handle = reader(store.input)
   const close = deferred()
   const entered = deferred()
-  handle.close.mockImplementation(() => { entered.resolve(); return close.promise })
+  if (kind === 'capability') {
+    handle.close.mockImplementation(() => { entered.resolve(); return close.promise })
+  } else {
+    io.readFile.mockImplementationOnce(async () => {
+      entered.resolve()
+      await close.promise
+      return JSON.stringify(store.input)
+    })
+  }
   const writes = [writer(), writer()]
   io.open.mockImplementation((_path, flags) => flags === 'r' ? Promise.resolve(handle) : Promise.resolve(writes.shift()))
   const read = store.read()
@@ -75,7 +74,7 @@ it.each(['capability', 'provider'] as const)('%s shutdown waits for admitted rea
   expect(done).toBe(false)
   close.resolve()
   await Promise.all([read, first, second, shutdown])
-  expect(handle.close).toHaveBeenCalledTimes(1)
+  expect(kind === 'capability' ? handle.close : io.readFile).toHaveBeenCalledOnce()
   expect(io.rename).toHaveBeenCalledTimes(2)
   expect(done).toBe(true)
   expect(store.snapshot()).toBeDefined()
@@ -122,31 +121,28 @@ it.each(['capability', 'provider'] as const)('%s shutdown waits for an admitted 
 
 it('blocks provider writes after a bad read and explicitly reloads repaired source', async () => {
   const store = new ProviderVisibilityStore('/profile/providers.json')
-  const invalid = reader({ invalid: true })
-  const repaired = reader({ version: 1, disabledProviderIds: ['example'] })
-  io.open.mockResolvedValueOnce(invalid).mockResolvedValueOnce(repaired)
+  io.readFile.mockResolvedValueOnce('{"invalid":true}')
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, disabledProviderIds: ['example'] }))
   await expect(store.load()).rejects.toThrow()
   await expect(store.setEnabled('example', false)).rejects.toThrow()
-  expect(io.open).toHaveBeenCalledTimes(1)
+  expect(io.readFile).toHaveBeenCalledOnce()
+  expect(io.open).not.toHaveBeenCalled()
   await store.load()
   expect(store.disabledProviderIds).toEqual(['example'])
-  expect(io.open).toHaveBeenCalledTimes(2)
-  expect(invalid.close).toHaveBeenCalledTimes(1)
-  expect(repaired.close).toHaveBeenCalledTimes(1)
+  expect(io.readFile).toHaveBeenCalledTimes(2)
   expect(io.rename).not.toHaveBeenCalled()
   await expect(store.shutdown()).resolves.toBeUndefined()
 })
 
-it('allows an explicit provider reload after a settled ordinary read-close failure', async () => {
+it('allows an explicit provider reload after a settled ordinary read failure', async () => {
   const store = new ProviderVisibilityStore('/profile/providers.json')
-  const handle = reader({ version: 1, disabledProviderIds: [] })
-  handle.close.mockRejectedValue(new Error('close failed'))
-  io.open.mockResolvedValueOnce(handle).mockResolvedValueOnce(reader({ version: 1, disabledProviderIds: ['example'] }))
-  await expect(store.load()).rejects.toThrow('close failed')
+  io.readFile.mockRejectedValueOnce(new Error('read failed'))
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, disabledProviderIds: ['example'] }))
+  await expect(store.load()).rejects.toThrow('read failed')
   expect(store.getRevision()).toBe(0)
   await store.load()
   expect(store.disabledProviderIds).toEqual(['example'])
-  expect(handle.close).toHaveBeenCalledTimes(1)
+  expect(io.readFile).toHaveBeenCalledTimes(2)
   await expect(store.shutdown()).resolves.toBeUndefined()
 })
 
@@ -196,30 +192,22 @@ it('keeps a postpublish retired capability snapshot unknown until explicit rerea
   } finally { await fs.rm(directory, { recursive: true, force: true }) }
 })
 
-it('queues an explicit provider reread behind the failed read’s real close', async () => {
+it('queues an explicit provider reread behind the failed read’s actual settlement', async () => {
   const store = new ProviderVisibilityStore('/profile/providers.json')
-  const handle = reader({ invalid: true })
-  const gate = deferred()
-  const entered = deferred()
-  handle.close.mockImplementation(() => { entered.resolve(); return gate.promise })
-  const repaired = reader({ version: 1, disabledProviderIds: ['example'] })
-  io.open.mockResolvedValueOnce(handle).mockResolvedValueOnce(repaired)
-  const loading = store.load()
-  const failed = expect(loading).rejects.toThrow()
+  const gate = deferred<string>()
+  io.readFile.mockReturnValueOnce(gate.promise)
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, disabledProviderIds: ['example'] }))
+  const failed = expect(store.load()).rejects.toThrow('read failed')
   const rereading = store.load()
-  await entered.promise
-  expect(io.open).toHaveBeenCalledTimes(1)
-  const shutdown = store.shutdown()
   let done = false
-  void shutdown.then(() => { done = true })
+  const shutdown = store.shutdown().then(() => { done = true })
   await Promise.resolve()
+  expect(io.readFile).toHaveBeenCalledOnce()
   expect(done).toBe(false)
-  gate.resolve()
+  gate.reject(new Error('read failed'))
   await Promise.all([failed, rereading, shutdown])
   expect(store.disabledProviderIds).toEqual(['example'])
-  expect(io.open).toHaveBeenCalledTimes(2)
-  expect(handle.close).toHaveBeenCalledTimes(1)
-  expect(repaired.close).toHaveBeenCalledTimes(1)
+  expect(io.readFile).toHaveBeenCalledTimes(2)
 })
 
 it.each(['capability', 'provider'] as const)('%s retries failed writes after confirmed close and cleanup', async (kind) => {
@@ -275,11 +263,12 @@ it.each(['capability', 'provider'] as const)('%s retains an invalid source witho
   const store = setup(kind)
   const handle = reader({ invalid: true })
   io.open.mockResolvedValue(handle)
+  io.readFile.mockResolvedValue('{"invalid":true}')
   await expect(store.read()).rejects.toThrow()
   await expect(store.write(0)).rejects.toThrow()
   await expect(store.shutdown()).resolves.toBeUndefined()
-  expect(handle.close).toHaveBeenCalledTimes(1)
-  expect(io.open).toHaveBeenCalledTimes(1)
+  expect(kind === 'capability' ? handle.close : io.readFile).toHaveBeenCalledOnce()
+  expect(io.open).toHaveBeenCalledTimes(kind === 'capability' ? 1 : 0)
   expect(io.rename).not.toHaveBeenCalled()
 })
 
@@ -325,7 +314,6 @@ it.each(['capability', 'provider'] as const)('%s permits an explicit save retry 
   const failure = Object.assign(new Error('close unknown'), { closeUnknown: true })
   handle.close.mockRejectedValue(failure)
   io.open.mockImplementation((_path, flags) => flags === 'r' ? Promise.reject(missing()) : Promise.resolve(handle))
-  io.readFile.mockRejectedValue(missing())
   await store.read()
   const snapshot = store.snapshot()
   const observed = await store.write(0).catch((error: unknown) => error)

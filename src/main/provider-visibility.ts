@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
+import { JsonSettingsStore, writeAtomicJson } from './atomic-json-file'
 
 function validProviderId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
@@ -17,16 +17,14 @@ export function parseDisabledProviders(value: unknown): Set<string> {
 }
 
 /** Oneiron-owned display preferences only: never modifies SDK models, credentials or sessions. */
-export class ProviderVisibilityStore {
+export class ProviderVisibilityStore extends JsonSettingsStore {
   private loaded = false
   private loadFailure: { error: unknown } | undefined
-  private operations: Promise<void> = Promise.resolve()
-  private closed = false
   private disabled = new Set<string>()
   private source: Record<string, unknown> = {}
   private revision = 0
 
-  constructor(private readonly filePath: string) {}
+  constructor(private readonly filePath: string) { super('Provider visibility') }
 
   getRevision(): number { return this.revision }
   get disabledProviderIds(): readonly string[] { return [...this.disabled].sort() }
@@ -107,18 +105,5 @@ export class ProviderVisibilityStore {
       await this.ensureLoaded(true)
       return providers.map((provider) => ({ ...provider, enabled: !this.disabled.has(provider.id) }))
     })
-  }
-
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new Error('Provider visibility settings are closed'))
-    const result = this.operations.then(operation)
-    this.operations = settleJsonQueue(result)
-    return result
-  }
-
-  /** Close admission and wait for actual reads, writes and staging cleanup. */
-  shutdown(): Promise<void> {
-    this.closed = true
-    return this.operations
   }
 }

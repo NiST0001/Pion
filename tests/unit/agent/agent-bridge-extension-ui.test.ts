@@ -322,9 +322,8 @@ describe('AgentBridge extension UI requests', () => {
 
     expect(listener).toHaveBeenCalledTimes(1)
     expect(listener).toHaveBeenCalledWith(expect.objectContaining({
-      toolName: 'write',
-      summary: '需要修改项目文件'
-    }), undefined)
+      toolName: 'write', summary: '需要修改项目文件', timeoutAt: null
+    }), { origin: { cwd: value.backend.cwd, sessionPath: value.backend.sessionPath } })
     off()
   })
 
@@ -540,14 +539,24 @@ describe('AgentBridge extension UI requests', () => {
     expect((value.backend as { localFollowUps?: unknown[] }).localFollowUps).toHaveLength(1)
   })
 
-  it('cancels malformed interactive requests instead of leaving the Agent waiting', async () => {
+  it('keeps an explicit empty selection cancellable without fabricating an answer', async () => {
+    const value = await fixture()
+    value.handle({ type: 'extension_ui_request', id: 'empty', method: 'select', title: 'empty list', options: [] })
+    const [request] = value.bridge.getPendingExtensionUiRequests()
+    expect(request).toMatchObject({ options: [], timeoutAt: null })
+    expect(value.writes).toEqual([])
+    await value.bridge.resolveExtensionUiRequest(request.id, { cancelled: true })
+    expect(JSON.parse(value.writes[0])).toEqual({ type: 'extension_ui_response', id: 'empty', cancelled: true })
+    expect(value.bridge.getPendingExtensionUiRequests()).toEqual([])
+  })
+
+  it('cancels a select request missing its options instead of leaving the Agent waiting', async () => {
     const value = await fixture()
     expect(value.handle({
       type: 'extension_ui_request',
       id: 'pi-request-bad',
       method: 'select',
-      title: 'missing options',
-      options: []
+      title: 'missing options'
     })).toBe(true)
 
     expect(value.bridge.getPendingExtensionUiRequests()).toEqual([])

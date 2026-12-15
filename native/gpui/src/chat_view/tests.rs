@@ -462,7 +462,7 @@ fn history_unanchored_window_needs_new_physical_input_for_each_page() {
 
 #[test]
 fn transcript_wheel_uses_retained_handle_and_host_clock_without_extra_input() {
-    let source = include_str!("../chat_view.rs");
+    let source = include_str!("scroll_input.rs");
     let adapter = include_str!("history_rows.rs").split("impl Default for BackendScroll {").nth(1).unwrap()
         .split("\n}\n").next().unwrap();
     assert!(adapter.contains("SmoothScrollHandle::new(handle.clone())"));
@@ -471,7 +471,7 @@ fn transcript_wheel_uses_retained_handle_and_host_clock_without_extra_input() {
     assert!(wheel.contains("state.record_input(input.scope)"));
     assert!(wheel.contains("state.directed_input(&input.handle, edge, stroke)"));
     assert!(wheel.contains("state.input_enabled && !preedit && !cx.reduce_motion() && input.smooth.host_wheel(event, window)"));
-    let advance = source.split("pub fn advance_status(").nth(1).unwrap().split("pub fn replay_status").next().unwrap();
+    let advance = include_str!("activity.rs").split("pub fn advance_status(").nth(1).unwrap().split("pub fn replay_status").next().unwrap();
     assert!(advance.contains("smooth.advance_host("));
     assert!(advance.contains("state.measure_edge_input(handle)"));
     assert!(advance.contains("state.wheel_owns_scroll()"));

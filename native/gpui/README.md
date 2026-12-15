@@ -1,8 +1,8 @@
 # 原生开发 wrapper 与业务库
 
-> GPUI 与 probe 统一采用用户确认性能达标的唯一 Screen 配方。原 SDF／L4 法线乘有界虚拟厚度作单次 UV／RGB 偏移，透射保持原四采样正权 mip Frost，零模糊精确旁路；反射保持背景屏幕近似和有限 UI 灯形状屏幕光瓣，以及实际灯面 Z、接收朝向与 clip 距离。`RenderOptions` 仅保 `render_scale`、`glass_reflections`、`ui_lights`。旧物理参考、Full／Coarse、Post 与灯缓存退出，原直视灯、guide、去重、输入／IME、帧预算和 owner 保持。用户拒绝的 mirror／compactbell 修整保持撤回；用户性能确认与历史 CPU／GPU／窗口收据分别记账。见[唯一 Screen 记录](../../docs/native/history/gpui-screen-space-glass.md)。
+> GPUI 与 probe 统一采用用户确认性能达标的唯一 Screen 配方。原 SDF／L4 法线乘有界虚拟厚度作单次 UV／RGB 偏移，透射按模糊质量使用 4／8／16 次正权 mip Frost 采样，零模糊精确旁路；反射保持背景屏幕近似和有限 UI 灯形状屏幕光瓣，以及实际灯面 Z、接收朝向与 clip 距离。`RenderOptions` 仅保 `render_scale`、`glass_reflections`、`ui_lights`。旧物理参考、Full／Coarse、Post 与灯缓存退出，原直视灯、guide、去重、输入／IME、帧预算和 owner 保持。用户拒绝的 mirror／compactbell 修整保持撤回；用户性能确认与历史 CPU／GPU／窗口收据分别记账。见[唯一 Screen 记录](../../docs/native/history/gpui-screen-space-glass.md)。
 
-[`src/main.rs`](src/main.rs) 是 `pion-native-dev` 统一开发 wrapper，由 [`scripts/dev-native.mjs`](../../scripts/dev-native.mjs) 启动。当前 Linux Wayland 窗口调用 `glass_window::run_with_preferences`，GPUI 承载 `gpui-base::Textarea` 和按钮；背景与输入框底板复用 `raytrace::Renderer`，F12 直达设置的外观页。默认保持诊断预览，业务 owner 休眠；Node 诊断 sidecar 与诊断/业务各自的实际关闭屏障继续保留。渲染细节见 [`../raytrace/README.md`](../raytrace/README.md)。
+[`src/main.rs`](src/main.rs) 是 `pion-native-dev` 统一开发 wrapper，由 [`scripts/dev-native.mjs`](../../scripts/dev-native.mjs) 启动。当前 Linux Wayland 窗口调用 `glass_window::run_with_preferences`，GPUI 承载 `gpui-base::Textarea` 和按钮；背景与输入框底板复用 `raytrace::Renderer`，F12 直达设置的外观页。开发启动器默认打开业务工作区，`--diagnostics` 仅作本地预览。诊断与业务 sidecar 各自等待实际关闭。渲染细节见 [`../raytrace/README.md`](../raytrace/README.md)。
 
 [`src/lib.rs`](src/lib.rs) 保留协议、所有权、业务纯数据模型与原生适配，包含会话和历史投影、主题、认证状态、终端状态、显示与停靠布局、剪贴板等模块；这些库的保留与当前窗口的业务绘制分开。`Cargo.toml` 同时依赖 [`raytrace`](../raytrace/Cargo.toml) 和纯计算库 [`ui`](../ui/README.md)，后者也由 raytrace 使用。
 
@@ -11,19 +11,23 @@
 - [`opening/`](src/opening/)：`mark` 生成徽标，`motion` 求各方块姿态，`paint` 批量绘制，`editor` 提供外观页预览与编辑。启动和预览共用三段播放器，速度与画面参数共用 [`controls/slider.rs`](src/controls/slider.rs)。
 - `settings/`：认证、模型、能力、用量、通知和插件；`panel_style/picker.rs` 共用固定玻璃底板与独立倾斜选项的 Select／Popup 接线，`panel_style.rs` 共用审查与下拉的反馈。`usage/` 复用 gpui-base 绘制 Token 构成、每日走势和项目／模型排行；`run_metrics.rs` 共用构成图。
 - `workbench/`：Git、会话、任务、验证；`system/`、`terminal/`、`layout/` 分持系统回执、终端状态和显示／Dock。旧阶段模块名仅在入口接线中兼容保留，物理文件按职责命名。
-- `glass_window/`：`keyboard`、`graphics_frame`、`frame_clock`、`replay_layout`、`root_render` 分持按键、同设备帧、时钟、同帧布局与根绘制。会话列表和主区共用顶栏重放范围，未读条单独采集下层列表。
+- [`glass_window/`](src/glass_window/)：`navigation`、`dividers`、`keyboard` 处理导航、分栏和按键；`subscriptions` 连接工作区事件，`owner_pump` 唤醒窗口。`graphics_frame`、`frame_clock`、`replay_layout`、`root_render` 负责帧接线、时钟、同帧布局与根绘制。
+- [`topbar/`](src/topbar/)：`model` 维护页签模型，`oneiron` 解析当前导航，`render` 绘制顶栏。
 - `backend_workspace/`：`chat_projection`、`sidebar_projection`、`queue_interaction`、`composer_media`、`owner_pump` 分持正文、侧栏、队列、媒体与原回执分派；根模块继续持同一 Workspace owner。
-- `BackendChat` 持有 `project_catalog.rs` 的会话索引，`backend_chat/session_rows.rs` 按工作树采用列表、首发保存与改名。`sidebar/tree.rs` 复用已保存行展示会话、搜索和首页近期，按窗口内全部运行路径排序和筛选。`backend_favorites.rs` 按当前配置读取跨项目收藏，`sidebar/favorites.rs` 沿索引定位会话，增删直接写入目标工作树的收藏设置。`workbench/sessions/tree.rs` 与 `archive.rs` 复用整理快照。`composer_view/drafts.rs` 负责草稿交接。`backend_interactions/queue_drawer.rs` 保留本地队列行的操作槽，按各项凭证启用，输入时保持原换行。
+- [`backend_chat/`](src/backend_chat/)：`selection` 交接选择，`owner_events` 分发事件，`history_load` 加载历史，`live` 处理实时回复、队列和发送，`history_live/publication` 合并可见分支。`session_rows` 按工作树更新 `project_catalog` 索引。
+- `sidebar/tree.rs` 复用已保存行展示会话、搜索和首页近期，按窗口内全部运行路径排序和筛选。`backend_favorites.rs` 按当前配置读取跨项目收藏，`sidebar/favorites.rs` 沿索引定位会话，增删直接写入目标工作树的收藏设置。`workbench/sessions/tree.rs` 与 `archive.rs` 复用整理快照。
+- [`composer_view/`](src/composer_view/)：`drafts` 交接草稿，`backend` 接入会话，`status` 处理状态操作，`layout` 负责编辑器定位与切页。`backend_interactions/workspace_buttons` 共用按钮接线，`queue_drawer` 保留队列操作槽。
+- [`creation/`](src/creation/)：选装工作台按首页、资产、实体、图像和视频归组。`picker` 将路径交给发起操作的编辑器，与聊天附件和项目选择共用 [文件选择等待逻辑](src/system/file_picker.rs)。
 - `child_sessions.rs` 按窗口接收子代理变化通知，复用 `workbench/tasks.rs` 的只读记录解析和原保留期限。侧栏按真实父会话折展，`chat_view/child.rs` 使用独立聊天时间线。Esc 或点原会话恢复停驻的编辑器与阅读位置。
-- `chat_view.rs` 按会话保留正文、折展和阅读位置。`chat_view/viewport.rs` 处理阅读手势，`measurements.rs` 按实测行高维护阅读锚点和上下约三屏的预热区；仅在滚动时回收远端行实体，保留渐显进度。`history_rows.rs` 复用行与实测玻璃；`controls/scroll.rs` 共用普通纵向滚动容器接线。
+- [`chat_view/`](src/chat_view/)：`publication` 发布会话行和阅读位置，`transcript` 布局正文与导航，`activity` 和 `status_surface` 负责状态抽屉与共享折展按钮。`scroll_input` 和 `viewport` 处理滚动与阅读手势，`measurements.rs` 按实测行高维护阅读锚点和上下约三屏的预热区；仅在滚动时回收远端行实体，保留渐显进度。`history_rows.rs` 复用行与实测玻璃；`controls/scroll.rs` 共用普通纵向滚动容器接线。
 
-当前结构和定向验证见[收敛记录](../../docs/native/history/gpui-structure-reuse-cleanup.md)。下文历史诊断布局与旧收据保持原快照范围，现行玻璃契约统一以[渲染说明](../raytrace/README.md)的 Screen 路径为准。
+此前结构和定向验证见[收敛记录](../../docs/native/history/gpui-structure-reuse-cleanup.md)。下文历史诊断布局与旧收据保持原快照范围，现行玻璃契约统一以[渲染说明](../raytrace/README.md)的 Screen 路径为准。
 
 `src/composer_view.rs` 保持内存草稿，文本发送仅在显式交互模式开放；预览的附件按钮通过 `src/system/file_picker.rs` 私有持真实系统选择请求并仅保存本地路径，实际 receiver 收口前保 owner/退出屏障。`src/controls/icons.rs` 统一纯白几何十字/发送箭头；稳定按钮槽的 `ButtonGeometry` 一次实测共用中心/姿态，图标与玻璃同源且命中框固定，实际 framebuffer/scale 保分数 DPI 对齐。`src/controls/` 复用纯 `ui::animation` 保附件 hover 轻放大/90° 旋转与几何居中十字，移除按压/快击压扁；附件 HDR core 仅真实 picker 选择期启用，常态/hover/归位期功率0而白十字继续显示；选择期转180°并保持、选择或取消立即关光并归0，unknown 冻结原 owner与光源状态；减少动效/forced-colors 静态；`src/glass_window.rs` 按实际布局映射玻璃，借用 GPUI 的设备、队列和 target，不另建可见窗口。`../gpui-wgpu/` 保留固定上游与 Apache-2.0 来源，补同帧回调与 atlas 黑描边；设备与原窗口关闭屏障独立于业务 owner。细节及历史验证见[输入框接线](../../docs/native/gpui-glass-composer.md)。
 
 业务入口由 `src/backend_workspace.rs` 接既有私有 sidecar。普通开发启动复用 Oneiron profile 与 SDK 根并启用交互；内部二进制手动覆盖须提供[四项显式绝对业务路径](../../docs/development.md#当前玻璃工作区显式业务入口)，额外 `--interactive` 开放文本发送、流式回复、停止及所属会话权限/提问卡片。普通交互入口向 GPUI 与业务 sidecar 继承完整宿主环境，再覆盖所属 profile/SDK/内部路径；诊断入口保最小白名单，显式只读入口保原隔离边界。Linux 用户明确激活的外链与 OAuth 默认沿系统 `xdg-open`，无需额外开关，可用 `PION_NATIVE_EXTERNAL_OPENER` 显式覆盖，保原 operation/owner 与实际 helper 收尾。
 
-顶栏「统计」与输入框的上下文进度条共用 `src/run_metrics.rs`。本轮与累计用时采用 RunStore 已派发运行的时间区间，累计合并重叠，统计页可见时沿原宿主时钟按秒刷新。输入历史沿 `src/composer_view/input_history.rs` 读取当前用户消息；Markdown 复用 GPUI Base，常用公式在 `src/native_math.rs` 原生排版。详见[会话统计与输入](../../docs/feature-contracts.md#会话统计与输入)。
+顶栏「统计」与输入框的上下文进度条共用 `src/run_metrics.rs`。本轮与累计用时采用 RunStore 已派发运行的时间区间，累计合并重叠，统计页可见时沿原宿主时钟按秒刷新。输入历史沿 `src/composer_view/input_history.rs` 读取当前用户消息；Markdown 复用 GPUI Base，常用公式由[公式模块](src/chat_view/native_markdown_blocks/math.rs)原生排版。详见[会话统计与输入](../../docs/feature-contracts.md#会话统计与输入)。
 
 当前[日常行为对齐](../../docs/native/history/gpui-daily-behavior-parity.md)仅交付源码，启动由用户执行，本轮未新增构建、测试或实机收据；已有历史收据保持冻结。图片 helper 复用锁定 `image` codec，预览支持 PNG/JPEG/GIF/WebP/BMP/TIFF/ICO 七类栅格及本机 SVG；原文件附件保留格式，AVIF/HEIC 预览由 `src/heif_preview.rs` 在图片 worker 按需加载系统 `libheif.so.1` 和对应解码器。Enter 复用原 Bridge 的发送／运行中 steer 与队列语义，队列单击操作；草稿保存与发送解耦，草稿、阅读位置和模型选择按所属会话隔离，文字引用与符号链接沿原读取路径。普通列表／目录读取保持冷态，明确新建或打开会话模型选择器沿原流程准备 runtime；普通交互历史复用原 Bridge 与 SDK `SessionManager.open`，旧格式迁移沿原 SDK，显式只读／诊断保留只读适配。业务工作区一次关窗即退休 owner，无额外草稿读取、保存、清理、IME 门、回执等待或再次点击要求；已接纳的文件事务与 Node 子进程操作在正常窗口关闭后沿原 owner shutdown 收尾。picker 的 UI／App 继续持有实际 Future 收尾，关闭意图一次退休，沿原 GPU 收尾路径退出。
 

@@ -1,17 +1,15 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DEFAULT_SUBAGENT_SETTINGS, validateSubagentSettings, type SubagentSettings } from '../shared/subagents'
-import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
+import { JsonSettingsStore, writeAtomicJson } from './atomic-json-file'
 
 export function subagentSettingsFilePath(userData: string): string {
   return join(userData, 'pion-subagents.json')
 }
 
 /** Serialize reads with atomic replacement so later batches observe accepted saves. */
-export class SubagentSettingsStore {
-  private operations: Promise<void> = Promise.resolve()
-  private closed = false
-  constructor(private readonly path: () => string) {}
+export class SubagentSettingsStore extends JsonSettingsStore {
+  constructor(private readonly path: () => string) { super('Subagent') }
 
   private async read(path: string): Promise<SubagentSettings> {
     let raw: string
@@ -46,18 +44,5 @@ export class SubagentSettingsStore {
       await writeAtomicJson(path, settings, assertCurrent)
       return settings
     })
-  }
-
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new Error('Subagent settings are closed'))
-    const result = this.operations.then(operation)
-    this.operations = settleJsonQueue(result)
-    return result
-  }
-
-  /** Close admission and wait for actual reads, writes and staging cleanup. */
-  shutdown(): Promise<void> {
-    this.closed = true
-    return this.operations
   }
 }

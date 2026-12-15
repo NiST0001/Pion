@@ -8,10 +8,6 @@ use std::cmp::Reverse;
 mod editor;
 use editor::START;
 
-// The window registers its existing picker here for both project and asset forms.
-pub(super) struct CreationPicker(pub(super) crate::system::file_picker::Picker);
-impl gpui::Global for CreationPicker {}
-
 const GALLERIES: &[(&str, &str, CreationPage)] = &[
     ("video", "最近影片", CreationPage::Video),
     ("image", "图片画廊", CreationPage::Images),

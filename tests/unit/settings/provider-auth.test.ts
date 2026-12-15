@@ -1,4 +1,5 @@
 import { CredentialSynchronizationError, SettingsManager, ModelRuntime } from '@earendil-works/pi-coding-agent'
+import { deferred } from '../support/deferred'
 import { describe, expect, it, vi } from 'vitest'
 import { ProviderAuthService } from '../../../src/main/provider-auth'
 
@@ -41,12 +42,6 @@ function runtimeFixture(overrides: Partial<ModelRuntime> = {}): ModelRuntime {
   } as unknown as ModelRuntime
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (error: Error) => void
-  const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail })
-  return { promise, resolve, reject }
-}
 
 describe('ProviderAuthService', () => {
   it('shares offline reads across refreshes and preserves a strongly invalidated cache after an old failure', async () => {
@@ -87,11 +82,14 @@ describe('ProviderAuthService', () => {
     } finally { create.mockRestore() }
   })
 
-  it('fails explicitly on an oversized local model directory', async () => {
-    const runtime = runtimeFixture({ getAvailableSnapshot: vi.fn().mockReturnValue(Array(4097).fill({ provider: 'one', id: 'model' })) })
+  it('projects the complete local model directory beyond the old page limit', async () => {
+    const models = Array.from({ length: 4097 }, (_, index) => ({ provider: 'one', id: `model-${index}` }))
+    const runtime = runtimeFixture({ getAvailableSnapshot: vi.fn().mockReturnValue(models) })
     const service = new ProviderAuthService(async () => runtime)
-    await expect(service.listAvailableModels()).rejects.toThrow('目录过大')
+    const available = await service.listAvailableModels()
+    expect(available.map(({ provider, id }) => ({ provider, id }))).toEqual(models)
     expect(runtime.login).not.toHaveBeenCalled()
+    expect(runtime.logout).not.toHaveBeenCalled()
   })
 
   it('projects Pi provider methods and status without credential values', async () => {

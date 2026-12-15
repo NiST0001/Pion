@@ -18,8 +18,8 @@ vi.mock('node:fs/promises', () => ({
   writeFile: vi.fn(async (file: string, value: string) => { state.files.set(file, value) }),
   rename: vi.fn(async (from: string, to: string) => { state.files.set(to, state.files.get(from)!); state.files.delete(from) })
 }))
-vi.mock('../../../../src/main/atomic-json-file', () => ({
-  settleJsonQueue: (pending: Promise<unknown>) => pending.then(() => {}, () => {}),
+vi.mock('../../../../src/main/atomic-json-file', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../src/main/atomic-json-file')>(),
   writeAtomicJson: async (file: string, value: unknown, guard: () => void) => {
     guard(); state.writes.push({ file, value }); state.files.set(file, JSON.stringify(value, null, 2) + '\n'); state.afterCommit?.()
   }

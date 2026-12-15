@@ -1,5 +1,5 @@
 use super::*;
-use crate::{controls::{RowBand, StatusHint, primary_activation}, system::file_picker::{Picker, PickerOutcome}};
+use crate::controls::{RowBand, StatusHint, primary_activation};
 use gpui::{ExternalPaths, canvas, fill, point, size};
 use gpui_base::input::InputEvent;
 use std::{collections::BTreeSet, path::PathBuf};
@@ -10,9 +10,6 @@ mod transfer;
 
 const IMPORT: &str = "asset-import";
 const RELINK: &str = "asset-relink";
-
-// The window owns the portal request and drains this same picker at shutdown.
-use super::home::CreationPicker as AssetPicker;
 
 fn tags(asset: &Value) -> impl Iterator<Item = &str> {
     rows(&asset["tags"]).iter().map(label)
@@ -67,10 +64,6 @@ fn waveform(samples: &[Value], color: u32, height: f32) -> impl IntoElement + us
 }
 
 impl CreationPanel {
-    pub(crate) fn install_asset_picker(picker: Picker, cx: &mut App) {
-        cx.set_global(AssetPicker(picker));
-    }
-
     fn search_input(&mut self, key: &str, placeholder: &'static str, window: &mut Window,
         cx: &mut Context<Self>) -> Entity<InputState> {
         self.fields.entry(key.to_owned()).or_insert_with(|| {
@@ -115,30 +108,16 @@ impl CreationPanel {
     }
 
     fn asset_picker(&self, relink: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<style::Projected<Button>> {
-        let picker = cx.try_global::<AssetPicker>()?.0.clone();
+        let picker = cx.try_global::<CreationPicker>()?.0.clone();
         let (key, title, editor) = if relink { ("choose-relink", "选择文件", self.fields[RELINK].entity_id()) }
             else { ("choose-import", "选择文件…", self.bodies[IMPORT].entity_id()) };
         Some(style::action(key, title, self.ready(), self.wire.scope().epoch, self.palette, window, cx)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !this.ready() { return; }
                 let Some(id) = picker.borrow_mut().start(cx) else { return; };
-                let picker = picker.clone();
-                cx.spawn_in(window, async move |this, cx| {
-                    std::future::poll_fn(|task| picker.borrow_mut().poll(id, task, false)).await;
-                    if picker.borrow().closing() { return; }
-                    let outcome = picker.borrow().outcome(id);
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        let current = if relink { this.fields.get(RELINK).map(|f| f.entity_id()) }
-                            else { this.bodies.get(IMPORT).map(|f| f.entity_id()) };
-                        if current != Some(editor) { return; }
-                        match outcome {
-                            Some(PickerOutcome::Selected(paths)) => this.add_asset_paths(&paths, relink, window, cx),
-                            Some(PickerOutcome::Unknown(error)) => this.error = Some(error),
-                            _ => return,
-                        }
-                        cx.notify();
-                    });
-                }).detach();
+                let field = if relink { RELINK } else { IMPORT };
+                Self::receive_paths(picker.clone(), id, field, editor, window, cx,
+                    move |this, paths, window, cx| this.add_asset_paths(paths, relink, window, cx));
             })))
     }
 

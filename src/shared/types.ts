@@ -407,7 +407,12 @@ export interface ProjectTrustInfo {
   error?: string
 }
 
-export type ToolPermissionCategory = 'read' | 'write' | 'shell' | 'network' | 'external'
+export const TOOL_PERMISSION_CATEGORIES = ['read', 'write', 'shell', 'network', 'external'] as const
+export type ToolPermissionCategory = typeof TOOL_PERMISSION_CATEGORIES[number]
+
+export function isToolPermissionCategory(value: unknown): value is ToolPermissionCategory {
+  return typeof value === 'string' && TOOL_PERMISSION_CATEGORIES.some(category => category === value)
+}
 export type ToolPermissionDecision = 'allow' | 'ask' | 'deny'
 export type ToolPermissionRisk = 'outside-workspace' | 'sensitive-path' | 'destructive-command'
 export type ToolPermissionResolution = 'allow-once' | 'allow-session' | 'allow-project' | 'deny'

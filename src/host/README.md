@@ -6,11 +6,13 @@
 
 | 目录 | 职责 |
 | --- | --- |
-| `native/business/` | 业务 registry、认证、模型、权限、Git、会话、任务、用量、工作流、插件及终端领域。 |
-| `native/conversation/` | 对话、草稿、历史、阅读位置、队列与工作区投影。 |
-| `native/media/` | 附件、派生预览、图片、文件引用与受控远程资源。 |
+| `native/business/` | 业务 registry、认证、模型、权限、Git、会话、任务、用量、智能体、[可选创作](native/business/creation.ts)、插件和终端。 |
+| `native/conversation/` | 对话、草稿、[历史分页与索引](native/conversation/history-requests.ts)、阅读位置、队列与工作区投影。 |
+| `native/media/` | [附件和文件引用请求](native/media/input-requests.ts)、剪贴板导入、图片预览与受控远程资源。 |
 | `native/system/` | 剪贴板、显示偏好、Node PTY、通知和系统外链端口。 |
 | `native/migration/` | 显式数据迁移及所属用量采集。 |
+
+[agent-service.ts](agent-service.ts) 组合请求处理器，持有连接内的服务及关闭顺序。AgentBridge 保留会话选择和后端生命周期；[会话文件事务](../main/agent/agent-bridge/session-files.ts)负责删除和迁移，[生成图交接](../main/agent/agent-bridge/generated-image-handoff.ts)按所属策略管道管理一次性回执。
 
 `src/main/agent-runtime.ts` 是 SDK 子进程入口。`agent-sidecar.ts` 通过私有管道校验请求，由 `ConnectionOwner` 管理准入、发布和收尾，直接调用 `src/main/` 的 Node services。共享传输协议位于 `src/shared/desktop-protocol/`，服务事件沿用 `src/shared/ipc.ts` 的事件名。历史数据转换仍由显式迁移入口处理。原生业务 UI 的当前状态见[原生文档索引](../../docs/native/README.md)。
 

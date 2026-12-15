@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { TextDecoder } from 'node:util'
 import type { ToolPermissionStore } from '../main/tool-permissions'
-import type { ToolPermissionCategory } from '../shared/types'
+import { isToolPermissionCategory, type ToolPermissionCategory } from '../shared/types'
 import { CREATION_TOOL_NAME, CREATION_TOOL_OPERATIONS } from '../shared/capabilities'
 import type { CreationCommand } from '../shared/creation'
 import { validateQuestionSettings, type QuestionSettings } from '../shared/question-settings'
@@ -20,7 +20,6 @@ import {
 import { encodeFrame, FrameDecoder } from './frame-codec'
 
 const LIMIT = 1024 * 1024
-const categories = new Set(['read', 'write', 'shell', 'network', 'external'])
 function record(value: unknown): Record<string, any> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid policy frame')
   return value as Record<string, any>
@@ -311,11 +310,11 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
       const p = record(message.params); exact(p, ['toolCallId', 'toolName', 'cwd', 'categories', ...(Object.hasOwn(p, 'permission') ? ['permission'] : [])])
       if (!bounded(p.toolCallId) || !bounded(p.toolName) || !bounded(p.cwd) || resolve(p.cwd) !== resolve(options.cwd)
         || !Array.isArray(p.categories) || new Set(p.categories).size !== p.categories.length
-        || p.categories.some((category: unknown) => !categories.has(category as string))) throw new Error('Invalid execution scope')
+        || p.categories.some((category: unknown) => !isToolPermissionCategory(category))) throw new Error('Invalid execution scope')
       if (p.permission !== undefined) {
         const meta = record(p.permission)
         exact(meta, ['toolName', 'category', 'policyCategories', 'summary', 'detail', 'risks', 'canRemember', ...(Object.hasOwn(meta, 'subagent') ? ['subagent'] : [])])
-        if (meta.toolName !== p.toolName || !categories.has(meta.category) || !Array.isArray(meta.policyCategories)
+        if (meta.toolName !== p.toolName || !isToolPermissionCategory(meta.category) || !Array.isArray(meta.policyCategories)
           || meta.policyCategories.length !== p.categories.length || meta.policyCategories.some((category: unknown) => !p.categories.includes(category))
           || !bounded(meta.summary) || !bounded(meta.detail)
           || typeof meta.canRemember !== 'boolean' || (meta.subagent !== undefined && typeof meta.subagent !== 'boolean')

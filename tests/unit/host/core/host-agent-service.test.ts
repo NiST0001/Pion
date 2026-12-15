@@ -90,7 +90,8 @@ it('keeps SDK events and publishes only the active metric sample on a run push',
     expect(publish).not.toHaveBeenCalled()
     const sample = { cwd: root, sessionId: 's', sessionPath: join(root, 's.jsonl'), backendId: '00000000-0000-4000-8000-000000000001', sample: 1,
       state: 'running', count: 1, current: EMPTY_TOKEN_USAGE, total: EMPTY_TOKEN_USAGE,
-      tools: 0, compactions: 0, durationMs: undefined } as const
+      tools: 0, compactions: 0, durationMs: undefined, runningSince: undefined,
+      totalRunningSince: undefined, timedCount: 0, finishedDurationMs: 0 } as const
     const metrics = vi.spyOn(AgentBridge.prototype, 'activeNativeMetrics').mockReturnValue(sample)
     try {
       surface!.webContents.send(IPC_EVENTS.AgentRunTelemetry, { runs: [{ prompt: 'private' }] })

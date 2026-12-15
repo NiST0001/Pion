@@ -76,8 +76,7 @@ impl RootView {
         let Some(id) = picker.borrow_mut().start_directory(cx) else { return; };
         self.project_modal.as_mut().unwrap().chooser = Some(id);
         cx.spawn_in(window, async move |this, cx| {
-            std::future::poll_fn(|task| picker.borrow_mut().poll(id, task, false)).await;
-            let outcome = picker.borrow().outcome(id);
+            let outcome = crate::system::file_picker::wait_for_selection(&picker, id).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if !this.project_picker_shell(window, cx) || picker.borrow().closing() { return; }
                 let Some(modal) = this.project_modal.as_mut().filter(|m| m.chooser == Some(id)) else { return; };

@@ -7,6 +7,26 @@ export function settleJsonQueue(operation: Promise<unknown>): Promise<void> {
   return operation.then(() => undefined, () => undefined)
 }
 
+/** Per-store queue: a rejected operation reaches its caller without poisoning later reads. */
+export abstract class JsonSettingsStore {
+  private operations: Promise<void> = Promise.resolve()
+  protected closed = false
+
+  protected constructor(private readonly name: string) {}
+
+  protected enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.closed) return Promise.reject(new Error(`${this.name} settings are closed`))
+    const result = this.operations.then(operation)
+    this.operations = settleJsonQueue(result)
+    return result
+  }
+
+  shutdown(): Promise<void> {
+    this.closed = true
+    return this.operations
+  }
+}
+
 /** Positive no-publish outcome: staged FD closed and cleanup completed. */
 export class AtomicJsonPrecommitError extends Error {
   constructor(cause: unknown) { super('JSON publication retired before commit', { cause }) }

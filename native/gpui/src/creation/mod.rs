@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 
 mod panel;
 #[cfg(feature = "creation")] mod home;
+#[cfg(feature = "creation")] mod picker;
+#[cfg(feature = "creation")] use picker::CreationPicker;
 #[cfg(feature = "creation")] mod hover;
 #[cfg(feature = "creation")] mod assets;
 #[cfg(feature = "creation")] mod entities;

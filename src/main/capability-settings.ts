@@ -1,6 +1,6 @@
 import { open, type FileHandle } from 'node:fs/promises'
 import { RENAMED_TOOLS, SUBAGENT_CAPABILITY_ID } from '../shared/capabilities'
-import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
+import { JsonSettingsStore, writeAtomicJson } from './atomic-json-file'
 import {
   DEFAULT_CAPABILITY_PREFERENCES, PI_CORE_TOOL_NAMES,
   type CapabilityChange, type CapabilityItem, type CapabilityPreferences
@@ -125,14 +125,13 @@ function applyChange(current: CapabilityPreferences, change: CapabilityChange): 
 }
 
 /** Oneiron's own file only. Presets are single writes, not retained modes. */
-export class CapabilitySettingsStore {
+export class CapabilitySettingsStore extends JsonSettingsStore {
   private preferences: CapabilityPreferences | undefined
   private loadFailure: { error: unknown } | undefined
-  private operations: Promise<void> = Promise.resolve()
-  private closed = false
   private readonly listeners = new Set<(prefs: CapabilityPreferences) => void>()
 
   constructor(readonly filePath: string) {
+    super('Capability')
     if (typeof filePath !== 'string' || !filePath || filePath.includes('\0')) invalid('能力开关设置路径无效')
   }
 
@@ -189,18 +188,5 @@ export class CapabilitySettingsStore {
       }
       return clone(next)
     })
-  }
-
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new Error('Capability settings are closed'))
-    const result = this.operations.then(operation)
-    this.operations = settleJsonQueue(result)
-    return result
-  }
-
-  /** Close admission and wait for actual reads, writes and staging cleanup. */
-  shutdown(): Promise<void> {
-    this.closed = true
-    return this.operations
   }
 }

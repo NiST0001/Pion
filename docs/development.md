@@ -573,8 +573,8 @@ P7 显式迁移、五叶 Dock/冻结分页收藏排序/显示偏好与阅读、�
 
 - [GPUI 窗口与业务模块](../native/gpui/README.md#当前源码组织) · [渲染与平台适配](../native/README.md) · [帧采样](#渲染性能采样)
 - [运行事件](../src/main/agent/agent-bridge/run-events.ts) 更新 `RunStore`，Bridge 保留队列、检查点与监听器。撤销前的真实退出屏障在 [process-exit.ts](../src/main/process-exit.ts)。
-- `src/host/`：Node sidecar、runtime、策略管道与 `native/{business,conversation,media,system,migration}/`；复用 `src/main/` 的领域服务与 `src/shared/` 协议。`src/main/` 目录名保留，当前无 Electron 主窗入口。
-- `scripts/`：开发启动、构建与独立候选维护工具；`tests/unit/` 与 `tests/native/` 分别定位 Node 后端和原生入口回归。
+- [宿主适配](../src/host/README.md)：Node sidecar、runtime 和策略管道复用 `src/main/` 的领域服务与 `src/shared/` 协议。主题、模型显示、能力、提问和子代理设置各自持有 [JsonSettingsStore](../src/main/atomic-json-file.ts) 实例队列。
+- `scripts/`：开发启动、构建与独立候选维护工具；[单元测试](../tests/unit/README.md)按领域归组，[创作用例](../tests/unit/creation/)与其他单元测试共用[递归发现](../tests/test-files.ts)；[原生入口测试](../tests/native/)使用 `node:test`。
 
 根目录 `art/` 是 Git 忽略的本机原件和演示媒体。开场取 [Rust 百合](../native/gpui/src/opening/mark.rs)，像素城市取 [场景定义](../native/raytrace/src/landscape/scenes.rs)。界面优先使用已安装的 `Fusion Pixel 10px Mono zh-Hans`，缺失用系统字体；代码优先 Maple Mono，缺失用系统等宽字体。均可在「设置 → 外观」指定字体名或本机绝对路径。
 
@@ -689,7 +689,7 @@ src/
             └── common/           # 空状态、确认、输入和扩展交互等通用组件
 ```
 
-原生 crate 边界见 [`native/README.md`](../native/README.md)，宿主职责见 [`src/host/README.md`](../src/host/README.md)。单元与渲染测试分别按领域组织于 [`tests/unit/`](../tests/unit/README.md) 和 [`tests/renderer/`](../tests/renderer/README.md)，共用递归测试发现及 `tests/fixtures/`。现行文档从[文档索引](README.md)进入，原生迁移、许可与历史记录分别归 `docs/native/{migration,licenses,history}/`。
+原生 crate 边界见 [`native/README.md`](../native/README.md)，宿主职责见 [`src/host/README.md`](../src/host/README.md)。当前测试目录见[当前目录入口](#当前目录入口)。现行文档从[文档索引](README.md)进入，原生迁移、许可与历史记录分别归 `docs/native/{migration,licenses,history}/`。
 
 旧 components 与主进程 re-export 空壳已移除。
 

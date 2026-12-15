@@ -29,8 +29,9 @@ it('projects private timer-range deadline metadata, without trusting it as an au
   const value = { version: 1, nonce: 'backend-nonce', toolCallId: 'call-1', phase: 'begin', timeoutMs: null }
   expect(parseQuestionWaitMetadata([JSON.stringify(value)])).toEqual(value)
   expect(parseQuestionWaitMetadata([JSON.stringify({ ...value, timeoutMs: 300 * 60_000 })])).toMatchObject({ timeoutMs: 300 * 60_000 })
+  expect(parseQuestionWaitMetadata([JSON.stringify({ ...value, question: 'private' })])).toEqual(value)
   for (const invalid of [{ ...value, timeoutMs: 0 }, { ...value, timeoutMs: QUESTION_TIMEOUT_MAX_MS + 1 },
-    { ...value, toolCallId: '' }, { ...value, nonce: '' }, { ...value, question: 'private' }, { ...value, phase: 'unknown' }]) {
+    { ...value, toolCallId: '' }, { ...value, nonce: '' }, { ...value, phase: 'unknown' }]) {
     expect(parseQuestionWaitMetadata([JSON.stringify(invalid)])).toBeUndefined()
   }
   expect(parseQuestionWaitMetadata(['x'.repeat(2049)])).toBeUndefined()
@@ -56,7 +57,7 @@ it('persists an independent private file, reads next-question settings and rejec
   expect(await readRuntimeQuestionSettings()).toEqual({ timeoutMinutes: null })
 })
 
-it('does not silently overwrite corrupt settings or accept oversized runtime files', async () => {
+it('preserves corrupt settings and reads complete valid files beyond the old byte bound', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-question-settings-corrupt-'))
   roots.push(root)
   const path = join(root, 'questions.json')
@@ -68,9 +69,10 @@ it('does not silently overwrite corrupt settings or accept oversized runtime fil
   await expect(readRuntimeQuestionSettings()).rejects.toThrow('未提供答案或授权')
   expect(await readFile(path, 'utf8')).toBe('{broken')
   await writeFile(path, ' '.repeat(4097))
-  await expect(store.get()).rejects.toThrow('文件过大')
+  await expect(store.get()).rejects.toThrow(SyntaxError)
   await expect(readRuntimeQuestionSettings()).rejects.toThrow('未提供答案或授权')
-  await writeFile(path, JSON.stringify({ timeoutMinutes: 20 }))
+  await writeFile(path, JSON.stringify({ timeoutMinutes: 20 }).padEnd(4097))
+  await expect(readRuntimeQuestionSettings()).resolves.toEqual({ timeoutMinutes: 20 })
   expect(await store.get()).toEqual({ timeoutMinutes: 20 })
   await store.set({ timeoutMinutes: null })
   expect(await store.get()).toEqual({ timeoutMinutes: null })

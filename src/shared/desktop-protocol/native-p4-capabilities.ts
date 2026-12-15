@@ -1,5 +1,5 @@
 import type { CapabilityChange } from '../capability-settings'
-import type { ToolPermissionRules } from '../types'
+import { TOOL_PERMISSION_CATEGORIES as NATIVE_PERMISSION_CATEGORIES, type ToolPermissionRules } from '../types'
 import { validateQuestionSettings, type QuestionSettings } from '../question-settings'
 
 export const NATIVE_P4_CAPABILITY_OPERATIONS = ['snapshot', 'update', 'policy.get', 'policy.set', 'policy.reset', 'question.get', 'question.set', 'mode.get', 'yolo.set', 'plan.set', 'subagents.set'] as const
@@ -18,7 +18,7 @@ export interface NativeP4PolicySetArgs extends NativeP4PolicyResetArgs { rules: 
 export type NativeP4CapabilityArgs = Record<string, never>
   | { expectedRevision: number; catalogueRevision: string; change: CapabilityChange }
   | NativeP4PolicySetArgs | NativeP4PolicyResetArgs | QuestionSettings | NativeP4ModeMutationArgs
-export const NATIVE_PERMISSION_CATEGORIES = ['read', 'write', 'shell', 'network', 'external'] as const
+export { NATIVE_PERMISSION_CATEGORIES }
 function invalid(): never { throw new Error('Invalid native capabilities parameters') }
 function record(value: unknown, fields: readonly string[], partial = false): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)
