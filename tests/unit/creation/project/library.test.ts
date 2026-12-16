@@ -4,7 +4,9 @@ import { dirname, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { hoverPreview, libraryHome, projectView } from '../../../../src/main/creation/library'
 import { CreationProjects } from '../../../../src/main/creation/projects'
-import type { Asset } from '../../../../src/shared/creation'
+import { CreationWorkspace } from '../../../../src/main/creation/workspace'
+import { hasFFmpeg, media, useMediaTools } from '../fixtures'
+import type { Asset, Sequence } from '../../../../src/shared/creation'
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'oneiron-library-'))
@@ -91,6 +93,64 @@ it('首页每次只读一次登记，按工程刷新卡片，保留最近顺序�
   const reload = vi.spyOn(reopened, 'readEntry')
   expect(await libraryHome(reopened)).toEqual(restored)
   expect(reload).toHaveBeenCalledTimes(2)
+})
+
+it.runIf(hasFFmpeg)('视频卡片取开场实际画面，优先封面；按素材和合成复用缓存，工程与历史保持原样', async () => {
+  const { root, projects } = await fixture()
+  useMediaTools('ffmpeg')
+  onTestFinished(() => { vi.unstubAllEnvs() })
+  const { entry } = await projects.create(root, '剪辑')
+  const dir = dirname(entry.file)
+  await mkdir(join(dir, 'assets'), { recursive: true })
+  await media('-f', 'lavfi', '-i', "color=red:s=640x360:r=10:d=2,drawbox=w=iw:h=ih:c=blue:t=fill:enable='gte(n,7)'",
+    '-c:v', 'ffv1', join(dir, 'assets/shot.mkv'))
+  await media('-f', 'lavfi', '-i', 'color=lime:s=640x360', '-frames:v', '1', join(dir, image.path))
+  const seq: Sequence = { id: 'film', name: '夜景', width: 640, height: 360, fps: 10, fpsDen: 1, sampleRate: 48000,
+    updatedAt: 1, tracks: [
+      { id: 'hidden', kind: 'video', name: '', hidden: true, start: 0, duration: 60,
+        clips: [{ id: 'ignored', assetId: 'img', start: 0, duration: 60, offset: 0 }] },
+      { id: 'lane', kind: 'video', name: '', start: 50, duration: 4,
+        clips: [{ id: 'clip', assetId: 'shot', start: 50, duration: 4, offset: 7 }] }
+    ] }
+  await projects.edit(entry.id, 1, 'window', project => {
+    project.assets.push(image, { ...image, id: 'shot', path: 'assets/shot.mkv', kind: 'video', thumbnail: undefined })
+    project.sequences.push(seq, { ...seq, id: 'manual', coverId: image.id }, { ...seq, id: 'empty', tracks: [] },
+      { ...seq, id: 'story', tracks: [{ ...seq.tracks[1], clips: [], generations: [
+        { id: 'g', kind: 'aiVideo', name: '', start: 50, duration: 4, clips: [], shots: [{ id: 's', start: 0, prompt: '' }],
+          frames: [{ id: 'k', at: 1, prompt: '', submit: false, assetId: 'img' }] }
+      ] }] })
+  })
+  const workspace = new CreationWorkspace(join(root, 'profile'), join(root, 'sdk'))
+  const poster = async (sequenceId: string, revision = 2) => {
+    const reply = await workspace.run({ op: 'preview', args: { projectId: entry.id, revision, sequenceId, poster: true } }, () => {})
+    if (!('poster' in reply)) throw new Error('missing card response')
+    return reply.poster
+  }
+  const pixel = async (file: string) => [...await media('-i', file, '-vf', 'scale=1:1:flags=area', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-')]
+  const before = await readFile(entry.file), history = projects.history(entry.id)
+  const read = vi.spyOn(CreationProjects.prototype, 'readEntry')
+  onTestFinished(() => { read.mockRestore() })
+  expect(await poster('empty')).toBeNull()
+  expect(await poster('film', 1)).toBeNull()
+  const file = (await poster('film'))!
+  expect(dirname(file)).toBe(join(dir, 'Cache/Posters'))
+  const png = await readFile(file)
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([384, 216])
+  expect((await pixel(file))[2]).toBeGreaterThan(220)
+  expect((await pixel((await poster('manual'))!))[1]).toBeGreaterThan(220)
+  expect((await pixel((await poster('story'))!))[1]).toBeGreaterThan(220)
+  expect(read).toHaveBeenCalledOnce()
+  expect(await readFile(entry.file)).toEqual(before)
+  expect(projects.history(entry.id)).toEqual(history)
+  const stamp = await stat(file, { bigint: true })
+  await projects.edit(entry.id, 2, 'window', project => { project.sequences[0].name = '改名' })
+  expect(await poster('film', 3)).toBe(file)
+  expect((await stat(file, { bigint: true })).ino).toBe(stamp.ino)
+  await projects.edit(entry.id, 3, 'window', project => { project.sequences[0].tracks[1].clips[0].offset = 0 })
+  expect(await poster('film', 3)).toBeNull()
+  const changed = (await poster('film', 4))!
+  expect(changed).not.toBe(file)
+  expect((await pixel(changed))[0]).toBeGreaterThan(220)
 })
 
 it('展示路径跟随工程重定位，保留相对路径与原件，实体可用模板图片作封面', async () => {

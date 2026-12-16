@@ -10,6 +10,7 @@ import { fadeClock } from './fades'
 import { mixAudio } from './mix'
 import { clockPins, videoRetime } from './retime'
 import { decoderArgs, outputColor, sourceColorFilters } from './color'
+import { localFrames, sources } from './lanes'
 import { compose, trackClips } from './compositions'
 import { framesToSeconds, secondsToFrames } from './timeline'
 
@@ -17,7 +18,7 @@ const runner = new CommandRunner()
 
 function sequenceFor(open: OpenProject, id: string): Sequence {
   const sequence = open.project.sequences.find(item => item.id === id)
-  if (!sequence) throw new Error('找不到要导出的短片')
+  if (!sequence) throw new Error('找不到要导出的视频')
   return sequence
 }
 
@@ -28,7 +29,7 @@ function timeline(sequence: Sequence, frame?: number) {
   let length = 0
   // Overlay the top row last. Muting a sound or hiding a layer keeps the cut's timing.
   for (const track of sequence.tracks.toReversed()) {
-    if (!track.clips.length) length = Math.max(length, track.start + track.duration)
+    if (!track.clips.length || track.generations?.length) length = Math.max(length, track.start + track.duration)
     for (const clip of trackClips(track)) {
       length = Math.max(length, clip.start + clip.duration)
       if (isAudio(track)) {
@@ -121,9 +122,9 @@ function layerFilters(sequence: Sequence, clip: Clip, asset: Asset, index: numbe
 
 type MonitorTarget = number | 'playback'
 
-function monitorSize({ width, height }: Sequence, views = 1) {
+function monitorSize({ width, height }: Sequence, views = 1, maxSide = 960) {
   // Scale the finished composition so positions, blur radii and subtitles stay in sequence pixels.
-  const scale = Math.min(1, 960 / (Math.max(width, height) * Math.sqrt(views)))
+  const scale = Math.min(1, maxSide / (Math.max(width, height) * Math.sqrt(views)))
   const even = (size: number) => Math.max(2, 2 * Math.round(size * scale / 2))
   return { width: even(width), height: even(height) }
 }
@@ -212,10 +213,15 @@ function renderPlan(open: OpenProject, sequence: Sequence, target?: MonitorTarge
   return { cwd, sources, decoders, graph, picture, output, audioSources: sound.sources, stereo, out, total }
 }
 
-function filePlan(open: OpenProject, sequence: Sequence, target?: MonitorTarget, options?: Record<string, unknown>) {
-  const { cwd, sources, decoders, graph, picture, output, stereo, out, total } = renderPlan(open, sequence, target, options)
+function inputArgs({ sources, decoders }: Pick<ReturnType<typeof inputs>, 'sources' | 'decoders'>) {
   const args = ['-nostdin', '-v', 'error', '-n']
   for (const [i, source] of sources.entries()) args.push('-protocol_whitelist', 'file', ...decoderArgs(decoders[i]), '-i', `file:${source}`)
+  return args
+}
+
+function filePlan(open: OpenProject, sequence: Sequence, target?: MonitorTarget, options?: Record<string, unknown>) {
+  const { cwd, sources, decoders, graph, picture, output, stereo, out, total } = renderPlan(open, sequence, target, options)
+  const args = inputArgs({ sources, decoders })
   const hasAudio = stereo.length > 0
   graph.push(...stereo)
   const odd = target !== 'playback' && (out.width % 2 || out.height % 2)
@@ -238,7 +244,7 @@ function filePlan(open: OpenProject, sequence: Sequence, target?: MonitorTarget,
 
 export type RenderProgress = (frame: number, total: number) => void
 
-async function render({ cwd, args, total }: ReturnType<typeof filePlan>, file: string, action = '导出', onProgress?: RenderProgress): Promise<void> {
+async function render({ cwd, args, total }: Pick<ReturnType<typeof filePlan>, 'cwd' | 'args' | 'total'>, file: string, action = '导出', onProgress?: RenderProgress): Promise<void> {
   const output = resolve(cwd, file)
   const progress = onProgress ? ['-nostats', '-progress', 'pipe:1'] : []
   let pending = '', stderr = '', frame = 0
@@ -269,8 +275,7 @@ async function render({ cwd, args, total }: ReturnType<typeof filePlan>, file: s
 
 function localSequence(open: OpenProject, sequenceId: string, sequence = sequenceFor(open, sequenceId)): Sequence {
   // Local preview and export include all marks. A provider reference only includes submitted images.
-  const tracks = sequence.tracks.map(track => track.kind === 'aiVideo'
-    ? { ...track, frames: track.frames?.map(frame => ({ ...frame, submit: true })) } : track)
+  const tracks = sequence.tracks.map(localFrames)
   return compose(open.project, { ...sequence, tracks })
 }
 
@@ -312,6 +317,15 @@ export async function renderSequence(open: OpenProject, sequenceId: string, file
   await render(filePlan(open, localSequence(open, sequenceId), undefined, options), file, '导出', onProgress)
 }
 
+export async function renderSound(open: OpenProject, clips: Clip[], length: number, file: string) {
+  const bank = inputs(open)
+  // In the absence of a timeline, place audio directly on the 48 kHz sample clock.
+  const clock = { fps: 48000, fpsDen: 1, sampleRate: 48000, bus: { limit: 1 } }
+  const mix = mixAudio(clock, clips, length, clip => bank.input(clip.assetId, 'a:0').index)
+  const args = [...inputArgs(bank), '-filter_complex', [mix, ...bank.clock()].join(';'), '-map', '[sound]', '-c:a', 'pcm_s24le']
+  await render({ cwd: dirname(open.entry.file), args, total: length }, file, '合成音频')
+}
+
 const previews = new Map<string, Promise<string>>()
 
 async function cachedPreview(plan: ReturnType<typeof filePlan>, key: string, extension: 'png' | 'mp4'): Promise<string> {
@@ -323,9 +337,16 @@ async function cachedPreview(plan: ReturnType<typeof filePlan>, key: string, ext
   const hit = files.find(name => name.endsWith(suffix))
   if (hit) return resolve(cache, hit)
 
-  // Publish only after FFmpeg and its pipes close. Paths are immutable for GPUI's image cache.
-  const temporary = resolve(cache, `${randomUUID()}.tmp`)
   const file = resolve(cache, `${Date.now()}${suffix}`)
+  await publishPreview(plan, file)
+  // Keep the eight most recent stills and two playback proxies independently.
+  await Promise.allSettled(files.slice(0, extension === 'png' ? -7 : -1).map(name => rm(resolve(cache, name))))
+  return file
+}
+
+// Publish only after FFmpeg and its pipes close. Paths are immutable for GPUI's image cache.
+async function publishPreview(plan: ReturnType<typeof filePlan>, file: string) {
+  const temporary = resolve(dirname(file), `${randomUUID()}.tmp`)
   try {
     await render(plan, temporary, '预览')
     await rename(temporary, file)
@@ -333,17 +354,30 @@ async function cachedPreview(plan: ReturnType<typeof filePlan>, key: string, ext
     await rm(temporary, { force: true })
     throw error
   }
-  // Keep the eight most recent stills and two playback proxies independently.
-  await Promise.allSettled(files.slice(0, extension === 'png' ? -7 : -1).map(name => rm(resolve(cache, name))))
   return file
+}
+
+async function sourceStamps(plan: ReturnType<typeof filePlan>) {
+  return Promise.all(plan.sources.map(async source => {
+    const { size, mtimeMs, ctimeMs, ino } = await stat(source)
+    return [size, mtimeMs, ctimeMs, ino]
+  }))
+}
+
+// The card grid can show more than eight videos at once. Share identical compositions
+// across edits and undo, independently of the monitor's rolling preview cache.
+export async function renderPoster(open: OpenProject, cut: Sequence, frame: number) {
+  const plan = filePlan(open, localSequence(open, cut.id, cut), frame, monitorSize(cut, 1, 384))
+  const key = createHash('sha256').update(JSON.stringify([plan.args, await sourceStamps(plan)])).digest('hex')
+  const file = resolve(plan.cwd, 'Cache', 'Posters', `${key}.png`)
+  if ((await stat(file).catch(() => undefined))?.size) return file
+  await mkdir(dirname(file), { recursive: true })
+  return publishPreview(plan, file)
 }
 
 async function monitor(open: OpenProject, sequenceId: string, target: MonitorTarget) {
   const plan = filePlan(open, localSequence(open, sequenceId), target)
-  const stamps = await Promise.all(plan.sources.map(async source => {
-    const { size, mtimeMs, ctimeMs, ino } = await stat(source)
-    return [size, mtimeMs, ctimeMs, ino]
-  }))
+  const stamps = await sourceStamps(plan)
   const key = createHash('sha256').update(JSON.stringify([
     open.entry.file, open.project.id, open.project.revision, sequenceId, target, plan.args, stamps
   ])).digest('hex')
@@ -365,8 +399,8 @@ export async function renderPlayback(open: OpenProject, sequenceId: string): Pro
 
 export async function renderAnimatic(open: OpenProject, sequenceId: string, trackId: string): Promise<string> {
   const sequence = sequenceFor(open, sequenceId)
-  const track = sequence.tracks.find(item => item.id === trackId && item.kind === 'aiVideo')
-  if (!track) throw new Error('找不到要预演的 AI 视频轨')
+  const track = sources(sequence).find(item => item.id === trackId && item.kind === 'aiVideo')
+  if (!track) throw new Error('找不到要预演的生成片段')
   const cache = resolve(dirname(open.entry.file), 'Cache')
   const file = resolve(cache, `animatic-${randomUUID()}.mp4`)
   await mkdir(cache, { recursive: true })

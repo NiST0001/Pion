@@ -1,8 +1,8 @@
 import { dirname } from 'node:path'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
-import { describeAgentSdkPaths } from '../../host/agent-sdk-paths'
-import type { CreationGuard, GenerationJob, OpenProject } from '../../shared/creation'
-import { generateImageFile } from '../agent/image-generation'
+import { describeAgentSdkPaths } from '../../../host/agent-sdk-paths'
+import type { CreationGuard, GenerationJob, OpenProject } from '../../../shared/creation'
+import { generateImageFile } from '../../agent/image-generation'
 
 /** The caller confirms the resolved prompt and ordered assets before dispatch. */
 export async function runCodex(open: OpenProject, job: GenerationJob, agentDir: string, guard?: CreationGuard): Promise<string> {

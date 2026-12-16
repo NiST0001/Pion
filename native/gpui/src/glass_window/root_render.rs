@@ -4,7 +4,7 @@ use gpui::{Context, DispatchPhase, KeyDownEvent, MouseDownEvent, MouseExitEvent,
     Render, Window, canvas, div, prelude::*, px, rgb};
 use pion_raytrace_lab::{glass_surface::GlassSurface, renderer::Renderer};
 use crate::{business_workbench::Destination, controls::content_glass, dock_view, opening, topbar::{TabId, WindowControl}};
-use super::{RootView, WORKSPACE_KEYS, frame_clock::schedule_tick,
+use super::{ChatPane, RootView, WORKSPACE_KEYS, frame_clock::schedule_tick,
     replay_layout::{ReplayBody, popup_replay_barrier}, shutdown};
 
 fn media_sidebar(sidebar: impl IntoElement, glass: Rc<Cell<Option<GlassSurface>>>) -> gpui::Div {
@@ -179,8 +179,6 @@ impl Render for RootView {
             && self.owns_tab_keys(window, cx) && self.workspace_tab_scope(window, cx);
         let title = if creation.is_some() { "创作" } else { crate::sidebar::section_title(sidebar.borrow().section) };
         let bot_target = self.sidebar.read(cx).bot_target();
-        let bot_chat = bot_target && self.bot_chat_visible(cx);
-        let bot_directory = bot_target && !bot_chat && self.backend.as_ref().and_then(|b| b.workbench()).is_some();
         if !full_page && self.topbar.read(cx).selected_tab() != TabId::Chat {
             self.dock.set_home(false);
         }
@@ -242,7 +240,8 @@ impl Render for RootView {
         session_menu_glass.set(None);
         let row_menu = self.sidebar.update(cx, |view, cx| view.row_menu_overlay(&session_menu_glass, window, cx));
         if row_menu.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
-        self.sync_chat_page(window, cx);
+        let chat_pane = self.sync_chat_page(window, cx);
+        let bot_directory = chat_pane == ChatPane::BotDirectory;
         let auth_visible = self.auth_surface_visible(window, cx);
         if let Some(backend) = &mut self.backend {
             backend.set_auth_surface(auth_visible, cx);
@@ -253,7 +252,7 @@ impl Render for RootView {
             backend.auth_panel().update(cx, |panel, cx| panel.set_forced_colors(forced, cx));
             backend.project_auth(cx);
             self.content.update(cx, |view, cx| view.project_child(&backend.children, window, cx));
-            if (!bot_target || bot_chat) && backend.children.selected.is_none() {
+            if chat_pane == ChatPane::Conversation && backend.children.selected.is_none() {
                 let route = backend.chat_route().unwrap_or_default().to_owned();
                 backend.project_chat(&self.content, &route, cx);
             }
@@ -341,7 +340,7 @@ impl Render for RootView {
         });
         {
             let mut g = self.graphics.borrow_mut();
-            g.composer_hidden = hidden || bot_directory;
+            g.composer_hidden = hidden;
             g.project_picker_open = project_picker_open;
             g.advance_attachment(window);
             g.page_animating = page_moving || workspace_moving || (opening.is_some() && window.is_visible());

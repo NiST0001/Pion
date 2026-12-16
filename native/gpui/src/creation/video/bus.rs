@@ -60,7 +60,7 @@ impl CreationPanel {
             this.data["analysis"] = Value::Null;
             this.send("mix.analyze", json!({"sequenceId":this.video.sequence}), cx);
         }).tooltip(move |_, cx| cx.new(|_| StatusHint(
-            "离线测量已保存短片的整段播放文件。读数包含 AAC 编码的影响；静音或片段过短时，缺少的读数显示为 —。".into(), forced)).into()));
+            "离线测量已保存视频的整段播放文件。读数包含 AAC 编码的影响；静音或片段过短时，缺少的读数显示为 —。".into(), forced)).into()));
         let mut panel = pane(self.palette, cx).child(title).child(bar);
         let result = &self.data["analysis"];
         if result["projectId"] == self.video.project && result["sequenceId"] == id(seq)

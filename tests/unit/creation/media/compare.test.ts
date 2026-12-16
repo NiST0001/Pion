@@ -43,8 +43,8 @@ it('只接受一个目标和范围内的主时间线整数帧，出点归下一�
   const compare = (args: Record<string, unknown>) => compareFrames(open, { sequenceId: 'main', frame: 14, ...args })
   await expect(compare({})).rejects.toThrow('一个')
   await expect(compare({ trackId: 'ai', compositionId: 'part' })).rejects.toThrow('一个')
-  await expect(compare({ trackId: 'other' })).rejects.toThrow('AI 视频轨')
-  await expect(compare({ trackId: 'ai', sequenceId: 'missing' })).rejects.toThrow('短片')
+  await expect(compare({ trackId: 'other' })).rejects.toThrow('视频生成片段')
+  await expect(compare({ trackId: 'ai', sequenceId: 'missing' })).rejects.toThrow('视频')
   for (const target of [{ trackId: 'ai' }, { compositionId: 'part' }]) {
     for (const frame of [11, 14.5, '14', 20]) await expect(compare({ ...target, frame })).rejects.toThrow()
   }

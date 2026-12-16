@@ -1,4 +1,4 @@
-//! Picture controls share the clip inspector's Save. Bypassing keeps the settings in the project.
+//! Picture controls share the clip inspector's autosave. Bypassing keeps the settings in the project.
 use super::*;
 use gpui::{Bounds, DispatchPhase, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MouseUpEvent, PathBuilder, Pixels, Point, canvas, fill, linear_color_stop, linear_gradient, point, size};
@@ -180,7 +180,10 @@ fn draw_input(input: &Entity<InputState>, bounds: Bounds<Pixels>, position: Poin
         }
         points.iter().map(|[x, y]| format!("{x}/{y}")).collect::<Vec<_>>().join(" ")
     };
-    input.update(cx, |field, cx| field.set_value(text, window, cx));
+    input.update(cx, |field, cx| {
+        field.set_value(text, window, cx);
+        cx.emit(gpui_base::input::InputEvent::Change);
+    });
     window.refresh();
     Some(stroke)
 }
@@ -238,7 +241,7 @@ impl CreationPanel {
             field = TONES.iter().find(|(k, _)| self.form[scope]["tone"] == *k).map_or("midtones", |t| t.0);
             for &(name, label) in TONES {
                 let owner = scope.to_owned();
-                bar = bar.child(self.action(format!("{scope}{name}"), label, window, cx,
+                bar = bar.child(self.property_action(format!("{scope}{name}"), label, window, cx,
                     move |this, _| this.form[&owner]["tone"] = json!(name)).px_1().selected(name == field)
                     .when(name == field, |b| b.underline()));
             }
@@ -248,7 +251,7 @@ impl CreationPanel {
         let editor = self.live_field(&key, title, &initial(settings, field), window, cx).flex_none();
         let input = self.fields[&key].clone();
         let owner = scope.to_owned();
-        bar = bar.child(self.action(format!("{key}-clear"), if polygon { "重绘" } else { "归零" }, window, cx, move |this, _| {
+        bar = bar.child(self.property_action(format!("{key}-clear"), if polygon { "重绘" } else { "归零" }, window, cx, move |this, _| {
             this.fields.remove(&key);
             this.form[&owner][section].as_object_mut().unwrap().remove(field);
         }).px_1());
@@ -314,14 +317,14 @@ impl CreationPanel {
         let open = self.form[scope]["lutRevision"] == project["revision"];
         let owner = scope.to_owned();
         let title = if open { "收起 LUT" } else { "选择 LUT" };
-        let mut bar = style::actions().gap_1().child(self.action(format!("{scope}lut"), title, window, cx, move |this, cx| {
+        let mut bar = style::actions().gap_1().child(self.property_action(format!("{scope}lut"), title, window, cx, move |this, cx| {
             this.form[&owner]["lutRevision"] = if open { Value::Null } else { this.data["project"]["revision"].clone() };
             if !open { this.send("proxies.list", json!({}), cx); }
         }).px_2().selected(open));
         if let Some(key) = settings["lutId"].as_str() {
             let owner = scope.to_owned();
             let name = find(assets, key).filter(|a| hald_image(a)).map_or("失效素材", |a| label(&a["name"]));
-            bar = bar.child(self.action(format!("{scope}clear-lut"), "清除 LUT", window, cx, move |this, _| {
+            bar = bar.child(self.property_action(format!("{scope}clear-lut"), "清除 LUT", window, cx, move |this, _| {
                 this.form[&owner]["grade"].as_object_mut().unwrap().remove("lutId");
             }).px_2()).child(hint(name, self.palette));
         }
@@ -338,7 +341,7 @@ impl CreationPanel {
             let key = image["id"].clone();
             let selected = settings["lutId"] == key;
             let name = format!("{} · {} px", label(&image["name"]), image["width"]);
-            body = body.child(self.action(format!("{scope}lut-{key}"), &name, window, cx, move |this, _| {
+            body = body.child(self.property_action(format!("{scope}lut-{key}"), &name, window, cx, move |this, _| {
                 this.form[&owner]["grade"]["lutId"] = key.clone();
                 this.form[&owner]["lutRevision"] = Value::Null;
             }).w_full().justify_start().truncate().text_size(px(15.)).selected(selected).when(selected, |b| b.underline()));
@@ -370,7 +373,7 @@ impl CreationPanel {
             let symbol = if add { "＋" } else if open { "▾" } else { "▸" };
             let status = if state[section]["enabled"] == false { " · 旁路" } else { "" };
             let owner = scope.clone();
-            tabs = tabs.child(self.action(format!("{scope}{section}"), &format!("{symbol}{title}{status}"), window, cx, move |this, _| {
+            tabs = tabs.child(self.property_action(format!("{scope}{section}"), &format!("{symbol}{title}{status}"), window, cx, move |this, _| {
                 let state = &mut this.form[&owner];
                 if add { state[section] = defaults(section); }
                 state["open"] = json!(if open { "" } else { section });
@@ -385,7 +388,7 @@ impl CreationPanel {
         let mut blend = style::actions().gap_1().items_center().child("混合");
         for (name, title) in [("normal", "普通"), ("screen", "滤色"), ("multiply", "正片叠底")] {
             let owner = scope.clone();
-            blend = blend.child(self.action(format!("{scope}blend-{name}"), title, window, cx,
+            blend = blend.child(self.property_action(format!("{scope}blend-{name}"), title, window, cx,
                 move |this, _| this.form[&owner]["blend"] = json!(name)).px_1().text_size(px(15.))
                 .selected(current == name).when(current == name, |b| b.underline()));
         }
@@ -398,21 +401,21 @@ impl CreationPanel {
             for (shape, title) in [("ellipse", "椭圆"), ("box", "矩形"), ("polygon", "手绘路径")] {
                 let owner = scope.clone();
                 let on = settings["shape"] == shape;
-                controls = controls.child(self.action(format!("{scope}{shape}"), title, window, cx,
+                controls = controls.child(self.property_action(format!("{scope}{shape}"), title, window, cx,
                     move |this, _| this.form[&owner]["mask"]["shape"] = json!(shape))
                     .px_2().selected(on).when(on, |b| b.underline()));
             }
             let owner = scope.clone();
             let invert = settings["invert"] == true;
-            controls = controls.child(self.action(format!("{scope}invert"), if invert { "✓ 反选" } else { "反选" }, window, cx,
+            controls = controls.child(self.property_action(format!("{scope}invert"), if invert { "✓ 反选" } else { "反选" }, window, cx,
                 move |this, _| this.form[&owner]["mask"]["invert"] = json!(!invert)).px_2().selected(invert));
         }
         let bypass = settings["enabled"] == false;
         let owner = scope.clone();
-        controls = controls.child(self.action(format!("{scope}{section}-bypass"), if bypass { "启用" } else { "旁路" }, window, cx,
+        controls = controls.child(self.property_action(format!("{scope}{section}-bypass"), if bypass { "启用" } else { "旁路" }, window, cx,
             move |this, _| this.form[&owner][section]["enabled"] = json!(bypass)).px_2());
         let owner = scope.clone();
-        controls = controls.child(self.action(format!("{scope}{section}-remove"), "移除", window, cx, move |this, _| {
+        controls = controls.child(self.property_action(format!("{scope}{section}-remove"), "移除", window, cx, move |this, _| {
             let prefix = format!("{owner}{section}/");
             this.fields.retain(|k, _| !k.starts_with(&prefix));
             this.form[&owner][section] = Value::Null;

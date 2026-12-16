@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
-import * as dreamina from '../../../../src/main/creation/dreamina'
-import { runGeneration } from '../../../../src/main/creation/generation'
+import { jimengArgs } from '../../../../src/main/creation/providers/jimeng'
+import { previewGeneration, runGeneration } from '../../../../src/main/creation/generation'
 import { CreationProjects } from '../../../../src/main/creation/projects'
 import { storyboardFrames } from '../../../../src/main/creation/storyboard'
 import { applyTimelineEdit, previewFrame } from '../../../../src/main/creation/timeline'
@@ -30,74 +30,45 @@ function scene(props: Partial<Track>): CreationProject {
       variants: [{ id: 'rain', name: '雨衣', assetIds: ['rain'], voice: '低语' },
         { id: 'sun', name: '夏装', assetIds: ['sun'], voice: '明亮' }] }],
     sequences: [{ id: 's', name: '雨后', updatedAt: 0, width: 1920, height: 1080, fps: 30000, fpsDen: 1001, sampleRate: 48000,
-      tracks: [{ id: 't', kind: 'aiVideo', name: '镜头', start: 600, duration: 450, clips: [], ...props }] }]
+      tracks: [{ id: 't', kind: 'aiVideo', model: 'fixture', name: '镜头', start: 600, duration: 450, clips: [], ...props }] }]
   }
 }
 
-async function prepare(project: CreationProject, confirm = false) {
+async function prepare(project: CreationProject) {
   const projects = new CreationProjects('/fixture')
   projects.checkpoint = async open => open
   const entry = { id: project.id, name: project.name, file: '/fixture/test.oneironproj', openedAt: 0 }
   const kind = project.sequences[0].tracks[0].kind === 'aiVideo' ? 'video' : 'audio'
-  const input = { kind, provider: 'dreamina', sequenceId: 's', trackId: 't', prompt: '', assetIds: [] }
-  const call = (open: OpenProject, op: string, args: Record<string, unknown>) =>
-    runGeneration(projects, open, op, args, 'window', '/fixture', () => {})
-  let result = await call({ entry, project }, 'generate.prepare', { inputs: [input] })
-  if (confirm) for (const status of ['quoted', 'submitted']) {
-    result = await call(result, 'generate.confirm', { ids: [result.project.jobs[0].id] })
-    expect(result.project.jobs[0].status, result.project.jobs[0].error).toBe(status)
-  }
+  const input = { kind, provider: kind === 'video' ? 'jimeng-novel' : 'local', sequenceId: 's', trackId: 't', prompt: '', assetIds: [] }
+  const result = await runGeneration(projects, { entry, project }, 'generate.prepare', { inputs: [input] }, 'window', '/fixture', () => {})
   return result.project.jobs[0]
 }
 
-// Capture the real adapter's CLI arguments; only its process boundary returns synthetic receipts.
 async function submit(project: CreationProject) {
-  const cmd = (name: string, flags: string, modes?: string) => ({ name, flags: flags.split(' ').map(name => ({
-    name, constraints: name === 'mode' ? modes : undefined
-  })) })
-  const node = 'project-id node-id', base = `${node} update-id title mode prompt`
-  const schema = { command: 'dreamina-canvas', subcommands: [
-    { name: 'auth', subcommands: [{ name: 'status' }] }, { name: 'canvas', subcommands: [cmd('create', 'project-id')] },
-    { name: 'model', subcommands: [cmd('list', 'type')] }, { name: 'voice', subcommands: [cmd('list', 'offset count model')] },
-    { name: 'node', subcommands: [
-      { name: 'create', subcommands: [cmd('video', `${base} model ratio duration ref`, 'm2v'), cmd('audio', `${base} voice-name`, 'tts')] },
-      cmd('quote', node), cmd('confirm', `${node} credit-ceiling`), cmd('run', `${node} submit-id credit-token`)
-    ] },
-    { name: 'operation', subcommands: [cmd('status', 'project-id')] },
-    { name: 'resource', subcommands: [cmd('get', 'project-id'), cmd('upload', 'project-id file resource-id type')] }
-  ] }
-  const calls: string[][] = []
-  const ok = (data: unknown) => ({ exitCode: 0, stdout: JSON.stringify({ schemaVersion: '1', ok: true, data }) })
-  const value = (args: string[], name: string) => args[args.indexOf(`--${name}`) + 1]
-  const runner: dreamina.DreaminaRunner = async args => {
-    calls.push(args)
-    const nodeId = value(args, 'node-id')
-    if (args[0] === 'version') return ok({ version: 'fixture' })
-    if (args[0] === 'schema') return ok(schema)
-    switch (args.slice(0, 2).join(' ')) {
-      case 'auth status': return ok({ loggedIn: true })
-      case 'voice list': return ok({ models: { actor: { items: ['低语', '明亮'].map(voiceName => ({ voiceName })) } } })
-      case 'model list': return ok({ items: [{ model: 'fixture', modes: [{ name: 'm2v', flags: [{ flag: 'ratio' }, { flag: 'duration' }],
-        references: { min: 1, max: 3, types: ['image', 'video'].map(mediaType => ({ mediaType, min: 0, max: 3 })) } }] }] })
-      case 'canvas create': return ok({ project: { projectId: project.id } })
-      case 'resource upload': return ok({ resourceId: value(args, 'resource-id'), mediaType: value(args, 'type') })
-      case 'node create': return ok({ node: { nodeId }, mutation: { savedDraftVersion: 1 } })
-      case 'node quote': return ok({ items: [{ nodeId, maxCredits: 5 }], totalMaxCredits: 5, draftVersion: 1 })
-      case 'node confirm': return ok({ creditConfirmationToken: 'fixture', creditCeiling: 5, draftVersion: 1 })
-      case 'node run': return ok({ items: [{ nodeId, submitId: value(args, 'submit-id'), state: 'accepted' }] })
-      default: throw new Error(args.join(' '))
-    }
-  }
-  const actual = dreamina.runDreamina
-  const spy = vi.spyOn(dreamina, 'runDreamina').mockImplementation((open, job, action, _, guard) => actual(open, job, action, runner, guard))
-  const job = await prepare(project, true).finally(() => spy.mockRestore())
-  const uploads = calls.filter(args => args[1] === 'upload')
-  const [save] = calls.filter(args => args[0] === 'node' && args[1] === 'create')
-  expect(calls.filter(args => args[1] === 'run').map(args => value(args, 'node-id'))).toEqual([value(save, 'node-id')])
-  expect(value(save, 'prompt')).toBe(job.input.prompt)
-  expect(save.flatMap((flag, i) => flag === '--ref' ? [save[i + 1]] : [])).toEqual(uploads.map(args => `res:${value(args, 'resource-id')}`))
-  return { job, save, files: uploads.map(args => value(args, 'file')) }
+  const job = await prepare(project)
+  const args = jimengArgs({ project: { ...project, assets: job.references ?? [] },
+    entry: { id: project.id, name: project.name, file: '/fixture/test.oneironproj', openedAt: 0 } }, job)
+  expect(args[args.indexOf('--prompt') + 1]).toBe(job.input.prompt)
+  const files = args.flatMap((arg, i) => ['--image', '--video', '--audio'].includes(arg) ? [args[i + 1]] : [])
+  return { job, files }
 }
+
+it('视频预览按实际服务改写参考标记，保留选角与原件顺序，锁轨后停止提交', async () => {
+  const project = scene({ provider: 'evolink', model: 'wan2.7-reference-video',
+    director: { prompt: '@小满站在桥头', entities: [rain], assetIds: ['rain', 'base'] } })
+  const open = { project, entry: { id: project.id, name: project.name, file: '/fixture/test.oneironproj', openedAt: 0 } }
+  const args = { provider: 'evolink', sequenceId: 's', trackId: 't' }
+  const plan = await previewGeneration(open, args)
+  expect(plan.issue).toBeUndefined()
+  expect(plan.references?.map(a => a.id)).toEqual(['rain', 'base'])
+  expect(plan.input.prompt).toContain('@image1')
+  expect(plan.submissionPrompt).toContain('Image 1；Image 2')
+  expect(plan.submissionPrompt).toContain('小满·雨衣')
+  project.sequences[0].tracks[0].locked = true
+  await expect(runGeneration(new CreationProjects('/fixture'), open, 'generate.confirm', args, 'window', '/fixture', () => {}))
+    .rejects.toThrow('解锁')
+  expect(project.jobs).toEqual([])
+})
 
 it('三镜各自选定变体后，镜内裸名沿用本镜变体，自动参考原件仅含这两套造型', async () => {
   const job = await prepare(scene({ shots: [
@@ -173,7 +144,7 @@ it('仅预演的主图与同帧辅助图、实体封面重合时，自动补图�
   expect((await submit(project)).files).toEqual(['/fixture/assets/base.png'])
 })
 
-it('配音逐条优先指定音色，空音色回退到整轨角色，提交只含按序台词和有效音色', async () => {
+it('配音逐条优先指定音色，空音色回退到整轨角色，本地草案保留按序台词和有效音色', async () => {
   const project = scene({ kind: 'aiAudio', mode: 'tts', director: { prompt: '场记', entities: [rain] }, cues: [
     { id: 'c', at: 200, text: '下雨了。', entity: { entityId: 'actor' }, voice: '  ' },
     { id: 'b', at: 100, text: '@小满 走吧。' },
@@ -181,13 +152,10 @@ it('配音逐条优先指定音色，空音色回退到整轨角色，提交只�
     { id: 'pause', at: 50, text: '', voice: '明亮', fields: { 停顿: '一拍' } }
   ] })
   project.entities[0].voice = ''
-  const { job, save, files } = await submit(project)
+  const job = await prepare(project)
   expect(job.input.cueSheet?.match(/音色：低语/g)).toHaveLength(3)
   expect(job.input.cueSheet).toContain('停顿：一拍')
-  expect(save.slice(save.indexOf('--mode'), save.indexOf('--format'))).toEqual([
-    '--mode', 'tts', '--prompt', '快！\n走吧。\n下雨了。', '--voice-name', '低语'
-  ])
-  expect(files).toEqual([])
+  expect(job.input).toMatchObject({ provider: 'local', voice: '低语', prompt: '快！\n走吧。\n下雨了。', assetIds: [] })
 })
 
 it('配音条显式提到两种音色时，整轨默认角色也参与多音色判定', async () => {

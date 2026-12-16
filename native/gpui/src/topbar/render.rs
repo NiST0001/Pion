@@ -128,7 +128,7 @@ impl Render for TopbarView {
             }
             let pitch = if compact { 82. } else { 100. };
             let (creation_width, mut creation_links) = self.creation_links(pitch, immediate, now, window, cx);
-            let strip_width = (order.len() - 1) as f32 * pitch + oneiron::child_width(compact, memory) + creation_width;
+            let strip_width = (order.len() - 1) as f32 * pitch + oneiron::child_width(TabId::Memory.title(), compact, memory) + creation_width;
             let mut tabs = div().id("workspace-tabs").flex().flex_1().min_w_0().h_full()
                 .when(oneiron, |row| row.max_w(px(strip_width)))
                 .when(profile || oneiron, |row| row.role(Role::TabList).aria_label("工作区页签")
@@ -238,7 +238,7 @@ impl Render for TopbarView {
                     .flex().items_center().justify_center().whitespace_nowrap()
                     .border_0().text_size(px(if !oneiron { 22. } else if compact { 20. } else { 24. }))
                     .when(oneiron, |b| b.bg(gpui::transparent_black()).px(px(6.)))
-                    .when(child, |b| oneiron::child_button(b, compact, memory))
+                    .when(child, |b| oneiron::child_button(b, label, compact, memory))
                     .text_color(text_ink)
                     .disabled(!enabled)
                     // Keep the workspace group reachable from Home/Bot even

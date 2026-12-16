@@ -18,6 +18,27 @@ function fixture() {
 }
 
 describe('native rename actual SDK invocation guard', () => {
+  it('names the selected running writer while another session is active', async () => {
+    const { bridge, path, backend } = fixture()
+    const target = { cwd: backend.cwd, sessionPath: path, sessionId: 'selected', selectionRevision: 2 }
+    const other = { client: { setSessionName: vi.fn() } }
+    Object.assign(bridge, { win: { webContents: { id: 1 } }, activeSessionPath: '/sdk/other.jsonl', getActiveBackend: () => other })
+    Object.assign(backend, { sessionPath: path, phase: 'running', busy: true })
+    const state = { sessionId: target.sessionId, sessionFile: path, isStreaming: true, pendingMessageCount: 1 }
+    Object.assign(backend.client, { getState: async () => state })
+    const capture = () => bridge.captureNativeSessionIntent(target, 1, () => {})
+    const hooks = { beforeMutation: vi.fn(), committed: vi.fn() }
+    const lease = capture()
+    expect(lease.renameOnly).toBe(true)
+    await lease.rename('后台标题', hooks)
+    expect(backend.client.setSessionName).toHaveBeenCalledExactlyOnceWith('后台标题')
+    expect(other.client.setSessionName).not.toHaveBeenCalled()
+    expect(hooks.committed).toHaveBeenCalledOnce()
+    state.sessionId = 'replacement'
+    await expect(capture().rename('过期标题', hooks)).rejects.toThrow('identity changed')
+    expect(hooks.beforeMutation).toHaveBeenCalledOnce()
+  })
+
   it('recognizes only its actual capability-control Promise and retains positive completion', async () => {
     const f = fixture(), committed = vi.fn()
     await f.bridge.renameSession('Retained name', f.path, { assertCurrent: f.assertCurrent,

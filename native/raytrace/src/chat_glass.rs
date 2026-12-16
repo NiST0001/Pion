@@ -172,6 +172,9 @@ impl ChatGlass {
             if !clip.iter().all(|v| v.is_finite()) { return Err("chat clip exceeds world geometry limits".into()); }
             if clip[0].max(center[0] - half[0]) >= clip[2].min(center[0] + half[0]) ||
                 clip[1].max(center[1] - half[1]) >= clip[3].min(center[1] + half[1]) { continue; }
+            let pose = if front_z.is_some() || kind == SESSION_CARD {
+                poses.iter().find(|(face, _)| *face == input).map(|(_, pose)| *pose).unwrap_or_default()
+            } else { GlassPose::default() };
             let (z, half_z, profile) = if kind == MOUNTED {
                 // A compact mounted lens has a small physical shoulder. Using
                 // the parent panel's wide roll tilts several pixels away from
@@ -179,8 +182,11 @@ impl ChatGlass {
                 let half_z = (half[0] * COMPACT_THICKNESS_RATIO).min(MOUNTED_MAX_HALF_Z);
                 (MOUNTED_REAR_Z + half_z, half_z, half[0] * MOUNTED_ROLL_PER_RADIUS)
             } else if let Some(front) = front_z {
-                let half_z = MOUNTED_MAX_HALF_Z.min(half[0]).min(half[1])
-                    .min((front - scene::GLASS_FRONT_Z) * 0.5);
+                // Keep the picker seats fixed; only the optical path grows into the plate.
+                let cap = if pose.0 >> 24 == GlassPose::default().picker().0 >> 24 {
+                    2.0 * MOUNTED_MAX_HALF_Z
+                } else { MOUNTED_MAX_HALF_Z };
+                let half_z = cap.min(half[0]).min(half[1]).min((front - scene::GLASS_FRONT_Z) * 0.5);
                 // CPU and shader group by the exact bits of center.z + half.z.
                 // At a rounding tie, trim thickness by one ULP so tilting a
                 // narrow strip cannot split it off its panel's replay layer.
@@ -196,9 +202,6 @@ impl ChatGlass {
                 (scene::GLASS_FRONT_Z - half_z, half_z, profile)
             };
             // Index after clip culling, in the same order as the optical owners.
-            let pose = if front_z.is_some() || kind == SESSION_CARD {
-                poses.iter().find(|(face, _)| *face == input).map(|(_, pose)| *pose).unwrap_or_default()
-            } else { GlassPose::default() };
             // One coplanar inlay replaces the plate only at its covered taps.
             let (kind, packed_pose) = if pose == GlassPose::STAR { (STAR, 0) } else { (kind, pose.0) };
             if kind == FOREGROUND && packed_pose >> 24 == GlassPose::default().request_panel().0 >> 24 {
@@ -408,6 +411,13 @@ mod tests {
             assert_eq!(patch.clip, legacy.patches[0].clip);
             assert_eq!(patch.center[3], legacy.patches[0].center[3]);
         }
+        let picker = ChatGlass::with_body_scopes(&[], &[], &[(surface, 0.62, false)], &[], &[],
+            &[(surface, GlassPose::default().picker())]).unwrap();
+        let plate = &picker.patches[0];
+        assert_eq!(plate.half[2], 2. * list.patches[2].half[2]);
+        assert_eq!(plate.center[2] + plate.half[2], 0.62);
+        assert_eq!(plate.clip, list.patches[2].clip);
+        assert!(picker.popup_forces_frost());
         assert_eq!(ChatGlass::with_depth(&[], &[(surface, 0.36); MAX_SURFACES], None).unwrap().count(), MAX_SURFACES as u32);
         assert!(ChatGlass::with_depth(&[surface], &[(surface, 0.36); MAX_SURFACES], None).is_err());
         for depth in [f32::NAN, f32::INFINITY, scene::GLASS_FRONT_Z, 2.5] {

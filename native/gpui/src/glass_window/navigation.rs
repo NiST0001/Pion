@@ -123,21 +123,22 @@ impl RootView {
         true
     }
 
-    pub(super) fn bot_chat_visible(&self, cx: &App) -> bool {
-        let Some(backend) = &self.backend else { return false; };
-        let Some(bot) = backend.active_bot() else { return false; };
-        backend.workbench().is_some_and(|w| w.read(cx).bots.read(cx).chat_name(&bot.id).is_some())
+    pub(super) fn chat_pane(&self, cx: &App) -> ChatPane {
+        if !self.sidebar.read(cx).bot_target() { return ChatPane::Conversation; }
+        let backend = self.backend.as_ref();
+        let panel = backend.and_then(|b| b.workbench()).map(|w| w.read(cx).bots.read(cx));
+        ChatPane::bot(panel, backend.and_then(|b| b.active_bot()).map(|bot| bot.id.as_str()))
     }
 
     pub(super) fn backend_visible(&self, window: &Window, cx: &App) -> bool {
-        self.chat_pane_visible(window) && (!self.sidebar.read(cx).bot_target() || self.bot_chat_visible(cx))
+        self.chat_pane_visible(window) && self.chat_pane(cx) == ChatPane::Conversation
     }
 
     pub(super) fn finish_sidebar_create(&mut self, intent: &crate::sidebar::CreateIntent, window: &mut Window, cx: &mut Context<Self>) {
         use crate::sidebar::CreateKind;
         if intent.kind != CreateKind::Folder && self.backend.as_ref().is_none_or(|b| b.project_cwd() != intent.cwd) { return; }
         match intent.kind {
-            CreateKind::Session => self.sync_chat_page(window, cx),
+            CreateKind::Session => { self.sync_chat_page(window, cx); }
             CreateKind::Folder => self.open_folder_dialog(&intent.cwd, None, crate::sidebar::organizer::FolderAction::Create, window, cx),
             CreateKind::Branch => {
                 self.navigate_topbar(&self.topbar.clone(), OneironNav::Tab(TabId::Review), window, cx);

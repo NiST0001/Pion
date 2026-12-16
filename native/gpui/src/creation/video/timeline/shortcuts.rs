@@ -1,27 +1,39 @@
 //! Adjacent keys nudge one cut directly, leaving the arrows in navigation mode.
 use super::*;
 
-pub(super) const FINE_HINT: &str = "时间轴单选精剪（−1 帧 / +1 帧）：Q/W 波纹，E/R 滚动，Z/X 滑移，C/V 滑动。";
+pub(super) const FINE_HINT: &str = "时间轴单选精剪（−1 帧 / +1 帧）：Q/W 波纹，E/R 滚动，Shift+Z/X 滑移，Shift+C/V 滑动。";
 
 enum Key {
-    Cancel, Clip(ClipAction), Seek(i64), Zoom(Zoom), Split, Play, Mark(monitor::Mark),
-    Fine(&'static str, &'static str),
+    Cancel, Tool(Pointer), Clip(ClipAction), Seek(i64), Zoom(Zoom), Split, Play, Mark(monitor::Mark),
+    Fine(&'static str, &'static str), Page(i32), Snap, Project(&'static str),
 }
 
 fn shortcut(event: &KeyDownEvent, seq: &Value, ui: &VideoState) -> Option<Key> {
     let key = event.keystroke.key.as_str();
     let mods = event.keystroke.modifiers;
-    if event.prefer_character_input || mods.alt || mods.function { return None; }
-    let clipboard = (mods.control ^ mods.platform) && !mods.shift && !event.is_held;
+    if event.prefer_character_input || mods.function { return None; }
+    let command = (mods.control ^ mods.platform) && !event.is_held;
     let step = if mods.shift { seconds_to_frames(seq, 1.).max(1) } else { 1 };
     Some(match key {
         "escape" if !mods.modified() && !mods.shift && !event.is_held => Key::Cancel,
         _ if ui.drag.is_some() || ui.scrub.is_some() => return None,
-        "c" if clipboard => Key::Clip(ClipAction::Copy),
-        "v" if clipboard => Key::Clip(ClipAction::Paste),
+        "x" if mods.alt && !mods.control && !mods.platform && !mods.shift && !event.is_held => Key::Mark(monitor::Mark::Clear),
+        _ if mods.alt => return None,
+        "z" if command => Key::Project(if mods.shift { "redo" } else { "undo" }),
+        _ if command && !mods.shift => match key {
+            "c" => Key::Clip(ClipAction::Copy),
+            "v" => Key::Clip(ClipAction::Paste),
+            "b" => Key::Split,
+            "s" => Key::Project("save"),
+            "y" => Key::Project("redo"),
+            _ => return None,
+        },
         _ if mods.control || mods.platform => return None,
         "left" => Key::Seek(ui.cursor - step),
         "right" => Key::Seek(ui.cursor + step),
+        "z" | "x" if mods.shift && !event.is_held => Key::Fine("clip.slip", if key == "z" { "-1" } else { "+1" }),
+        "c" | "v" if mods.shift && !event.is_held => Key::Fine("clip.slide", if key == "c" { "-1" } else { "+1" }),
+        "+" | "=" => Key::Zoom(Zoom::Step(1)),
         _ if mods.shift => return None,
         "up" | "down" => {
             let points = snap_points(seq);
@@ -33,21 +45,27 @@ fn shortcut(event: &KeyDownEvent, seq: &Value, ui: &VideoState) -> Option<Key> {
             };
             Key::Seek(at)
         }
+        "pageup" => Key::Page(1),
+        "pagedown" => Key::Page(-1),
         "home" => Key::Seek(0),
         "end" => Key::Seek(extent(seq) - 1),
         "-" => Key::Zoom(Zoom::Step(-1)),
-        "+" | "=" => Key::Zoom(Zoom::Step(1)),
         "0" => Key::Zoom(Zoom::Fit),
         _ if event.is_held => return None,
-        "delete" => Key::Clip(ClipAction::Remove),
+        "backspace" => Key::Clip(ClipAction::Remove),
+        "delete" => Key::Clip(ClipAction::RippleRemove),
+        "," => Key::Clip(ClipAction::Nudge(-1)),
+        "." => Key::Clip(ClipAction::Nudge(1)),
+        "n" => Key::Snap,
         "s" => Key::Split,
         "space" => Key::Play,
         "i" => Key::Mark(monitor::Mark::In),
         "o" => Key::Mark(monitor::Mark::Out),
         "q" | "w" => Key::Fine("clip.ripple", if key == "q" { "-1" } else { "+1" }),
         "e" | "r" => Key::Fine("clip.roll", if key == "e" { "-1" } else { "+1" }),
-        "z" | "x" => Key::Fine("clip.slip", if key == "z" { "-1" } else { "+1" }),
-        "c" | "v" => Key::Fine("clip.slide", if key == "c" { "-1" } else { "+1" }),
+        "v" | "a" => Key::Tool(Pointer::Select),
+        "c" | "b" => Key::Tool(Pointer::Cut),
+        "x" => Key::Tool(Pointer::Ripple),
         _ => return None,
     })
 }
@@ -57,30 +75,24 @@ impl CreationPanel {
     fn fine_target<'a>(&self, seq: &'a Value) -> Result<(&'a Value, &'a Value), String> {
         let track = find(&seq["tracks"], &self.video.track).ok_or("请选择轨道")?;
         editable(track)?;
-        if ai(track) || track["linkedTrackId"].is_string() { return Err("请在普通轨道上单选片段精剪".into()); }
+        if ai(track) || track["linkedTrackId"].is_string() { return Err("请单选素材片段精剪".into()); }
         let ids = self.selected_clip_ids(seq);
         let [key] = ids.as_slice() else { return Err("精剪请单选一个片段".into()); };
         let clip = find(&track["clips"], key).ok_or("请在当前轨道单选片段精剪")?;
+        if self.generated_sound(clip) { return Err("请编辑对应画面或先解除原声关联".into()); }
         Ok((track, clip))
-    }
-
-    pub(super) fn fine_hint(&self, seq: &Value) -> Div {
-        let mut hint = FINE_HINT.to_owned();
-        if let Ok((track, clip)) = self.fine_target(seq) {
-            hint.push_str(&format!(" 起点 {} 帧 · 右切点 {} 帧", start(clip), end(clip)));
-            if kind(track) != "image" { hint.push_str(&format!(" · 源入点 {} 帧", clip["offset"])); }
-        }
-        style::settings_hint(&hint, self.palette).text_size(px(14.)).line_height(px(20.))
     }
 
     fn fine_nudge(&self, seq: &Value, op: &str, delta: &str) -> Result<Value, String> {
         let (track, clip) = self.fine_target(seq)?;
-        if op == "clip.slip" && kind(track) == "image" { return Err("静态图片没有可滑动的源入点".into()); }
+        if op == "clip.slip" && self.is_still(track, clip) { return Err("静态图片没有可滑动的源入点".into()); }
         fine_command(id(track), id(clip), op, delta)
     }
 
     pub(in crate::creation::video) fn program_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(event.keystroke.key.as_str(), "space" | "i" | "o" | "left" | "right" | "home" | "end") {
+        let key = event.keystroke.key.as_str();
+        if matches!(key, "space" | "i" | "o" | "left" | "right" | "home" | "end")
+            || (key == "x" && event.keystroke.modifiers.alt) {
             self.timeline_key(event, window, cx);
         }
     }
@@ -93,6 +105,18 @@ impl CreationPanel {
             Key::Cancel => {
                 if self.video.drag.is_none() { self.form[CLIPS]["ids"] = json!([]); }
                 self.video.stop();
+            }
+            Key::Tool(tool) => self.video.desk.pointer = tool,
+            Key::Snap => self.video.snap = !self.video.snap,
+            Key::Page(dir) => {
+                let desk = &self.video.desk;
+                desk.scroll_tracks(desk.tracks.bounds().size.height * dir as f32);
+            }
+            Key::Project(op) => {
+                if op == "save" || (op == "undo" && self.data["canUndo"] == true)
+                    || (op == "redo" && self.data["canRedo"] == true) {
+                    self.send(op, json!({}), cx);
+                }
             }
             Key::Clip(action) => self.clip_action(action, cx),
             Key::Seek(at) => self.timeline_seek(at),
@@ -131,7 +155,7 @@ mod tests {
         panel.video.track = "v".into();
         panel.video.cursor = 9;
         panel.form[CLIPS]["ids"] = json!(["a"]);
-        for (pair, expected) in [(["q","w"], "clip.ripple"), (["e","r"], "clip.roll"), (["z","x"], "clip.slip"), (["c","v"], "clip.slide")] {
+        for (pair, expected) in [(["q","w"], "clip.ripple"), (["e","r"], "clip.roll"), (["shift-z","shift-x"], "clip.slip"), (["shift-c","shift-v"], "clip.slide")] {
             for (letter, frames) in pair.into_iter().zip([-1, 1]) {
                 let mut event = press(letter);
                 let Some(Key::Fine(op, delta)) = shortcut(&event, &seq, &panel.video) else { panic!() };
@@ -165,17 +189,33 @@ mod tests {
             {"kind":"aiVideo","start":22,"duration":80,"frames":[{"at":40}]}]});
         assert!(matches!(shortcut(&press("up"), &cut, &ui), Some(Key::Seek(22))));
         assert!(matches!(shortcut(&press("down"), &cut, &ui), Some(Key::Seek(62))));
+        for (key_name, tool) in [("v", Pointer::Select), ("c", Pointer::Cut), ("x", Pointer::Ripple)] {
+            assert!(matches!(key(key_name), Some(Key::Tool(actual)) if actual == tool));
+        }
         assert!(matches!(key("ctrl-c"), Some(Key::Clip(ClipAction::Copy))));
         assert!(matches!(key("ctrl-v"), Some(Key::Clip(ClipAction::Paste))));
         assert!(matches!(key("space"), Some(Key::Play)));
         assert!(matches!(key("i"), Some(Key::Mark(monitor::Mark::In))));
         assert!(matches!(key("o"), Some(Key::Mark(monitor::Mark::Out))));
         assert!(matches!(key("s"), Some(Key::Split)));
-        for name in ["enter", "tab", "ctrl-z", "ctrl-q", "ctrl-left", "alt-right", "alt-shift-left", "shift-w", "ctrl-shift-v"] {
+        assert!(matches!(key("backspace"), Some(Key::Clip(ClipAction::Remove))));
+        assert!(matches!(key("delete"), Some(Key::Clip(ClipAction::RippleRemove))));
+        assert!(matches!(key("ctrl-z"), Some(Key::Project("undo"))));
+        assert!(matches!(key("ctrl-shift-z"), Some(Key::Project("redo"))));
+        assert!(matches!(key("ctrl-b"), Some(Key::Split)));
+        assert!(matches!(key("shift-="), Some(Key::Zoom(Zoom::Step(1)))));
+        assert!(matches!(key("n"), Some(Key::Snap)));
+        assert!(matches!(key(","), Some(Key::Clip(ClipAction::Nudge(-1)))));
+        assert!(matches!(key("."), Some(Key::Clip(ClipAction::Nudge(1)))));
+        assert!(matches!(key("alt-x"), Some(Key::Mark(monitor::Mark::Clear))));
+        for name in ["enter", "tab", "ctrl-q", "ctrl-left", "alt-right", "alt-shift-left", "shift-w", "ctrl-shift-v",
+            "ctrl-x", "shift-delete", "alt-backspace"] {
             assert!(key(name).is_none());
         }
-        let composing = KeyDownEvent { prefer_character_input: true, ..press("q") };
-        assert!(shortcut(&composing, &seq, &ui).is_none());
+        for key in ["backspace", "delete", "v", "c", "x", "ctrl-z", "ctrl-b", "n", "q"] {
+            assert!(shortcut(&KeyDownEvent { prefer_character_input: true, ..press(key) }, &seq, &ui).is_none());
+            assert!(shortcut(&KeyDownEvent { is_held: true, ..press(key) }, &seq, &ui).is_none());
+        }
         let dragging = VideoState { drag: Some(edge_drag(Some("a"), Edge::Tail, 1)), ..ui };
         assert!(shortcut(&press("w"), &seq, &dragging).is_none());
     }

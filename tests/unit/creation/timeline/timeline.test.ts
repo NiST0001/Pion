@@ -5,6 +5,7 @@ import type { Asset, CreationCommand, CreationProject } from '../../../../src/sh
 import { trackClips } from '../../../../src/main/creation/compositions'
 import { renderSequence } from '../../../../src/main/creation/render'
 import { sourceFrame } from '../../../../src/main/creation/retime'
+import { compileTrack } from '../../../../src/main/creation/storyboard'
 import { applyTimelineEdit, framesToSeconds, previewFrame, secondsToFrames, selectVersion, shotPlan, snapDuration } from '../../../../src/main/creation/timeline'
 
 const marks = [0, 4, 6, 8, 10, 14]
@@ -42,6 +43,137 @@ function cuts() {
 }
 
 describe('创作时间线', () => {
+  it('新视频默认一对空轨，拖到边缘建轨和移入片段共用一次编辑', () => {
+    const { project, seq } = fixture()
+    expect(seq().tracks).toEqual([])
+    applyTimelineEdit(project, 'sequences.save', { sequence: { id: 'new' } })
+    expect(project.sequences[1].name).toBe('视频')
+    const lanes = () => project.sequences[1].tracks
+    expect(lanes().map(t => [t.kind, t.duration, t.clips])).toEqual([['video', 0, []], ['audio', 0, []]])
+    const [video, audio] = lanes()
+    const edit = (...edits: CreationCommand[]) => applyTimelineEdit(project, 'timeline.edit', { sequenceId: 'new', edits })
+    edit(cmd('clip.add', { trackId: video.id, id: 'c', assetId: 'silent' }),
+      cmd('generation.add', { trackId: audio.id, id: 'g', mode: 'music' }))
+    const drop = (kind: string, index: number, id: string) => edit(
+      { op: 'track.add', args: { id: kind, kind, index } },
+      cmd('clips.move', { trackId: kind, ids: [id], delta: 0 }))
+    drop('video', 0, 'c')
+    drop('audio', 3, 'g')
+    expect(lanes().map(t => t.id)).toEqual(['video', video.id, audio.id, 'audio'])
+    expect(lanes()[0].clips[0]).toMatchObject({ id: 'c', start: 0 })
+    expect(lanes()[3].generations?.[0]).toMatchObject({ id: 'g', start: 0 })
+    expect(lanes().slice(1, 3).map(t => t.duration)).toEqual([0, 0])
+    const before = structuredClone(lanes())
+    expect(() => edit({ op: 'track.add', args: { id: 'extra', kind: 'audio', index: 1 } },
+      cmd('clips.move', { trackId: 'extra', ids: ['c'] }))).toThrow('类型不匹配')
+    expect(lanes()).toEqual(before)
+    applyTimelineEdit(project, 'sequences.save', { sequence: { id: 'new', name: '旅行短片', tracks: [] } })
+    expect(project.sequences[1].name).toBe('旅行短片')
+    expect(lanes()).toEqual([])
+  })
+
+  it('生成片段的效果沿局部时钟进入预演、换版和素材，声音混音只作用于本段', () => {
+    const { edit, project, seq } = fixture()
+    edit(ordinary, cmd('generation.add', { id: 'story', start: 20, duration: 96 }),
+      cmd('frame.set', { trackId: 'story', at: 12, assetId: 'f0', submit: true }),
+      cmd('frame.set', { trackId: 'story', at: 30, assetId: 'f4', submit: true }),
+      { op: 'track.add', args: { kind: 'audio', id: 'a' } },
+      cmd('generation.add', { trackId: 'a', id: 'voice', mode: 'tts' }),
+      cmd('version.select', { trackId: 'voice', assetId: 'music' }))
+    const sequence = structuredClone(seq())
+    const effects = [{ kind: 'blur' as const, value: 3, keys: [{ at: 30, value: 5 }] }]
+    const mix = { pan: -0.5, treble: 2, bass: 1, denoise: true }
+    sequence.tracks[0].generations![0].effects = effects
+    Object.assign(sequence.tracks[1].generations![0], mix)
+    applyTimelineEdit(project, 'sequences.save', { sequence })
+    const video = () => trackClips(seq().tracks[0])
+    expect(video()).toMatchObject([{ start: 32, effects, animationShift: 12 }, { start: 50, effects, animationShift: 30 }])
+    expect(trackClips(seq().tracks[1])[0]).toMatchObject({ assetId: 'music', ...mix })
+    edit(cmd('version.select', { trackId: 'story', assetId: 'film' }))
+    expect(video()[0]).toMatchObject({ assetId: 'film', effects })
+    edit(cmd('version.select', { trackId: 'story', assetId: 'silent' }),
+      cmd('track.resize', { trackId: 'story', head: true, snap: false, duration: 80 }))
+    expect(video()[0]).toMatchObject({ assetId: 'silent', effects, offset: 16, animationShift: -16 })
+    edit(cmd('version.convert', { trackId: 'story', id: 'picture' }))
+    expect(seq().tracks.find(t => t.id === 'picture')!.clips[0]).toMatchObject({ effects, offset: 16, animationShift: -16 })
+  })
+
+  it('跨轨联动：分镜和素材整体换轨，原声音轨只随时间移动，版本保持独立', () => {
+    const { seq, edit, project } = fixture()
+    edit(ordinary, cmd('track.add', { id: 'other', kind: 'video' }),
+      cmd('generation.add', { id: 'g', start: 0, duration: 48, snap: false }),
+      cmd('frame.set', { trackId: 'g', at: 2, assetId: 'f4', submit: false }),
+      cmd('version.select', { trackId: 'g', assetId: 'film' }),
+      cmd('clip.add', { id: 'c', assetId: 'film', start: 48, duration: 24 }))
+    const sounds = () => seq().tracks.filter(t => t.kind === 'audio').map(t => [t.id, t.clips[0].start])
+    const original = sounds()
+    edit(cmd('clips.move', { trackId: 'other', ids: ['g','c'], delta: 0 }))
+    expect(sounds()).toEqual(original)
+    expect(seq().tracks[0].duration).toBe(0)
+    const dest = () => seq().tracks.find(t => t.id === 'other')!
+    expect(dest().generations?.[0]).toMatchObject({ id: 'g', selectedId: 'film', frames: [{ at: 2 }] })
+    edit(cmd('clips.move', { trackId: 'v', ids: ['g','c'], delta: 9 }))
+    expect(sounds()).toEqual(original.map(([id, at]) => [id, Number(at) + 9]))
+    expect(dest().duration).toBe(0)
+    edit(cmd('track.set', { trackId: 'other', locked: true }))
+    const snapshot = structuredClone(project)
+    expect(() => edit(cmd('clips.move', { trackId: 'other', ids: ['g'] }))).toThrow('解锁')
+    expect(project).toEqual(snapshot)
+  })
+
+  it('复制混排选区重建片段、标记和原声关联；转为素材只替换该段画面', () => {
+    const { seq, edit } = fixture()
+    edit(ordinary, cmd('generation.add', { id: 'g', duration: 24 }),
+      cmd('frame.set', { trackId: 'g', at: 4, assetId: 'f0' }),
+      cmd('version.select', { trackId: 'g', assetId: 'film' }),
+      cmd('clip.add', { id: 'still', start: 24, duration: 24, assetId: 'f4' }))
+    const [picture, first] = seq().tracks
+    edit(cmd('clips.copy', { ids: ['g', first.clips[0].id, 'still'], delta: 48 }))
+    const [source, copy] = seq().tracks[0].generations!
+    expect(source).toEqual(picture.generations![0])
+    expect(copy.id).not.toBe('g')
+    expect(copy.frames![0].id).not.toBe(source.frames![0].id)
+    expect(copy.frames![0].at).toBe(4)
+    expect(seq().tracks[0].clips.map(c => c.start)).toEqual([24, 72])
+    for (const t of seq().tracks.slice(1)) expect(t.clips.map(c => c.link)).toEqual(['g', copy.id])
+    edit(cmd('version.convert', { trackId: 'g', id: 'converted' }))
+    expect(seq().tracks[0].hidden).toBeUndefined()
+    expect(trackClips(seq().tracks[0]).map(c => c.start)).toEqual([24, 48, 72])
+    const link = seq().tracks[1].clips[0].link
+    expect(link).not.toBe('g')
+    for (const t of seq().tracks.slice(2)) expect(t.clips.map(c => c.link)).toEqual([link, copy.id])
+  })
+
+  it('同轨混排：两份分镜、静帧和成片各自保留来源，音频提示独立计时', () => {
+    const { seq, edit, project } = fixture()
+    edit(ordinary,
+      cmd('clip.add', { id: 'still', assetId: 'f0', start: 0, duration: 24 }),
+      cmd('generation.add', { id: 'one', start: 24, duration: 48, snap: false }),
+      cmd('generation.add', { id: 'two', start: 72, duration: 24, snap: false, director: { prompt: '海面' } }),
+      cmd('frame.set', { trackId: 'one', at: 0, assetId: 'f4', submit: true }),
+      cmd('version.select', { trackId: 'two', assetId: 'silent' }),
+      cmd('clip.add', { id: 'film', assetId: 'silent', start: 96, duration: 24 }),
+      cmd('track.add', { id: 'a', kind: 'audio' }),
+      cmd('clip.add', { trackId: 'a', id: 'music', assetId: 'music', start: 0, duration: 24 }),
+      cmd('generation.add', { trackId: 'a', id: 'voice', start: 24, mode: 'tts', duration: 72 }),
+      cmd('cue.set', { trackId: 'voice', at: 10, text: '你好' }))
+    const [video, audio] = seq().tracks
+    expect(seq().tracks.map(t => t.kind)).toEqual(['video', 'audio'])
+    expect(trackClips(video).map(c => [c.assetId, c.start])).toEqual([['f0', 0], ['f4', 24], ['silent', 72], ['silent', 96]])
+    expect(video.duration).toBe(120)
+    expect(video.generations?.map(g => g.selectedId)).toEqual([undefined, 'silent'])
+    expect(compileTrack(project, 's', 'one')).toMatchObject({ assetIds: ['f4'], duration: 2 })
+    expect(compileTrack(project, 's', 'two')).toMatchObject({ prompt: expect.stringContaining('海面'), assetIds: [], duration: 1 })
+    expect(compileTrack(project, 's', 'voice')).toMatchObject({ prompt: '你好', duration: 3 })
+    expect(audio.generations?.[0].cues).toMatchObject([{ at: 10, text: '你好' }])
+    expect(audio.duration).toBe(96)
+    edit(cmd('track.set', { trackId: 'one', locked: true }), cmd('track.set', { trackId: 'voice', solo: true }))
+    expect(seq().tracks[0].locked).toBe(true)
+    expect(seq().tracks[1].solo).toBe(true)
+    expect(seq().tracks[1].generations![0].solo).toBeUndefined()
+    expect(() => edit(cmd('shot.set', { trackId: 'two', start: 4 }))).toThrow('解锁')
+  })
+
   it('15 秒整轨：六幅图在 4、10 秒切出三镜；关闭提交的帧仍参与预演，缩短后拉回恢复', () => {
     const { seq, edit } = fixture()
     edit(video, cmd('shot.set', { start: 240 }), cmd('shot.set', { start: 96 }),
@@ -152,7 +284,7 @@ describe('创作时间线', () => {
     edit(cmd('shot.set', { id: 'b', extendFirst: true }))
     expect(previewFrame(seq().tracks[0], 96)?.assetId).toBe('f6')
     const before = structuredClone(project)
-    expect(() => edit(cmd('shot.remove', { id: 'b' }), cmd('clip.add', { assetId: 'film' }))).toThrow('普通轨道')
+    expect(() => edit(cmd('shot.remove', { id: 'b' }), cmd('clip.add', { assetId: 'film' }))).toThrow('素材片段')
     expect(project).toEqual(before)
   })
 

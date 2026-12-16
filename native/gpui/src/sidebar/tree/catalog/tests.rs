@@ -320,6 +320,80 @@ fn directory_probe_failures_keep_visible_exact_sessions_openable() {
 }
 
 #[test]
+fn new_session_position_survives_first_send_and_catalog_replacement() {
+    use crate::project_catalog::CatalogReader;
+    use pion_native_dev::p7_display::NewSessionPosition;
+
+    let mut tree = Tree::demo();
+    tree.set_backend_scope(MAIN);
+    let mut catalog = CatalogReader::default();
+    let mut saved = branch(MAIN, "main", 5).sessions;
+    let pending = saved.split_off(2);
+    catalog.replace_sessions(MAIN, saved.clone());
+    let refresh = |tree: &mut Tree, catalog: &CatalogReader| {
+        tree.set_project_catalog(catalog.snapshot().unwrap(), &Default::default());
+    };
+    let keys = |tree: &Tree| tree.rows().into_iter().filter_map(|row| match row {
+        Row::Session { key, .. } => Some(key), _ => None,
+    }).collect::<Vec<_>>();
+    refresh(&mut tree, &catalog);
+    let mut expected = keys(&tree);
+    let first = tree.new_draft().unwrap();
+    let second = tree.new_draft().unwrap();
+    expected.insert(0, first.clone());
+    expected.insert(0, second.clone());
+    assert_eq!(keys(&tree), expected);
+    tree.new_session_position = NewSessionPosition::Bottom;
+    let last = tree.new_draft().unwrap();
+    expected.push(last.clone());
+    tree.select(last.clone());
+    assert_eq!(keys(&tree), expected);
+
+    // First sends can finish in a different order. The catalog prepends each new file.
+    for (key, mut row) in [last.clone(), first, second].into_iter().zip(pending) {
+        let SessionKey::Backend { route, .. } = key else { unreachable!() };
+        row.route = route.to_string();
+        catalog.put_session(row.clone());
+        refresh(&mut tree, &catalog);
+        assert_eq!(keys(&tree), expected);
+        row.label = "自动标题".into();
+        row.registered = true;
+        saved.insert(0, row);
+    }
+    catalog.replace_sessions(MAIN, saved);
+    refresh(&mut tree, &catalog);
+    assert_eq!(keys(&tree), expected);
+    assert_eq!(tree.selected(), Some(&last));
+    tree.set_backend_scope(START);
+    tree.set_backend_scope(MAIN);
+    assert_eq!(keys(&tree), expected);
+}
+
+#[test]
+fn new_session_position_yields_to_explicit_folder_and_sibling_order() {
+    let (mut catalog, mut organizations) = fixture();
+    let mut tree = Tree::demo();
+    tree.set_backend_scope(MAIN);
+    tree.set_project_catalog(&catalog, &organizations);
+    let key = tree.new_draft().unwrap();
+    let SessionKey::Backend { route, .. } = &key else { unreachable!() };
+    let rows = &mut catalog.projects[1].branches[0].sessions;
+    rows[1].route = route.to_string();
+    let path = rows[1].target.session_path.clone().unwrap();
+    tree.set_project_catalog(&catalog, &organizations);
+    let location = |tree: &Tree| tree.rows().iter().position(|row|
+        matches!(row, Row::Session { key: k, .. } if k == &key)).unwrap();
+    let folder = tree.rows().iter().position(|row| matches!(row,
+        Row::Group { key: NodeKey::BackendFolder { cwd, .. }, .. } if &**cwd == MAIN)).unwrap();
+    assert_eq!(location(&tree), folder - 1);
+    let layout = organizations.get_mut(MAIN).unwrap();
+    layout.revision += 1;
+    layout.layout.placements.insert(path, OrganizerPlacement { folder: None, order: Some(1) });
+    tree.set_project_catalog(&catalog, &organizations);
+    assert_eq!(location(&tree), folder + 1, "after the folder and its child");
+}
+
+#[test]
 fn switching_projects_keeps_the_saved_slot_and_owner_wide_status_filter() {
     let (mut catalog, organizations) = fixture();
     catalog.projects[1].branches[0].sessions[3].route = DRAFT.into();

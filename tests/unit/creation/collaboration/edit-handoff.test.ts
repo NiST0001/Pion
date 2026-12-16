@@ -140,7 +140,7 @@ it.runIf(hasMediaTools)('会话、智能体和人工接力剪辑：源帧 9、�
   const view = await compare(captured, botName)
   const still = captured.assets.at(-1)!
   expect(still).toMatchObject({ kind: 'image', width: format.width, height: format.height })
-  expect(captured.sequences[0].tracks[2].frames).toMatchObject([{ at: 4, assetId: still.id }])
+  expect(captured.sequences[0].tracks[2].generations?.[0].frames).toMatchObject([{ at: 4, assetId: still.id }])
   const board = compileTrack(view.project, sequenceId, 'board')
   expect(board.assetIds).toEqual([still.id])
   expect(board.prompt).toContain('镜头 2 [0.4s–0.8s]：车门打开')
@@ -194,7 +194,7 @@ it.runIf(hasMediaTools)('智能体排三镜六帧及三条音轨，人工改第�
   const { project: imported } = await send('assets.import', { ...target(project), paths: times.map((_, i) => join(root, `${i + 1}.png`)) })
   const ids = imported.assets.map(a => a.id)
   const board = await bot('sequences.save', { ...target(imported), sequence: { ...format, id: sequenceId, name: '过桥', tracks: [
-    { id: 'video', kind: 'aiVideo', start: 0, duration: 150, shots: [0, 40, 100].map((start, i) =>
+    { id: 'video', kind: 'aiVideo', model: 'fixture', start: 0, duration: 150, shots: [0, 40, 100].map((start, i) =>
       ({ id: `shot${i}`, start, prompt: ['推门', '撑伞', '天晴'][i] })),
       frames: times.map((at, i) => ({ id: `frame${i}`, at, assetId: ids[i], submit: true, prompt: '' })) },
     { id: 'voice', kind: 'aiAudio', mode: 'tts', start: 0, duration: 150,
@@ -220,8 +220,8 @@ it.runIf(hasMediaTools)('智能体排三镜六帧及三条音轨，人工改第�
   expect(undone.sequences).toEqual(human.sequences)
   const { project: restored } = await send('redo', target(undone))
   expect(restored.sequences).toEqual(tuned.sequences)
-  const inputs = restored.sequences[0].tracks.map(t => ({ trackId: t.id, sequenceId, provider: 'dreamina',
-    kind: t.kind === 'aiVideo' ? 'video' : 'audio', prompt: '', assetIds: [] }))
+  const inputs = restored.sequences[0].tracks.flatMap(t => t.generations?.map(g => ({ trackId: g.id, sequenceId,
+    provider: t.kind === 'audio' ? 'local' : g.provider ?? 'jimeng-novel', kind: t.kind, prompt: '', assetIds: [] })) ?? [])
   const review = await session('generate.prepare', { ...target(restored), inputs })
   const [video, voice, fx, bed] = review.jobs.map(j => j.input)
   expect(review.jobs.map(j => j.status)).toEqual(['draft', 'draft', 'draft', 'draft'])

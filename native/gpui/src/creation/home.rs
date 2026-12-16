@@ -9,7 +9,7 @@ mod editor;
 use editor::START;
 
 const GALLERIES: &[(&str, &str, CreationPage)] = &[
-    ("video", "最近影片", CreationPage::Video),
+    ("video", "最近视频", CreationPage::Video),
     ("image", "图片画廊", CreationPage::Images),
     ("entity", "最近实体", CreationPage::Entities),
 ];
@@ -195,11 +195,11 @@ impl CreationPanel {
             header = header.child(style::actions()
                 .child(self.action("home-film-prev", "‹", window, cx, move |this, _| {
                     this.form["film"] = prev.clone();
-                }).accessibility_label("上一部影片"))
+                }).accessibility_label("上一个视频"))
                 .child(format!("{} / {count}", index + 1))
                 .child(self.action("home-film-next", "›", window, cx, move |this, _| {
                     this.form["film"] = next.clone();
-                }).accessibility_label("下一部影片")));
+                }).accessibility_label("下一个视频")));
             indices = vec![indices[index]];
         }
         let count = indices.len();

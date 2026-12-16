@@ -108,6 +108,7 @@ fn occupied_heights(rows: &[DisplayRow]) -> Vec<f32> {
 impl SidebarView {
     pub(crate) fn set_display_preferences(&mut self, preferences: &pion_native_dev::p7_display::Preferences) -> bool {
         if self.display_preferences == *preferences { return false; }
+        self.tree.new_session_position = preferences.new_session_position;
         self.display_preferences = preferences.clone();
         true
     }

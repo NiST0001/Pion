@@ -2,6 +2,7 @@ import type { Asset, Clip, CreationProject, Sequence, Track } from '../../shared
 import { entrance, mapAnimation } from './effects'
 import { sliceFades } from './fades'
 import { animationClock, retimeRange } from './retime'
+import { localFrames } from './lanes'
 import { storyboardFrames } from './storyboard'
 import { resultClip } from './trim'
 
@@ -11,12 +12,17 @@ const audio = (t: Track) => t.kind === 'audio' || t.kind === 'aiAudio'
 
 // AI results have separate soundtrack lanes. In a local composition all storyboard marks participate.
 export function trackClips(track: Track): Clip[] {
+  if (track.generations?.length) {
+    const takes = track.generations.filter(g => !g.hidden && !g.muted).flatMap(trackClips)
+    return track.clips.concat(takes).sort((a, b) => a.start - b.start)
+  }
   if (track.kind !== 'aiVideo' && track.kind !== 'aiAudio') return track.clips
   const { id, start, selectedId } = track
   if (selectedId && !track.preview) return [resultClip(track, selectedId)]
   if (track.kind === 'aiAudio') return []
   return storyboardFrames(track).flatMap(frame => frame.assetId ? [{
-    id: `${id}:${frame.start}`, assetId: frame.assetId, start: start + frame.start, duration: frame.duration, offset: 0
+    id: `${id}:${frame.start}`, assetId: frame.assetId, start: start + frame.start, duration: frame.duration, offset: 0,
+    ...(track.effects?.length && { effects: track.effects, animationShift: frame.start })
   }] : [])
 }
 
@@ -68,7 +74,7 @@ export function compose(project: CreationProject, sequence: Sequence): Sequence 
   let visit = 0
 
   function expand(seq: Sequence, window: Window) {
-    if (path.has(seq.id)) throw new Error(`短片循环嵌套：${seq.name}`)
+    if (path.has(seq.id)) throw new Error(`视频循环嵌套：${seq.name}`)
     path.add(seq.id)
     // Keep the origin fractional through nested edits. Round absolute boundaries only on the root clock.
     const ratio = sequence.fps * seq.fpsDen / (sequence.fpsDen * seq.fps)
@@ -86,7 +92,7 @@ export function compose(project: CreationProject, sequence: Sequence): Sequence 
         const angle = angles.get(id)
         if (!angle) throw new Error(`找不到「${part.name}」的机位：${id}`)
         const source = sources.get(angle.sequenceId)
-        if (!source) throw new Error(`找不到嵌套短片：${angle.sequenceId}`)
+        if (!source) throw new Error(`找不到嵌套视频：${angle.sequenceId}`)
         expand(source, { ...span, origin: window.origin + (part.start - angle.offset) * ratio })
       }
       // Absent: follow picture. Empty: muted. A pinned mix runs continuously across picture cuts.
@@ -106,8 +112,7 @@ export function compose(project: CreationProject, sequence: Sequence): Sequence 
       if (audio(t) ? !window.sound || t.muted || (solo && !t.solo) : !window.picture || t.hidden) continue
       let originals = footage.get(t)
       if (!originals) {
-        originals = trackClips(t.kind === 'aiVideo' && (!t.selectedId || t.preview)
-          ? { ...t, frames: t.frames?.map(f => ({ ...f, submit: true })) } : t)
+        originals = trackClips(localFrames(t))
         footage.set(t, originals)
       }
       const clips: Clip[] = []

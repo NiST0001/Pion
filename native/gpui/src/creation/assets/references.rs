@@ -27,7 +27,7 @@ fn look_uses(entity: &Value, look: &Value, fields: &[Value], id: &Value) -> Vec<
 
 fn track_uses(track: &Value, id: &Value) -> Vec<String> {
     let mut uses = Vec::new();
-    if rows(&track["director"]["assetIds"]).contains(id) { uses.push("整轨参考".into()); }
+    if rows(&track["director"]["assetIds"]).contains(id) { uses.push("片段参考".into()); }
     if rows(&track["director"]["animaticAssetIds"]).contains(id) { uses.push("预演视频附加原件".into()); }
     for (owner, key, title) in [(track, "clips", "片段"), (track, "shots", "镜头"), (track, "frames", "关键帧"),
         (&track["headTrim"], "shots", "已裁镜头"), (&track["headTrim"], "frames", "已裁关键帧")] {
@@ -64,14 +64,18 @@ fn references<'a>(project: &'a Value, asset: &Value) -> Vec<Reference<'a>> {
     for sequence in rows(&project["sequences"]) {
         let mut places = Vec::new();
         if sequence["coverId"] == *id { places.push("封面".to_owned()); }
-        for track in rows(&sequence["tracks"]) {
+        for track in rows(&sequence["tracks"]).iter().flat_map(|t| std::iter::once(t).chain(rows(&t["generations"]))) {
             let uses = track_uses(track, id);
             if !uses.is_empty() { places.push(format!("{}：{}", label(&track["name"]), uses.join("、"))); }
         }
         if !places.is_empty() {
             result.push(Reference { page: CreationPage::Video, object: label(&sequence["id"]),
-                title: format!("短片 · {}", label(&sequence["name"])), detail: places.join("；") });
+                title: format!("视频 · {}", label(&sequence["name"])), detail: places.join("；") });
         }
+    }
+    for node in rows(&project["nodes"]).iter().filter(|n| n["assetId"] == *id) {
+        result.push(Reference { page: CreationPage::Nodes, object: label(&node["id"]),
+            title: format!("节点 · {}输出", images::media_title(label(&node["kind"]))), detail: label(&node["prompt"]).to_owned() });
     }
     for job in rows(&project["jobs"]) {
         let input = &job["input"];
@@ -84,6 +88,8 @@ fn references<'a>(project: &'a Value, asset: &Value) -> Vec<Reference<'a>> {
         let (page, object) = input["sequenceId"].as_str()
             .filter(|&seq| rows(&project["sequences"]).iter().any(|s| s["id"] == seq))
             .map_or((CreationPage::Images, label(&job["id"])), |seq| (CreationPage::Video, seq));
+        let (page, object) = job["nodeId"].as_str().filter(|&id| studio::find(&project["nodes"], id).is_some())
+            .map_or((page, object), |id| (CreationPage::Nodes, id));
         result.push(Reference { page, object, title: format!("{kind}生成 · {role} · {}", label(&job["id"])),
             detail: label(&input["prompt"]).lines().next().unwrap_or_default().to_owned() });
     }
@@ -132,7 +138,7 @@ mod tests {
             (CreationPage::Entities, "hero"), (CreationPage::Video, "movie"), (CreationPage::Images, "old"),
             (CreationPage::Images, "source"), (CreationPage::Images, "result")]);
         assert_eq!(uses[0].detail, "封面；参考素材；变体「夜」：立绘；变体「春」：封面、参考素材");
-        for place in ["封面", "整轨参考", "片段 2", "镜头 1 参考", "关键帧 1、关键帧 1 参考", "生成版本 2（当前）"] {
+        for place in ["封面", "片段参考", "片段 2", "镜头 1 参考", "关键帧 1、关键帧 1 参考", "生成版本 2（当前）"] {
             assert!(uses[1].detail.contains(place));
         }
     }

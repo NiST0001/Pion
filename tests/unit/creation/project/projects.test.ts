@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { CreationProjects } from '../../../../src/main/creation/projects'
-import { PROJECT_EXT } from '../../../../src/shared/creation'
+import { CreationWorkspace } from '../../../../src/main/creation/workspace'
+import { applyTimelineEdit, selectVersion } from '../../../../src/main/creation/timeline'
+import { PROJECT_EXT, type OpenProject } from '../../../../src/shared/creation'
 
 let root: string
 let userData: string
@@ -135,6 +137,82 @@ it('checkpoints real jobs and results across ordinary undo, redo and reopen with
   const again = await projects.undo(id, redo.project.revision)
   expect(again.project).toEqual({ ...done.project, revision: done.project.revision + 2, updatedAt: again.project.updatedAt })
   expect((await projects.open(id)).project).toEqual(again.project)
+})
+
+it('旧工程只读打开，首轮混排换轨、保存、重开和撤销都保留分镜、锁和原声', async () => {
+  const original = await projects.create(directory, '混排')
+  const { project, entry } = original
+  const asset = { name: '原件', tags: [], folder: '', updatedAt: 1 }
+  project.assets.push({ ...asset, id: 'pic', kind: 'image', path: 'assets/pic.png' },
+    { ...asset, id: 'take', kind: 'video', path: 'assets/take.mp4', audioStreams: 1 })
+  applyTimelineEdit(project, 'sequences.save', { sequence: { id: 's', tracks: [
+    { id: 'still', kind: 'image', clips: [{ id: 'c', assetId: 'pic', start: 0, duration: 10, offset: 0 }] },
+    { id: 'g', kind: 'aiVideo', start: 10, duration: 30, selectedId: 'take',
+      frames: [{ id: 'f', at: 4, assetId: 'pic', prompt: '入画', submit: false }] },
+    { id: 'speech', kind: 'aiAudio', start: 0, duration: 40, locked: true, solo: true,
+      cues: [{ id: 'q', at: 5, text: '你好' }] }
+  ] } })
+  await projects.checkpoint(original)
+  const bytes = await readFile(entry.file)
+  await mkdir(join(dirname(entry.file), 'assets'))
+  for (const asset of project.assets) await writeFile(join(dirname(entry.file), asset.path), asset.id)
+  let revision = 0
+  const run = async (op: string, args = {}) => {
+    const workspace = new CreationWorkspace(userData, join(root, 'sdk'))
+    const view = await workspace.run({ op, args: { projectId: project.id, revision, ...args } }, () => {}) as OpenProject
+    revision = view.project.revision
+    return view.project.sequences[0].tracks
+  }
+  const rows = await run('open')
+  expect(await readFile(entry.file)).toEqual(bytes)
+  expect(rows.map(t => t.kind)).toEqual(['video', 'video', 'audio', 'audio'])
+  expect(rows[2]).toMatchObject({ clips: [{ link: 'g', start: 10 }] })
+  expect(rows[2].linkedTrackId).toBeUndefined()
+  expect(rows[3]).toMatchObject({ solo: true, locked: true, generations: [{ id: 'speech', cues: [{ at: 5 }] }] })
+  const edit = (op: string, args: object) => run('timeline.edit', { sequenceId: 's', edits: [{ op, args }] })
+  await expect(edit('cue.set', { trackId: 'speech', at: 9 })).rejects.toThrow('解锁')
+  const moved = await edit('clips.move', { ids: ['g'], delta: 2, trackId: 'still' })
+  expect(moved[0].generations).toMatchObject([{ id: 'g', start: 12, versions: ['take'], frames: [{ at: 4, prompt: '入画' }] }])
+  expect(moved[2].clips).toMatchObject([{ start: 12, link: 'g' }])
+  expect(await run('save')).toEqual(moved)
+  expect(await run('open')).toEqual(moved)
+  expect(await run('undo')).toEqual(rows)
+  expect(await run('redo')).toEqual(moved)
+  const target = await projects.create(directory, '异地')
+  await run('transfer', { targetId: target.entry.id, sequenceId: 's', trackId: 'g' })
+  const copy = (await projects.open(target.entry.id)).project
+  const [picture, sound] = copy.sequences[0].tracks
+  const [g] = picture.generations!
+  expect(picture.clips).toEqual([])
+  expect(g.id).not.toBe('g')
+  expect(g.frames).toMatchObject([{ at: 4, prompt: '入画' }])
+  expect(sound.clips).toMatchObject([{ start: 12, link: g.id, assetId: g.selectedId }])
+})
+
+it.each([false, true])('换轨后才到的版本随同一片段撤销和重做，原声保持同步（边缘建轨：%s）', async insert => {
+  const initial = await projects.create(directory, '新版本')
+  const { project } = initial
+  project.assets.push({ id: 'film', kind: 'video', audioStreams: 1, name: '画面', tags: [], folder: '', path: 'film.mov', updatedAt: 0 })
+  applyTimelineEdit(project, 'sequences.save', { sequence: { id: 's', tracks: [
+    { id: 'a', kind: 'video', generations: [{ id: 'g', kind: 'aiVideo', start: 10, duration: 30 }] },
+    ...insert ? [] : [{ id: 'b', kind: 'video' }]
+  ] } })
+  const ready = await projects.checkpoint(initial)
+  const moved = await projects.edit(project.id, ready.project.revision, 'window', p => applyTimelineEdit(p, 'timeline.edit', {
+    sequenceId: 's', edits: [
+      ...insert ? [{ op: 'track.add', args: { id: 'b', kind: 'video', index: 0 } }] : [],
+      { op: 'clips.move', args: { ids: ['g'], trackId: 'b', delta: 5 } }
+    ]
+  }))
+  selectVersion(moved.project, 's', 'g', 'film')
+  const done = await projects.checkpoint(moved)
+  const back = await projects.undo(project.id, done.project.revision)
+  const rows = back.project.sequences[0].tracks
+  expect(rows.flatMap(t => t.generations ?? [])).toMatchObject([{ id: 'g', start: 10, selectedId: 'film', versions: ['film'] }])
+  expect(rows.find(t => t.id === 'a')!.generations?.[0].id).toBe('g')
+  expect(rows.some(t => t.id === 'b')).toBe(!insert)
+  expect(rows.flatMap(t => t.clips)).toMatchObject([{ link: 'g', start: 10 }])
+  expect((await projects.redo(project.id, back.project.revision)).project.sequences).toEqual(done.project.sequences)
 })
 
 it('merges explicit independent local edits once by ID and field, reporting conflicting values without publishing', async () => {

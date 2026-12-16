@@ -31,15 +31,15 @@ async function prepare(project: CreationProject, kind: 'video' | 'audio') {
   const projects = new CreationProjects('/fixture')
   projects.checkpoint = async open => open
   const entry = { id: project.id, name: project.name, file: '/fixture/project.oneironproj', openedAt: 0 }
-  const input = { kind, provider: 'dreamina', sequenceId: 'seq', trackId: project.sequences[0].tracks[0].id, prompt: '', assetIds: [] }
+  const input = { kind, provider: kind === 'video' ? 'jimeng-novel' : 'local', sequenceId: 'seq', trackId: project.sequences[0].tracks[0].id, prompt: '', assetIds: [] }
   const result = await runGeneration(projects, { project, entry }, 'generate.prepare', { inputs: [input] }, 'window', '/fixture/sdk', () => {})
   expect(result.project.jobs).toHaveLength(1)
   expect(result.project.jobs[0].status).toBe('draft')
   return result.project.jobs[0].input
 }
 
-describe('AI 整轨生成', () => {
-  it('15 秒三镜六帧只编排一项，按轨内时间关联素材、镜头和实体', async () => {
+describe('生成片段编排', () => {
+  it('15 秒三镜六帧只编排一项，按片段内时间关联素材、镜头和实体', async () => {
     const track: Track = {
       id: 'v', kind: 'aiVideo', name: '夜路', start: 720, duration: 360, clips: [], model: 'video-model', resolution: '1080p',
       director: { prompt: '雨夜', fields: { 色调: '偏冷' }, entities: [actor] },
@@ -53,7 +53,7 @@ describe('AI 整轨生成', () => {
     const input = project(track)
     const before = structuredClone(input)
     const request = compileTrack(input, 'seq', 'v')
-    expect(request).toMatchObject({ provider: 'dreamina', kind: 'video', mode: 'references', sequenceId: 'seq', trackId: 'v',
+    expect(request).toMatchObject({ provider: 'jimeng-novel', kind: 'video', mode: 'references', sequenceId: 'seq', trackId: 'v',
       model: 'video-model', ratio: '16:9', resolution: '1080p', duration: 15, assetIds: ['a', 'b', 'c', 'd', 'e', 'f'], entities: [actor, variant] })
     expect(request.prompt.match(/镜头 \d/g)).toHaveLength(3)
     expect(request.prompt.match(/关键帧/g)).toHaveLength(6)
@@ -151,7 +151,7 @@ describe('AI 整轨生成', () => {
     }
     const input = project(track, 30000, 1001)
     const request = compileTrack(input, 'seq', 'a')
-    expect(request).toMatchObject({ kind: 'audio', mode, provider: 'dreamina', duration: 10.01, assetIds: [], entities: [variant, actor] })
+    expect(request).toMatchObject({ kind: 'audio', mode, provider: 'local', duration: 10.01, assetIds: [], entities: [variant, actor] })
     expect(request.prompt).toContain(`${label} [0s]：下雨了；@小满·雨衣`)
     expect(request.prompt).toContain(`${label} [5.005s–7.007s]：雨停了；强度：轻`)
     expect(request.prompt.indexOf('下雨了')).toBeLessThan(request.prompt.indexOf('雨停了'))
@@ -173,7 +173,7 @@ describe('AI 整轨生成', () => {
     }
     const score = await prepare(project(track), 'audio')
     expect(score).toMatchObject({ mode: 'music', model: '配乐模型', duration: 10,
-      prompt: '整轨 [10s，240 帧]：\n音乐 [2s–5s]：雨中行进；曲风：室内乐；乐器：弦乐与钢琴；节奏：每分钟 90 拍；转折：由弱到强' })
+      prompt: '片段 [10s，240 帧]：\n音乐 [2s–5s]：雨中行进；曲风：室内乐；乐器：弦乐与钢琴；节奏：每分钟 90 拍；转折：由弱到强' })
     expect(score.cueSheet).toBeUndefined()
     track.mode = 'sfx'
     track.cues = [{ id: 's', at: 216, duration: 48, text: '一声闷雷', fields: { 位置: '右后方', 强度: '逐渐减弱' } }]
@@ -225,7 +225,7 @@ describe('AI 整轨生成', () => {
     expect(request.model).toBeUndefined()
   })
 
-  it('配音沿整轨实体继承音色；多音色明确提示分轨，保留未修改的编排', () => {
+  it('配音沿片段实体继承音色；多音色明确提示拆段，保留未修改的编排', () => {
     const track: Track = {
       id: 'a', kind: 'aiAudio', name: '声音', start: 0, duration: 300, clips: [], mode: 'tts',
       director: { prompt: '@小满·雨衣 雨停了。' }

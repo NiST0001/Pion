@@ -105,7 +105,7 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
   return {
     mutations,
     availableMutations(context, assertCurrent) {
-      try { capture(context, assertCurrent); return mutations }
+      try { return capture(context, assertCurrent).bridge.renameOnly ? ['rename'] : mutations }
       catch { context.assertCurrent(); assertCurrent(); return [] }
     },
     forkPoints(context, assertCurrent) {

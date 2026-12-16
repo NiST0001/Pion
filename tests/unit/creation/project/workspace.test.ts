@@ -5,15 +5,16 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { createCreationDomain } from '../../../../src/host/native/business/creation'
 import { createCreationPeople } from '../../../../src/host/native/business/creation-people'
 import { createNativeBusinessService } from '../../../../src/host/native/business/registry'
-import { runCodex } from '../../../../src/main/creation/codex'
-import { runDreamina } from '../../../../src/main/creation/dreamina'
+import { runCodex } from '../../../../src/main/creation/providers/codex'
+import { providerModels, runVisual } from '../../../../src/main/creation/providers'
 import { PACKAGE_EXT, type CreationActor, type CreationCommand, type CreationProject, type GenerationJob, type OpenProject } from '../../../../src/shared/creation'
 import { makeStaticPng } from '../../../fixtures/static-png'
+import { deferred } from '../../support/deferred'
 
 vi.mock('../../../../src/main/creation/media', () => ({ describeMedia: async () => ({ kind: 'image', width: 1, height: 1 }) }))
-vi.mock('../../../../src/main/creation/codex', () => ({ runCodex: vi.fn() }))
-vi.mock('../../../../src/main/creation/dreamina', async original => ({
-  ...await original<typeof import('../../../../src/main/creation/dreamina')>(), runDreamina: vi.fn(), dreaminaCapabilities: vi.fn()
+vi.mock('../../../../src/main/creation/providers/codex', () => ({ runCodex: vi.fn() }))
+vi.mock('../../../../src/main/creation/providers', async original => ({
+  ...await original<typeof import('../../../../src/main/creation/providers')>(), runVisual: vi.fn(), providerModels: vi.fn()
 }))
 
 const target = ({ id, revision }: CreationProject) => ({ projectId: id, revision })
@@ -94,6 +95,86 @@ async function fixture() {
   return { root, a, b, people, grant, open, send, restart, committed, enabled: () => host.domain.enabled() }
 }
 
+it('节点按连线顺序保存；撤销恢复删除的线路，重开和打包保留画布', async () => {
+  const { a, root, open, restart, send } = await fixture()
+  const add = (id: string, kind: string, x: number) => ({ op: 'add', id, kind, x, y: 40 })
+  const link = (from: string, id: string) => ({ op: 'connect', from, id })
+  const edits = [add('i', 'image', 0), add('v', 'video', 300), add('a', 'audio', -300), add('b', 'video', 600),
+    link('i', 'v'), link('a', 'v'), link('v', 'b')]
+  expect(a.nodes).toBeUndefined()
+  await expect(send('nodes.edit', { ...target(a), edits }, 'session')).rejects.toThrow('创作窗口')
+  const { project } = await send<OpenProject>('nodes.edit', { ...target(a), edits })
+  const change = (edits: unknown[]) => send<OpenProject>('nodes.edit', { ...target(project), edits })
+  expect(project.nodes?.[1].inputs).toEqual(['i', 'a'])
+  await expect(change([link('v', 'i')])).rejects.toThrow('图像')
+  await expect(change([link('i', 'a')])).rejects.toThrow('音频')
+  await expect(change([link('i', 'v')])).rejects.toThrow('已连接')
+  await expect(change([{ op: 'move', id: 'i', x: 123, y: 0 }, link('b', 'a')])).rejects.toThrow('循环')
+  expect((await open(a.id)).nodes).toEqual(project.nodes)
+  const { project: changed } = await change([{ op: 'disconnect', id: 'v', from: 'i' }, { op: 'move', id: 'i', x: 30, y: -7 },
+    { op: 'set', id: 'i', prompt: '风景' }, { op: 'remove', id: 'v' }])
+  expect(changed.nodes).toMatchObject([{ id: 'i', x: 30, y: -7, prompt: '风景' }, { id: 'a' }, { id: 'b', inputs: [] }])
+  await restart()
+  const { project: restored } = await send<OpenProject>('undo', target(changed))
+  expect(restored.nodes).toEqual(project.nodes)
+  const file = join(root, '画布' + PACKAGE_EXT)
+  await send('pack', { ...target(restored), file })
+  expect((await send<OpenProject>('unpack', { directory: root, file })).project.nodes).toEqual(project.nodes)
+  expect((await send<OpenProject>('redo', target(restored))).project.nodes).toEqual(changed.nodes)
+})
+
+it('节点连线将上游产物交给下一次预览，重做和固定素材保留真实结果', async () => {
+  const { root, imported, project, open, send } = await withCast()
+  onTestFinished(() => { vi.mocked(runCodex).mockReset(); vi.mocked(runVisual).mockReset() })
+  const [a, b] = imported.assets
+  const edits = [
+    ...['a', 'b', 'art', 'movie', 'sound'].map((id, i) => ({ op: 'add', id, x: 250 * i, y: 0,
+      kind: i < 3 ? 'image' : i === 3 ? 'video' : 'audio' })),
+    { op: 'set', id: 'a', assetId: a.id }, { op: 'set', id: 'b', assetId: b.id },
+    { op: 'set', id: 'art', prompt: '细雨中的提灯' },
+    { op: 'set', id: 'movie', prompt: '推近', settings: { provider: 'jimeng-novel', model: 'fixture', duration: 5 } },
+    { op: 'set', id: 'sound', prompt: '雨滴', settings: { provider: 'local', mode: 'sfx' } },
+    { op: 'connect', id: 'art', from: 'b' }, { op: 'connect', id: 'art', from: 'a' },
+    { op: 'connect', id: 'movie', from: 'art' }]
+  const { project: ready } = await send<OpenProject>('nodes.edit', { ...target(project), edits })
+  const args = { ...target(ready), nodeId: 'art' }
+  await expect(send('generate.preview', { ...args, nodeId: 'movie' })).rejects.toThrow('第 1 路输入')
+  await expect(send('generate.confirm', args, 'session')).rejects.toThrow('创作窗口')
+  expect(await send('generate.preview', args)).toMatchObject({
+    generationPreview: { input: { prompt: '细雨中的提灯', assetIds: [b.id, a.id] } }
+  })
+  expect((await open(ready.id)).jobs).toHaveLength(0)
+  vi.mocked(runCodex).mockImplementationOnce(saveImage)
+  type View = OpenProject & { nodeOutputs: Record<string, string> }
+  const { project: done, nodeOutputs } = await send<View>('generate.confirm', args)
+  const output = done.assets.at(-1)!.id
+  expect(done.jobs[0]).toMatchObject({ nodeId: 'art', status: 'done', outputId: output })
+  expect(nodeOutputs.art).toBe(output)
+  await expect(send('generate.confirm', args)).rejects.toThrow('版本')
+  expect(runCodex).toHaveBeenCalledOnce()
+  const movie = { ...target(done), nodeId: 'movie' }
+  expect(await send('generate.preview', movie)).toMatchObject({
+    generationPreview: { input: { prompt: '推近', duration: 5, assetIds: [output] } }
+  })
+  vi.mocked(runVisual).mockResolvedValueOnce({ status: 'submitted' })
+  const { project: submitted } = await send<View>('generate.confirm', movie)
+  expect(submitted.jobs[1]).toMatchObject({ nodeId: 'movie', status: 'submitted', input: { assetIds: [output] } })
+  const { project: audio } = await send<View>('generate.prepare', { ...target(submitted), nodeId: 'sound' })
+  expect(audio.jobs[2]).toMatchObject({ nodeId: 'sound', status: 'draft', input: { provider: 'local', mode: 'sfx' } })
+  const pinned = await send<View>('nodes.edit', { ...target(audio), edits: [{ op: 'set', id: 'art', assetId: a.id }] })
+  expect(pinned.nodeOutputs.art).toBe(a.id)
+  const unpinned = await send<View>('undo', target(pinned.project))
+  expect(unpinned.nodeOutputs.art).toBe(output)
+  const undone = await send<View>('undo', target(unpinned.project))
+  expect(undone.nodeOutputs).toEqual({})
+  expect(undone.project.jobs).toHaveLength(3)
+  const redone = await send<View>('redo', target(undone.project))
+  expect(redone.nodeOutputs.art).toBe(output)
+  const copy = await send<View>('copy', { ...target(redone.project), directory: root, name: '画布副本' })
+  expect(copy.nodeOutputs.art).toBe(output)
+  expect(copy.project.jobs).toHaveLength(1)
+})
+
 it('切换工程时按会话与智能体分别授权，关闭模块并重启后保留设置、工程和授权，撤回即时生效', async () => {
   const { a, b, people, grant, open, send, restart, enabled } = await fixture()
   expect(people.map(person => person.kind).sort()).toEqual(['bot', 'session'])
@@ -120,6 +201,39 @@ it('切换工程时按会话与智能体分别授权，关闭模块并重启后�
   expect((await open(b.id, 'bot')).id).toBe(b.id)
   await grant(b)
   await expect(open(b.id, 'bot')).rejects.toThrow()
+})
+
+it('模型目录在途时仍可修改和预览片段，只有窗口可确认这一版', async () => {
+  const { a, send } = await fixture()
+  onTestFinished(() => { vi.mocked(runVisual).mockReset() })
+  const wait = deferred()
+  const started = deferred()
+  vi.mocked(providerModels).mockImplementationOnce(async () => {
+    started.resolve()
+    await wait.promise
+    return { kind: 'video', provider: 'jimeng-novel', models: [] }
+  })
+  const models = send('providers.models', { ...target(a), kind: 'video', provider: 'jimeng-novel' })
+  try {
+    await started.promise
+    const { project } = await send<OpenProject>('sequences.save', { ...target(a), sequence: {
+      id: 's', fps: 24, tracks: [{ id: 't', kind: 'aiVideo', start: 0, duration: 120, model: 'fixture', director: { prompt: '微光' } }]
+    } })
+    const clip = { ...target(project), sequenceId: 's', trackId: 't', provider: 'jimeng-novel' }
+    for (const op of ['generate.preview', 'generate.confirm']) {
+      await expect(send(op, clip, 'session')).rejects.toThrow('请在创作窗口操作')
+    }
+    const before = vi.mocked(runVisual).mock.calls.length
+    expect(await send('generate.preview', clip)).toMatchObject({ generationPreview: { submissionPrompt: expect.stringContaining('微光') } })
+    expect(runVisual).toHaveBeenCalledTimes(before)
+    vi.mocked(runVisual).mockResolvedValueOnce({ status: 'draft', error: '请先登录' })
+    const confirmed = await send<OpenProject>('generate.confirm', clip)
+    expect(confirmed.project.jobs).toMatchObject([{ status: 'failed', error: '请先登录' }])
+    expect(runVisual).toHaveBeenCalledTimes(before + 1)
+  } finally {
+    wait.resolve()
+    await models
+  }
 })
 
 it('窗口、会话与智能体共用修订和撤销栈，变体草案仅经窗口确认才调用模拟生成器', async () => {
@@ -199,7 +313,7 @@ it('会话与智能体在同一工程各拟两种服务的草案，按阶段合�
   const [portrait, lamp] = project.assets
   for (const [caller, look, origin] of [['session', '冬装', '会话 · 片场 · 分镜'], ['bot', '夏装', '智能体 · 导演']] as const) {
     const current = await open(project.id, caller)
-    const inputs = ['codex', 'dreamina'].map(provider => ({ provider, kind: 'image', prompt: `@阿岚·${look} 举起 @提灯`, assetIds: [] }))
+    const inputs = ['codex', 'jimeng-novel'].map(provider => ({ provider, model: provider === 'codex' ? undefined : '画笔', kind: 'image', prompt: `@阿岚·${look} 举起 @提灯`, assetIds: [] }))
     const { project: prepared } = await send<OpenProject>('generate.prepare', { ...target(current), inputs }, caller)
     expect(prepared.jobs.slice(-2)).toMatchObject(inputs.map(({ provider }) => ({ origin, status: 'draft', input: {
       provider, assetIds: [portrait.id, lamp.id], entities: [{ entityId: 'hero', variantId: look === '冬装' ? 'winter' : 'summer' }, { entityId: 'lamp' }]
@@ -208,9 +322,8 @@ it('会话与智能体在同一工程各拟两种服务的草案，按阶段合�
   }
   const drafts = await open(project.id)
   const codexIds = drafts.jobs.filter(j => j.input.provider === 'codex').map(j => j.id)
-  const dreams = drafts.jobs.filter(j => j.input.provider === 'dreamina'), ids = dreams.map(j => j.id)
-  expect(dreams.map(j => j.remote)).toMatchObject(ids.map(() => ({ projectId: project.id, mode: 'i2i', submitId: expect.any(String) })))
-  expect(dreams[0].remote!.submitId).not.toBe(dreams[1].remote!.submitId)
+  const dreams = drafts.jobs.filter(j => j.input.provider === 'jimeng-novel'), ids = dreams.map(j => j.id)
+  expect(dreams.map(j => j.remote)).toEqual(ids.map(() => ({ mode: 'i2i' })))
   const replacement = join(root, '新版.png')
   await writeFile(replacement, makeStaticPng(3))
   await send('assets.relink', { ...target(drafts), id: portrait.id, path: replacement })
@@ -220,51 +333,42 @@ it('会话与智能体在同一工程各拟两种服务的草案，按阶段合�
   expect(relinked.assets[0].path).not.toBe(portrait.path)
   expect(await readFile(relinked.assets[0].thumbnail!)).toEqual(makeStaticPng(3))
   expect(runCodex).not.toHaveBeenCalled()
-  expect(runDreamina).not.toHaveBeenCalled()
+  expect(runVisual).not.toHaveBeenCalled()
 
   vi.mocked(runCodex).mockImplementationOnce(saveImage).mockImplementationOnce(saveImage)
-  const ceilings = ['12', '19']
-  // Generation updates the job in place after the adapter returns. Capture its state at dispatch.
   const stages: (string | undefined)[][] = []
-  const stage = (action: string, status: GenerationJob['status']) => dreams.map((job, i) =>
-    [action, status, job.remote!.submitId, status === 'draft' ? undefined : ceilings[i]])
-  vi.mocked(runDreamina).mockImplementation(async (view, job, action) => {
+  const stage = (action: string, status: GenerationJob['status']) => ids.map(id =>
+    [action, status, id, status === 'draft' ? undefined : `run-${id}`])
+  vi.mocked(runVisual).mockImplementation(async (view, job, action) => {
     const { remote, status } = job
-    stages.push([action, status, remote?.submitId, remote?.ceiling])
-    if (action === 'status') return { status: 'submitted', remote: { ...remote, resourceId: `result-${job.id}` } }
-    if (status === 'draft') {
-      const ceiling = ceilings[ids.indexOf(job.id)]
-      return { status: 'quoted', quote: `${ceiling} 积分`, remote: { ...remote, ceiling, draftVersion: '1', model: '画笔' } }
-    }
-    if (status === 'quoted') return { status: 'submitted', remote }
-    if (status === 'submitted' && remote?.resourceId) return { status: 'done', remote, file: await saveImage(view, job) }
+    stages.push([action, status, job.id, remote?.runId])
+    if (action === 'status') return { status: 'submitted', remote: { ...remote, ready: 'true' } }
+    if (status === 'draft') return { status: 'submitted', remote: { ...remote, threadId: 'thread', runId: `run-${job.id}` } }
+    if (status === 'submitted' && remote?.ready) return { status: 'submitted', remote, file: await saveImage(view, job) }
     throw new Error('意外的即梦操作')
   })
-  onTestFinished(() => { vi.mocked(runDreamina).mockReset() })
+  onTestFinished(() => { vi.mocked(runVisual).mockReset() })
   const { project: rendered } = await send<OpenProject>('generate.confirm', { ...target(relinked), ids: [...codexIds, codexIds[0]] })
   expect(rendered.jobs.map(j => j.status)).toEqual(['done', 'draft', 'done', 'draft'])
   const upload = { ...target(rendered), ids: [...ids, ids[0]] }
   await expect(send('generate.confirm', upload, 'session')).rejects.toThrow('窗口')
-  expect(runDreamina).not.toHaveBeenCalled()
-  const { project: quoted } = await send<OpenProject>('generate.confirm', upload)
+  expect(runVisual).not.toHaveBeenCalled()
+  const { entry, project: submitted } = await send<OpenProject>('generate.confirm', upload)
   await expect(send('generate.confirm', upload)).rejects.toThrow('版本')
   expect(stages).toEqual(stage('confirm', 'draft'))
-  expect(quoted.jobs.filter(j => ids.includes(j.id))).toMatchObject(ceilings.map(ceiling => ({
-    status: 'quoted', quote: `${ceiling} 积分`, remote: { ceiling }, input: { model: '画笔' }
+  expect(submitted.jobs.filter(j => ids.includes(j.id))).toMatchObject(ids.map(id => ({
+    status: 'submitted', remote: { runId: `run-${id}` }, input: { model: '画笔' }
   })))
-  for (const [view, job] of [...vi.mocked(runCodex).mock.calls, ...vi.mocked(runDreamina).mock.calls]) {
+  for (const [view, job] of [...vi.mocked(runCodex).mock.calls, ...vi.mocked(runVisual).mock.calls]) {
     expect(view.project.assets).toEqual([portrait, lamp])
     expect(job.input.prompt).toContain(job.origin?.startsWith('会话') ? '白斗篷' : '蓝短袖')
     expect(job.input.prompt).toContain('黄铜')
   }
   expect(await readFile(drafts.assets[0].thumbnail!)).toEqual(makeStaticPng())
 
-  const payment = { ...target(quoted), ids: [...ids, ids[1]] }
-  await expect(send('generate.confirm', payment, 'bot')).rejects.toThrow('窗口')
+  await expect(send('generate.confirm', { ...target(submitted), ids }, 'bot')).rejects.toThrow('窗口')
   await restart()
-  const { entry, project: submitted } = await send<OpenProject>('generate.confirm', payment)
   expect(submitted.jobs.map(j => j.status)).toEqual(['done', 'submitted', 'done', 'submitted'])
-  await expect(send('generate.confirm', payment)).rejects.toThrow('版本')
   await grant(submitted, 'session')
   const file = await moveProject(entry.file, join(root, '新片场'))
   await send('relocate', { projectId: project.id, file })
@@ -273,11 +377,11 @@ it('会话与智能体在同一工程各拟两种服务的草案，按阶段合�
   const query = { ...target(submitted), ids }
   await send('generate.confirm', query)
   await expect(send('generate.status', query, 'bot')).rejects.toThrow('授权')
-  expect(stages).toEqual([...stage('confirm', 'draft'), ...stage('confirm', 'quoted')])
+  expect(stages).toEqual(stage('confirm', 'draft'))
   const { project: ready } = await send<OpenProject>('generate.status', query, 'session')
   expect(committed).toHaveBeenLastCalledWith(target(ready))
   expect(ready.assets).toHaveLength(4)
-  expect(ready.jobs.filter(j => ids.includes(j.id))).toMatchObject(ids.map(id => ({ status: 'submitted', remote: { resourceId: `result-${id}` } })))
+  expect(ready.jobs.filter(j => ids.includes(j.id))).toMatchObject(ids.map(id => ({ status: 'submitted', remote: { runId: `run-${id}`, ready: 'true' } })))
   const retrieve = { ...target(ready), ids }
   await expect(send('generate.confirm', retrieve, 'session')).rejects.toThrow('窗口')
   const { project: done } = await send<OpenProject>('generate.confirm', retrieve)
@@ -292,7 +396,7 @@ it('会话与智能体在同一工程各拟两种服务的草案，按阶段合�
   }
   expect(runCodex).toHaveBeenCalledTimes(2)
   expect(stages).toEqual([
-    ...stage('confirm', 'draft'), ...stage('confirm', 'quoted'), ...stage('status', 'submitted'), ...stage('confirm', 'submitted')
+    ...stage('confirm', 'draft'), ...stage('status', 'submitted'), ...stage('confirm', 'submitted')
   ])
 })
 

@@ -1,0 +1,137 @@
+import { randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
+import { access, readdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { delimiter, dirname, join } from 'node:path'
+import type { CreationGuard, GenerationJob, OpenProject, VisualModelSpec } from '../../../shared/creation'
+import { CommandRunner } from '../../command-runner'
+import { downloadDirectory, mapRequest, type Mapping, type Result, type VisualKind } from './mapping'
+
+const binary = 'jimeng-novel'
+const visual = { model: '--model', prompt: '--prompt', ratio: '--ratio', resolution: '--resolution' }
+const mapping: Mapping = {
+  image: { command: 'generate-image', fields: { ...visual, effort: '--effort' }, references: { image: '--image' } },
+  video: { command: 'generate-video', fields: { ...visual, duration: '--duration', seed: '--seed', generateAudio: '--generate-audio' },
+    references: { image: '--image', video: '--video', audio: '--audio' } }
+}
+
+type Runner = (args: string[]) => Promise<{ exitCode?: number; stdout: string }>
+interface Model {
+  modelId: string; name: string; kind?: string
+  ratios?: string[]; resolutions?: string[]; efforts?: string[]
+  durations?: number[] | { min: number; max: number }; supportsGenerateAudio?: boolean
+}
+
+interface Receipt {
+  status: string; error?: { code?: string }; context?: { teamId?: string | number }
+  data?: Partial<Model> & {
+    version?: string; models?: Model[]
+    thread_id?: string; run_id?: string; submissionStatus?: string; status?: string; completed?: boolean
+  }
+}
+
+async function localRunner(): Promise<Runner> {
+  for (const bin of [...(process.env.PATH ?? '').split(delimiter), join(homedir(), '.local', 'bin')]) {
+    if (!bin) continue
+    const executable = join(bin, binary)
+    try { await access(executable, constants.X_OK) } catch { continue }
+    const runner = new CommandRunner()
+    return async args => {
+      let stdout = ''
+      const result = await runner.run(randomUUID(), { executable, args, cwd: process.cwd() }, chunk => {
+        if (chunk.stream === 'stdout') stdout += chunk.text
+      })
+      return { exitCode: result.exitCode, stdout }
+    }
+  }
+  throw new Error(`未找到 ${binary}，请检查 PATH 或 ~/.local/bin`)
+}
+
+async function command(run: Runner, args: string[], guard?: CreationGuard) {
+  guard?.()
+  const { stdout, exitCode } = await run([...args, '--json', '--full'])
+  let reply: Receipt
+  try { reply = JSON.parse(stdout) } catch { throw new Error('即梦短剧 CLI 未返回有效回执') }
+  if (exitCode !== 0 || reply.status === 'error' || !reply.data) {
+    throw new Error(`即梦短剧操作未完成：${reply.error?.code ?? exitCode ?? '中断'}`)
+  }
+  return { ...reply, data: reply.data }
+}
+
+export async function jimengCapabilities(run?: Runner) {
+  try {
+    const { data } = await command(run ?? await localRunner(), ['version'])
+    return { available: true, version: data.version, executable: binary }
+  } catch (error) { return { available: false, error: (error as Error).message } }
+}
+
+// Read the selected account model explicitly. Never reuse the EvoLink spec of a similarly named model.
+export async function jimengModels(kind: VisualKind, guard: CreationGuard, run?: Runner, model?: string): Promise<VisualModelSpec[]> {
+  const args = model ? ['model', 'describe', '--model-id', model] : ['model', 'list', '--type', kind]
+  const { data } = await command(run ?? await localRunner(), args, guard)
+  const models = model ? [data] : data.models ?? []
+  return models.flatMap(item => {
+    if (!item.modelId || item.kind?.toLowerCase() !== kind || model && item.modelId !== model) return []
+    const spec: VisualModelSpec = { provider: binary, model: item.modelId, name: item.name, mode: kind }
+    for (const key of ['ratios', 'resolutions', 'efforts'] as const) {
+      const list = item[key]
+      if (Array.isArray(list)) spec[key] = list.map(String)
+    }
+    if (kind === 'video') {
+      const times = item.durations
+      if (Array.isArray(times)) spec.durations = times.map(Number).filter(v => Number.isInteger(v) && v > 0)
+      else if (times?.max && times.min > 0) spec.durations = Array.from({ length: times.max - times.min + 1 }, (_, n) => times.min + n)
+      if (item.supportsGenerateAudio != null) spec.generateAudio = item.supportsGenerateAudio
+    }
+    return [spec]
+  })
+}
+
+export function jimengArgs(open: OpenProject, job: GenerationJob) {
+  const { command, fields, references } = mapRequest(mapping, job.input, open.project.assets, dirname(open.entry.file))
+  const args = [command, '--no-canvas']
+  for (const [flag, value] of Object.entries(fields)) {
+    if (typeof value === 'boolean') args.push(`${flag}=${value}`)
+    else args.push(flag, String(value))
+  }
+  for (const { name, file } of references) args.push(name, file)
+  return args
+}
+
+export async function runJimeng(open: OpenProject, job: GenerationJob, action: 'confirm' | 'status', guard: CreationGuard,
+  run?: Runner): Promise<Result> {
+  const remote = { ...job.remote }
+  const submit = job.status === 'draft' && action === 'confirm'
+  if (!submit && (!remote.threadId || !remote.runId)) return { status: 'unknown', error: '缺少即梦短剧原任务编号，请核对账号记录' }
+  let status: Result['status'] = submit ? 'draft' : 'submitted'
+  try {
+    const runner = run ?? await localRunner()
+    if (submit) {
+      const args = jimengArgs(open, job)
+      status = 'unknown'
+      const { data, context } = await command(runner, args, guard)
+      if (data.submissionStatus === 'failed' || data.submissionStatus === 'rejected') return { status: 'failed', error: '即梦短剧拒绝了生成请求' }
+      if (!data.thread_id || !data.run_id) throw new Error('即梦短剧未返回完整任务编号，请核对账号记录')
+      remote.threadId = String(data.thread_id)
+      remote.runId = String(data.run_id)
+      if (context?.teamId != null) remote.teamId = String(context.teamId)
+      return { status: 'submitted', remote }
+    }
+    const args = ['query-result', '--no-canvas', '--thread-id', remote.threadId, '--run-id', remote.runId]
+    if (remote.teamId) args.push('--team-id', remote.teamId)
+    const out = action === 'confirm' ? await downloadDirectory(open, binary) : undefined
+    if (out) args.push('--out', out)
+    const { data } = await command(runner, args, guard)
+    if (data.thread_id && String(data.thread_id) !== remote.threadId || data.run_id && String(data.run_id) !== remote.runId) {
+      throw new Error('即梦短剧回执与原任务编号不符')
+    }
+    if (['failed', 'error', 'cancelled', 'canceled'].includes(data.status ?? '')) return { status: 'failed', error: '即梦短剧任务失败或已取消' }
+    const completed = data.completed ?? ['success', 'completed', 'succeeded'].includes(data.status ?? '')
+    if (!completed) return { status, remote }
+    remote.ready = 'true'
+    if (!out) return { status, remote }
+    const files = (await readdir(out, { recursive: true, withFileTypes: true })).filter(f => f.isFile())
+    if (files.length !== 1) return { status, remote, error: `取回 ${files.length} 个文件，请核对 ${out}` }
+    return { status, remote, file: join(files[0].parentPath, files[0].name) }
+  } catch (error) { return { status, remote, error: (error as Error).message } }
+}

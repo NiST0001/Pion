@@ -1,6 +1,6 @@
 use super::*;
 use gpui::ExternalPaths;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(super) const START: &[(&str, &str)] = &[("create", "新建工程"), ("import", "导入工程"), ("unpack", "解包工程")];
 const MANAGE: &[(&str, &str)] = &[("rename", "重命名"), ("copy", "复制工程"), ("relocate", "重定位"), ("pack", "打包工程")];
@@ -19,11 +19,6 @@ fn inputs(op: &str) -> &'static [Field] {
         "unpack" => &[("homeFile", "file", "工程包绝对路径（.oneironpack）"), DIRECTORY],
         _ => &[],
     }
-}
-
-fn chosen_path(paths: &[PathBuf]) -> Result<&str, &'static str> {
-    let [path] = paths else { return Err("请一次选择一个文件或目录"); };
-    path.to_str().ok_or("文件路径含无法显示的字符")
 }
 
 impl CreationPanel {
@@ -109,38 +104,16 @@ impl CreationPanel {
         body.child(footer)
     }
 
-    fn fill_project_path(&mut self, key: &str, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        match chosen_path(paths) {
-            Ok(path) => {
-                self.fields[key].update(cx, |input, cx| input.set_value(path.to_owned(), window, cx));
-                self.error = None;
-            }
-            Err(message) => self.error = Some(message.into()),
-        }
-    }
-
     fn project_path(&self, field: Div, key: &'static str, directory: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let editor = self.fields[key].entity_id();
         let row = style::actions().items_end().child(field.w(px(260.)).flex_grow(1.))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
                 if this.ready() && this.fields.get(key).is_some_and(|f| f.entity_id() == editor) {
-                    this.fill_project_path(key, paths.paths(), window, cx);
+                    this.fill_path(key, paths.paths(), window, cx);
                     cx.notify();
                 }
             }));
-        let Some(picker) = cx.try_global::<CreationPicker>().map(|p| p.0.clone()) else { return row; };
-        let title = if directory { "选择目录…" } else { "选择文件…" };
-        row.child(style::action(format!("home-choose-{key}"), title, self.ready(), self.wire.scope().epoch, self.palette, window, cx)
-            .on_click(cx.listener(move |this, event, window, cx| {
-                if !this.ready() || !primary_activation(event) || this.settings_composing(window, cx) { return; }
-                let mut request = picker.borrow_mut();
-                let Some(id) = (if directory { request.start_directory(cx) } else { request.start(cx) }) else { return; };
-                drop(request);
-                cx.stop_propagation();
-                Self::receive_paths(picker.clone(), id, key, editor, window, cx,
-                    move |this, paths, window, cx| this.fill_project_path(key, paths, window, cx));
-                cx.notify();
-            })))
+        row.child(self.path_button(if directory { Choose::Directory(key) } else { Choose::File(key) }, window, cx))
     }
 }
 
@@ -173,12 +146,5 @@ mod tests {
         pane.cancel_project_edit();
         assert!(pane.form["homeProject"].is_null() && pane.form["homeAction"].is_null());
         assert!(pane.form["projectsOpen"] == true && pane.form["homeAll"] == true);
-    }
-
-    #[test]
-    fn project_path_uses_one_exact_local_selection() {
-        let path = PathBuf::from("/目录 一/片.oneironproj");
-        assert_eq!(chosen_path(std::slice::from_ref(&path)), Ok("/目录 一/片.oneironproj"));
-        assert!(chosen_path(&[path.clone(), path]).is_err());
     }
 }

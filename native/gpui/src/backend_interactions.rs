@@ -1367,8 +1367,8 @@ impl InteractionPanel {
             if queue_only {
                 let revision = controls.revision;
                 let activation = Activation { scope_generation, input_generation, incarnation: revision };
-                let body = queue_drawer::body(controls, has_queue.then_some(queue_actions), palette, interactive && input_active, cx,
-                    |i, op, token, label, cx| {
+                let body = queue_drawer::body(controls, has_queue.then_some(queue_actions), palette, interactive && input_active, window, cx,
+                    |i, op, token, label, window, cx| {
                         let Some(token) = token else {
                             let button = buttons.button(&queue_key, activation, op.id(), i, label, true);
                             return Projected(div().id((op.id(), i)).child(button).into_any_element()).into_any_element();

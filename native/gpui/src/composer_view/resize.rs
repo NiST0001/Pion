@@ -53,7 +53,7 @@ impl Sizing {
                 .size_full().min_w_0().border_0().p(px(0.)).flex().items_center().justify_center().overflow_hidden()
                 .cursor(if dragging { gpui::CursorStyle::ResizeUpDown } else { gpui::CursorStyle::PointingHand })
                 .focus_visible(|s| s.border_1().border_color(rgb(0xffffff)))
-                .accessibility_label(format!("{}，点击查看思考和工具详情，拖动调整高度", i.label()))
+                .accessibility_label(format!("{}，点击展开或收起思考和工具详情，拖动调整高度", i.label()))
                 .on_click(cx.listener(move |view, event, window, cx| {
                     if view.take_status_press(scope, StatusAction::Detail, event, window, cx) {
                         view.request_status_detail(true, window, cx);

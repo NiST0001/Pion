@@ -1,7 +1,7 @@
-//! Director fields, cast and manual references share the inspector's Save action.
+//! Director fields, cast and manual references share the inspector's autosave.
 use super::*;
 
-fn settings(layer: &Value) -> Value {
+pub(super) fn settings(layer: &Value) -> Value {
     json!({"fields":layer["fields"], "entities":layer["entities"], "entity":layer["entity"],
         "assetIds":layer["assetIds"], "animaticAssetIds":layer["animaticAssetIds"]})
 }
@@ -27,7 +27,7 @@ impl CreationPanel {
             let key = owner.clone();
             body = body.child(style::actions().items_end()
                 .child(self.field(&format!("{owner}name-{i}"), "字段名", label(&slot[0]), window, cx).flex_1())
-                .child(self.action(format!("{owner}remove-{i}"), "移除字段", window, cx,
+                .child(self.property_action(format!("{owner}remove-{i}"), "移除字段", window, cx,
                     move |this, _| this.form[&key]["slots"][i] = Value::Null).px_2()))
                 .child(self.body_field(&format!("{owner}value-{i}"), "内容 · 可引用 @变体", label(&slot[1]), window, cx));
         }
@@ -65,7 +65,7 @@ impl CreationPanel {
             let name = find(assets, label(asset_id)).map_or("失效素材", |item| label(&item["name"]));
             let key = owner.to_owned();
             let item = asset_id.clone();
-            choices = choices.child(self.action(format!("{owner}remove-asset-{asset_id}"), &format!("移除 · {name}"), window, cx,
+            choices = choices.child(self.property_action(format!("{owner}remove-asset-{asset_id}"), &format!("移除 · {name}"), window, cx,
                 move |this, _| images::toggle(&mut this.form[&key]["draft"][field], &item)).px_2().text_size(px(15.)));
         }
         if let Some(asset) = find(assets, &self.video.asset) {
@@ -73,11 +73,11 @@ impl CreationPanel {
                 let key = owner.to_owned();
                 let item = asset["id"].clone();
                 let title = format!("＋ {} · {}", if extra { "另附原件" } else { "参考" }, label(&asset["name"]));
-                choices = choices.child(self.action(format!("{owner}add-asset-{item}"), &title, window, cx,
+                choices = choices.child(self.property_action(format!("{owner}add-asset-{item}"), &title, window, cx,
                     move |this, _| images::toggle(&mut this.form[&key]["draft"][field], &item)).px_2().text_size(px(15.)));
             }
         } else if ai(subject) {
-            choices = choices.child(style::settings_hint("先在素材库选一项，再添加到整轨、镜头或关键帧。", self.palette).text_size(px(14.)));
+            choices = choices.child(style::settings_hint("先在素材栏选一项，再添加到片段、镜头或关键帧。", self.palette).text_size(px(14.)));
         }
         choices
     }
@@ -127,7 +127,7 @@ impl CreationPanel {
         for (i, item) in self.sequence().into_iter().flat_map(|s| rows(&s["directorTemplates"])).enumerate() {
             let key = owner.to_owned();
             let slots = item["fields"].as_object().into_iter().flatten().map(|(k, v)| json!([k, v])).collect::<Vec<_>>();
-            choices = choices.child(self.action(format!("{owner}template-{i}"), label(&item["name"]), window, cx,
+            choices = choices.child(self.property_action(format!("{owner}template-{i}"), label(&item["name"]), window, cx,
                 move |this, _| {
                     for j in 0..rows(&this.form[&key]["slots"]).len() {
                         this.fields.remove(&format!("{key}name-{j}"));

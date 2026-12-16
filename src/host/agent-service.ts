@@ -34,7 +34,7 @@ import { createNativeP4SessionEffects, publishNativeSessionEffectResponse, SESSI
 import { createNativeP4Destinations } from './native/business/destinations'
 import { createNativeWorktreeHelperScope } from './native/business/worktree-helper'
 import { createNativeP4WorktreeSource } from './native/business/worktree-source'
-import { createNativeP4ModelsDomain } from './native/business/models'
+import { createNativeP4ModelsDomain, modelPairUnion } from './native/business/models'
 import { createNativeModelCatalog, describeNativeCatalogSdkPaths, type NativeCatalogFixedPaths, type NativeModelCatalogMetadata } from './native/business/model-catalog'
 import { createNativeP4AuthController, type NativeP4AuthController } from './native/business/auth'
 import { createNativeP4AuthSourcePorts } from './native/business/auth-source'
@@ -51,6 +51,7 @@ import { createNativeSessionRewind } from './native/business/session-rewind'
 import { createNativeP4UsageDomain } from './native/business/usage'
 import { ProjectStore } from '../main/projects'
 import { BotCollection } from '../main/bots/collection'
+import { localProvider } from '../main/bots/local-models'
 import { readCapabilityResources } from '../main/capability-catalogue'
 import { createBotsDomain } from './native/business/bots'
 import { createCreationDomain } from './native/business/creation'
@@ -557,6 +558,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     const hidden = new Set(visibility.disabledProviderIds)
     const names = new Map(metadata?.providers.map(provider => [provider.id, provider.name]))
     for (const model of models ?? []) if (!names.has(model.provider)) names.set(model.provider, model.provider)
+    if (bots) names.set(localProvider, 'LM Studio · 智能体本机模型')
     return [...names].map(([id, name]) => ({
       id, name, visible: !hidden.has(id), configured: 'unknown' as const
     }))
@@ -719,12 +721,15 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     domains: [
       preferencesDomain,
       ...(creation ? [creation] : []),
-      ...(bots ? [createBotsDomain(bots, async () => {
-        const choices = bridge.readNativeExistingSubagentModels() ?? (await catalog.read()).models
-        const hidden = new Set(visibility.disabledProviderIds)
-        return choices.filter(model => !hidden.has(model.provider)).map(({ provider, id }) => ({ provider, id }))
-      }, async () => (await readCapabilityResources({ agentDir: sdk.agentDir, projectTrusted: false,
-        preferences: await capability.get() })).extensionPaths, destinations.list)] : []),
+      ...(bots ? [createBotsDomain(bots, visibility,
+        async () => {
+          const cold = await catalog.read().catch(() => null)
+          const runtime = bridge.readNativeExistingSubagentModels()
+          if (!cold && !runtime) throw new Error('模型目录读取失败，请刷新智能体列表')
+          return modelPairUnion(cold?.models, runtime)
+        },
+        async () => (await readCapabilityResources({ agentDir: sdk.agentDir, projectTrusted: false,
+          preferences: await capability.get() })).extensionPaths, destinations.list)] : []),
       createNativeP4ModelsDomain({
         captureExisting: (target, context) => {
           context.assertCurrent()

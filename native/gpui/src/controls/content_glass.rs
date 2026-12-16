@@ -20,7 +20,7 @@ pub(crate) fn install(cx: &mut App) {
         menu_item: |radius, lift| menu_item(radius, lift).into_any_element(),
         picker: |window, cx, radius| {
             let plate = crate::glass_window::RootView::deferred_layer(
-                window, cx, radius, Some(GlassPose::default().selection_card()))?;
+                window, cx, radius, Some(GlassPose::default().picker()))?;
             Some(picker_glass(window, plate.into_any_element()))
         },
     });
@@ -296,7 +296,7 @@ fn picker_glass(window: &Window, plate: AnyElement) -> PickerGlass {
     // collector's layout scope. Carry the same lease as the plate.
     let lease = current(window);
     PickerGlass { plate, option: Rc::new(move |radius, lift| {
-        Surface { level: SurfaceLevel::PopupRaised, radius, lift, composer: false, material: Some(GlassPose::selection_card) }
+        Surface { level: SurfaceLevel::PopupRaised, radius, lift, composer: false, material: Some(GlassPose::picker) }
             .layer(lease.clone(), std::convert::identity).into_any_element()
     }) }
 }

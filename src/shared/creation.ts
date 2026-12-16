@@ -19,15 +19,34 @@ export interface CreationEntity extends EntityLook {
   id: string; name: string; typeId: string; variants: Variant[]; updatedAt: number
 }
 export interface EntityRef { entityId: string; variantId?: string }
+export type VisualProvider = 'jimeng-novel' | 'evolink'
+// Catalog values are request options, scoped to one provider/model and output mode.
+export interface VisualModelSpec {
+  provider?: VisualProvider; model: string; mode: string; name?: string; family?: string
+  ratios?: string[]; resolutions?: string[]; qualities?: string[]; sizes?: string[]; efforts?: string[]
+  durations?: number[]; generateAudio?: boolean; seedRange?: [number, number]
+  options?: Record<string, string[]>
+  conflicts?: [string, string, string, string][] // two mutually exclusive key/value pairs
+  references?: { min: number; max?: number; types: { mediaType: string; min: number; max?: number }[]; requireAnyOfTypes?: string[] }
+}
 export interface GenerationInput {
-  kind: MediaKind; provider: 'codex' | 'dreamina'; prompt: string; model?: string; size?: string; quality?: string
+  // 'dreamina' identifies historical canvas jobs only.
+  kind: MediaKind; provider: 'codex' | VisualProvider | 'local' | 'dreamina'; prompt: string; model?: string; size?: string; quality?: string
+  effort?: string; seed?: number; generateAudio?: boolean; options?: Record<string, string>
   assetIds: string[]; entities?: EntityRef[]; duration?: number; ratio?: string; resolution?: string; voice?: string
   sequenceId?: string; trackId?: string; mode?: 'references' | 'animatic' | 'music' | 'tts' | 'sfx'; cueSheet?: string
 }
+export interface CreationNode {
+  id: string; kind: MediaKind; x: number; y: number
+  inputs: string[]; prompt: string; assetId?: string
+  settings: Pick<GenerationInput, 'provider' | 'model' | 'size' | 'quality' | 'duration' | 'ratio' | 'resolution'
+    | 'generateAudio' | 'options' | 'effort' | 'mode'> & { modelSpec?: VisualModelSpec }
+}
 export interface GenerationJob {
+  nodeId?: string
   id: string; createdAt: number; input: GenerationInput; status: 'draft' | 'quoted' | 'submitted' | 'done' | 'failed' | 'unknown'
   draft?: Pick<GenerationInput, 'prompt' | 'assetIds'>
-  references?: Asset[]; outputId?: string; quote?: string; error?: string; origin?: string; remote?: Record<string, string>
+  references?: Asset[]; outputId?: string; outputIds?: string[]; quote?: string; error?: string; origin?: string; remote?: Record<string, string>
 }
 // Positions and lengths are integer sequence frames. A retimed source offset can carry a subframe phase.
 export interface Director { prompt: string; entities?: EntityRef[]; assetIds?: string[]; fields?: Record<string, string> }
@@ -54,14 +73,19 @@ export interface Clip {
   // Sliced fades retain their full spans. Tail zero marks a cut starting inside the original fade-out.
   fadeInElapsed?: number; fadeOutTail?: number
 }
-export type TrackKind = MediaKind | 'aiVideo' | 'aiAudio'
-export interface Track {
+export type LaneKind = 'video' | 'audio'
+// V1 generation descriptors remain valid for old projects and job targets.
+export type TrackKind = LaneKind | 'image' | 'aiVideo' | 'aiAudio'
+// Generation effects follow the cut across versions. Shared controls still belong to the lane.
+export interface Track extends Pick<Clip, 'effects' | 'pan' | 'bass' | 'treble' | 'denoise'> {
+  // Each generation owns its own cut, marks and versions. Only the lane owns switches.
+  generations?: Track[]
   id: string; name: string; kind: TrackKind; clips: Clip[]; locked?: boolean; hidden?: boolean; muted?: boolean; solo?: boolean
   start: number; duration: number; director?: Director & { animaticAssetIds?: string[] }; shots?: Shot[]; frames?: Keyframe[]; model?: string; resolution?: string
   resultTiming?: Pick<Clip, 'offset' | 'speed'>
   headTrim?: { shots?: Shot[]; frames?: Keyframe[]; cues?: AudioCue[]; opening?: number }
-  modelSpec?: { model: string; mode: string; durations?: number[]; resolutions?: string[]
-    references?: { min: number; max: number; types: { mediaType: string; min: number; max: number }[]; requireAnyOfTypes?: string[] } }
+  provider?: VisualProvider; ratio?: string; seed?: number; generateAudio?: boolean; options?: GenerationInput['options']
+  modelSpec?: VisualModelSpec
   cues?: AudioCue[]; mode?: GenerationInput['mode']; versions?: string[]; selectedId?: string; preview?: boolean; linkedTrackId?: string
 }
 export interface Sequence {
@@ -77,7 +101,7 @@ export interface Sequence {
 }
 export interface CreationProject {
   version: 1; id: string; name: string; revision: number; updatedAt: number
-  assets: Asset[]; types: EntityType[]; entities: CreationEntity[]; sequences: Sequence[]; jobs: GenerationJob[]
+  assets: Asset[]; types: EntityType[]; entities: CreationEntity[]; sequences: Sequence[]; jobs: GenerationJob[]; nodes?: CreationNode[]
 }
 export interface ProjectEntry { id: string; name: string; file: string; openedAt: number }
 export interface OpenProject { entry: ProjectEntry; project: CreationProject }

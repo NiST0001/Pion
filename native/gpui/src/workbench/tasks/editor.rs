@@ -101,14 +101,7 @@ impl RustTasksPanel {
 
     pub(super) fn task_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let menu = self.menu.as_ref()?;
-        let forced = self.palette == NativePalette::Contrast;
-        let glass = cx.try_global::<panel_style::PanelGlass>().filter(|_| !forced);
-        let face = glass.and_then(|g| (g.menu)(window, cx, 16.));
-        let raised = glass.map(|g| g.menu_item);
-        let body = div().id("task-context-menu").relative().w(px(192.)).p_2().flex().flex_col().gap_1()
-            .occlude().track_focus(&menu.focus).rounded(px(16.))
-            .when(forced, |d| d.bg(rgb(0)).border_1().border_color(rgb(0xffffff)))
-            .children(face)
+        let body = panel_style::context_menu("task-context-menu", &menu.focus, self.palette, window, cx).w(px(192.))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.menu = None;
@@ -116,13 +109,10 @@ impl RustTasksPanel {
                     cx.notify();
                 }
             }))
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| { this.menu = None; cx.notify(); }))
-            .on_scroll(|_, _, cx| cx.stop_propagation());
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| { this.menu = None; cx.notify(); }));
         let mut item = |name, title, id| {
             let (button, key, enabled) = self.task_button(name, title, id, cx);
-            let (button, lift) = panel_style::feedback(button, key, self.transport.scope().selection,
-                enabled, self.palette, window, cx);
-            panel_style::Projected(button.relative().children(raised.filter(|_| lift > 0.).map(|layer| layer(12., lift))))
+            panel_style::menu_feedback(button, key, self.transport.scope().selection, enabled, self.palette, window, cx)
         };
         let mut body = body.child(item("create", "新增任务", None));
         if let Some(task) = menu.id.and_then(|id| self.target_task(id)) {

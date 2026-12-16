@@ -320,6 +320,7 @@ impl Workspace {
             {
                 if response.result.as_ref().is_ok_and(|reply| reply["operation"] == "setProviderVisible") {
                     self.models.provider_visibility_changed();
+                    view.read(cx).bots.clone().update(cx, |pane, cx| pane.provider_visibility_changed(cx));
                 }
                 if let Ok(reply) = &response.result && reply["domain"] == "sessions"
                     && matches!(reply["operation"].as_str(), Some("rename" | "copy" | "fork" | "delete"))

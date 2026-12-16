@@ -1,6 +1,17 @@
-//! Shared visual hierarchy for the two media editors.
+//! Shared presentation and project identities for the media editors.
 use super::*;
 use gpui::FontWeight;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(super) fn uid() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("v-{:x}-{:x}", chrono::Utc::now().timestamp_micros(), NEXT.fetch_add(1, Ordering::Relaxed))
+}
+pub(super) fn id(v: &Value) -> &str { label(&v["id"]) }
+pub(super) fn kind(v: &Value) -> &str { label(&v["kind"]) }
+pub(super) fn find<'a>(list: &'a Value, key: &str) -> Option<&'a Value> {
+    rows(list).iter().find(|item| id(item) == key)
+}
 
 pub(super) fn heading(title: &str) -> Div {
     div().min_w_0().text_size(px(19.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD)
@@ -9,6 +20,20 @@ pub(super) fn heading(title: &str) -> Div {
 
 pub(super) fn caption(text: &str, p: NativePalette) -> Div {
     style::settings_hint(text, p).min_w_0().text_size(px(14.)).line_height(px(20.))
+}
+
+pub(super) type Surface = Rc<dyn Fn(f32, f32) -> gpui::AnyElement>;
+
+pub(super) fn floating(id: &'static str, p: NativePalette, window: &Window, cx: &App) -> (gpui::Stateful<Div>, Option<Surface>) {
+    let forced = p == NativePalette::Contrast;
+    let glass = cx.try_global::<style::PanelGlass>().filter(|_| !forced).and_then(|g| (g.picker)(window, cx, 20.));
+    let option = glass.as_ref().map(|g| g.option.clone());
+    let body = div().id(id).relative().occlude().flex().flex_col().gap(px(12.)).p(px(16.))
+        .rounded(px(20.)).text_color(rgb(p.colors().text))
+        .when(glass.is_none(), |d| d.bg(rgb(p.colors().panel)))
+        .when(forced, |d| d.border_1().border_color(rgb(p.colors().border)))
+        .children(glass.map(|g| g.plate)).on_scroll(|_, _, cx| cx.stop_propagation());
+    (body, option)
 }
 
 pub(super) fn media_well() -> Div {
@@ -43,9 +68,11 @@ pub(super) fn primary(button: style::Projected<Button>, p: NativePalette) -> sty
     button.px_5().h(px(40.)).text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.selection_ink()))
 }
 
-pub(super) fn active(button: style::Projected<Button>, selected: bool, p: NativePalette) -> style::Projected<Button> {
-    button.selected(selected).when(selected, |b| b.text_color(rgb(p.selection_ink()))
-        .font_weight(FontWeight::SEMIBOLD).when(p == NativePalette::Contrast, |b| b.underline()))
+pub(super) fn active(button: style::Projected<Button>, selected: bool, p: NativePalette,
+    window: &mut Window, cx: &mut App) -> style::Projected<Button> {
+    motion::tone(button, selected, [p.colors().text, p.selection_ink()], p, window, cx)
+        .when(selected, |b| b.font_weight(FontWeight::SEMIBOLD)
+            .when(p == NativePalette::Contrast, |b| b.underline()))
 }
 
 impl CreationPanel {

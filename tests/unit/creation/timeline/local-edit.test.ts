@@ -63,7 +63,7 @@ it.runIf(hasMediaTools)('30000/1001 多轨：从原声裁头、成组复制后�
   ] })
   expect(cut.revision).toBe(before.revision + 1)
   const [top, video, audio, music] = cut.sequences[0].tracks
-  expect(cut.sequences[0].tracks.map(t => t.kind)).toEqual(['image', 'video', 'audio', 'audio', 'aiVideo'])
+  expect(cut.sequences[0].tracks.map(t => t.kind)).toEqual(['video', 'video', 'audio', 'audio', 'video'])
   expect(top.clips.map(c => c.start)).toEqual([7, 31])
   expect(music.clips.map(c => c.start)).toEqual([9, 33])
   expect(video.clips[1].link).toBeUndefined()
@@ -92,7 +92,7 @@ it.runIf(hasMediaTools)('30000/1001 多轨：从原声裁头、成组复制后�
   const files = join(root, '本机剪辑', 'assets')
   const stored = await readdir(files)
   for (const trackId of ['overlay', 'missing']) {
-    await expect(run('frames.capture', { sequenceId, frame: 7, trackId })).rejects.toThrow('AI 视频轨道')
+    await expect(run('frames.capture', { sequenceId, frame: 7, trackId })).rejects.toThrow('视频生成片段')
   }
   expect(await readdir(files)).toEqual(stored)
   const file = join(root, '成片.mp4')
@@ -133,7 +133,7 @@ it.runIf(hasMediaTools)('30000/1001 多轨：从原声裁头、成组复制后�
   const { project, entry } = await run('frames.capture', { sequenceId, frame: 35, trackId: 'marks' }) as OpenProject
   const captured = project.assets.at(-1)!
   expect(captured).toMatchObject({ kind: 'image', width, height })
-  expect(project.sequences[0].tracks.at(-1)?.frames).toMatchObject([{ at: 5, assetId: captured.id }])
+  expect(project.sequences[0].tracks.at(-1)?.generations?.[0].frames).toMatchObject([{ at: 5, assetId: captured.id }])
   expect(project.jobs).toEqual([])
   await rm(cache)
   workspace = start()

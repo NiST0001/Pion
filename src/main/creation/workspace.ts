@@ -6,7 +6,9 @@ import { writeAtomicJson } from '../atomic-json-file'
 import { applyAssetEdit, importAssets, transferAssets } from './assets'
 import { trackSelection } from './assets-track'
 import { applyEntityEdit } from './entities'
-import { hoverPreview, libraryHome, projectView } from './library'
+import { lanes, owner, subject } from './lanes'
+import { hoverPreview, libraryHome, projectView, sequencePoster } from './library'
+import { editNodes, nodeOutputs } from './nodes'
 import { CreationProjects } from './projects'
 import { applyTimelineEdit } from './timeline'
 import { editable } from './trim'
@@ -28,7 +30,17 @@ async function edit(draft: OpenProject, { op, args }: CreationCommand) {
   switch (op) {
     case 'rename': draft.project.name = String(args.name ?? ''); return
     case 'types.save': case 'entities.save': case 'entities.remove': return applyEntityEdit(draft.project, op, args)
-    case 'sequences.save': case 'timeline.edit': return applyTimelineEdit(draft.project, op, args)
+    case 'sequences.save': case 'timeline.edit': {
+      const id = op === 'sequences.save' ? (args.sequence as { id?: string }).id : args.sequenceId
+      const sequences = draft.project.sequences
+      const index = sequences.findIndex(s => s.id === id)
+      // Materialize the same lane IDs shown on open, including in an old project.
+      if (index >= 0) sequences[index] = lanes(sequences[index])
+      applyTimelineEdit(draft.project, op, args)
+      const saved = index < 0 ? sequences.length - 1 : index
+      sequences[saved] = lanes(sequences[saved])
+      return
+    }
     case 'assets.import': case 'assets.relink': case 'assets.update': return applyAssetEdit(draft, op, args)
     case 'batch': {
       if (!Array.isArray(args.edits) || !args.edits.length) throw new Error('请指定一组编辑')
@@ -73,15 +85,16 @@ export class CreationWorkspace {
     const present = async (open: OpenProject, notice?: string) => {
       const { id } = open.entry
       const history = projects.history(id)
-      if (actor) return { project: open.project, ...history, notice }
+      const project = { ...open.project, sequences: open.project.sequences.map(lanes) }
+      if (actor) return { project, ...history, notice }
       const savePosition = args.position && (op === 'save' || op === 'timeline.edit' || op === 'sequences.save')
-      const videoPosition = await (savePosition ? projects.savePosition(open.project, args.position, guard)
-        : projects.position(open.project)).catch(error => {
+      const videoPosition = await (savePosition ? projects.savePosition(project, args.position, guard)
+        : projects.position(project)).catch(error => {
         // The edit already committed. A local viewing preference has its own outcome.
         notice = [notice, `剪辑位置：${error.message}`].filter(Boolean).join(' · ')
       })
       // GPUI merges partial replies. Explicitly clear the other project's editor credit on a fresh project.
-      return { ...projectView(open), videoPosition, entries: await projects.list(), grants: grants[id] ?? [],
+      return { ...projectView({ ...open, project }), nodeOutputs: nodeOutputs(project), videoPosition, entries: await projects.list(), grants: grants[id] ?? [],
         ...history, lastEdit: history.lastEdit ?? null, notice }
     }
     guard()
@@ -112,13 +125,25 @@ export class CreationWorkspace {
       return { grants: updated[id] }
     }
     const revision = args.revision as number
+    if (op === 'preview' && !actor && args.poster === true) {
+      return { poster: await sequencePoster(projects, entry, revision, String(args.sequenceId)) }
+    }
+    if (op === 'nodes.edit' && !actor) {
+      return present(await projects.edit(id, revision, origin, project => editNodes(project, args.edits), guard))
+    }
     if (op === 'undo' || op === 'redo') return present(await projects[op](id, revision, guard))
     const merge = localEdits.includes(op) || op === 'batch'
     if (merge || op === 'rename' || op === 'assets.import' || op === 'assets.relink') {
       const open = await projects.edit(id, revision, origin, project => edit({ entry, project }, command), guard, merge)
       return present(open)
     }
-    const open = await projects.open(id)
+    if (op === 'nodes.audio' && !actor) {
+      const { renderNodeAudio } = await import('./nodes-audio')
+      return present(await projects.edit(id, revision, origin, project =>
+        renderNodeAudio({ entry, project }, args.nodeId, args.join === true, guard), guard), '音频已加入素材库')
+    }
+    const snapshot = !actor && (op === 'generate.preview' || op === 'providers.models' && (args.kind === 'video' || args.nodeId !== undefined))
+    const open = snapshot ? await projects.readEntry(entry) : await projects.open(id)
     if (open.project.revision !== revision) throw new Error('工程版本已更新，请刷新后再操作')
     guard()
     switch (op) {
@@ -161,16 +186,24 @@ export class CreationWorkspace {
       case 'captions.import': case 'captions.export': {
         const { captionFile } = await import('./captions')
         const sequence = open.project.sequences.find(item => item.id === args.sequenceId)
-        if (!sequence) throw new Error('请选择短片')
+        if (!sequence) throw new Error('请选择视频')
         await captionFile(sequence, op, String(args.file))
         if (op === 'captions.export') return present(open, `已导出字幕到 ${args.file}`)
         return present(await projects.edit(id, revision, origin, project => {
           applyTimelineEdit(project, 'sequences.save', { sequence })
         }, guard))
       }
+      case 'generate.preview': {
+        if (actor) throw new Error('请在创作窗口预览')
+        const { previewGeneration } = await import('./generation')
+        return { generationPreview: await previewGeneration(open, args) }
+      }
       case 'generate.prepare': case 'generate.confirm': case 'generate.cancel': case 'generate.status': case 'generate.attach': {
         const { runGeneration } = await import('./generation')
-        return present(await runGeneration(projects, open, op, args, origin, this.agentDir, guard))
+        const result = await runGeneration(projects, open, op, args, origin, this.agentDir, guard)
+        const job = op === 'generate.confirm' && (args.trackId !== undefined || args.nodeId !== undefined) ? result.project.jobs.at(-1) : undefined
+        const kind = job?.input.kind === 'image' ? '图像' : '视频'
+        return present(result, job && (job.error ?? (job.status === 'done' ? `已生成${kind}并加入素材库` : `已提交${kind}生成，可在「生成任务」查看进度。`)))
       }
       case 'previews.rebuild': {
         const { rebuildPreviews } = await import('./media')
@@ -183,8 +216,8 @@ export class CreationWorkspace {
           project => recordTake({ entry, project }, args, guard), guard), '录音已保存到新音轨')
       }
       case 'providers.models': {
-        const { dreaminaModels } = await import('./dreamina')
-        return { modelCatalog: await dreaminaModels(args.kind as 'image' | 'video' | 'audio', undefined, guard) }
+        const { providerModels } = await import('./providers')
+        return { modelCatalog: await providerModels(args.provider, args.kind, guard, args.model) }
       }
       case 'compare': {
         const { compareFrames } = await import('./compare')
@@ -199,12 +232,12 @@ export class CreationWorkspace {
         const sequenceId = String(args.sequenceId)
         const frame = Number(args.frame)
         const sequence = open.project.sequences.find(s => s.id === sequenceId)
-        if (!sequence) throw new Error('请选择短片')
-        const track = sequence.tracks.find(t => t.id === args.trackId)
+        if (!sequence) throw new Error('请选择视频')
+        const track = subject(sequence, args.trackId)
         if (args.trackId && (!track || track.kind !== 'aiVideo' || frame < track.start || frame >= track.start + track.duration)) {
-          throw new Error('请选择播放头所在的 AI 视频轨道')
+          throw new Error('请选择播放头所在的视频生成片段')
         }
-        if (track) editable(track)
+        if (track) editable(owner(sequence, track.id)!)
         const file = await renderPreview(open, sequenceId, frame)
         guard()
         const next = await projects.edit(id, revision, origin, async project => {
@@ -222,7 +255,7 @@ export class CreationWorkspace {
         const { analyzeBus } = await import('./mix')
         const sequenceId = String(args.sequenceId)
         const { file, hasAudio } = await renderPlayback(open, sequenceId)
-        if (!hasAudio) throw new Error('当前短片没有可分析的音轨')
+        if (!hasAudio) throw new Error('当前视频没有可分析的音轨')
         return { analysis: { projectId: id, revision, sequenceId, ...await analyzeBus(file) } }
       }
       case 'render': case 'preview': case 'playback': case 'playback.live': {

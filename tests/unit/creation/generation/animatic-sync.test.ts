@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { exec, ffprobe, hasMediaTools, useMediaTools, media } from '../fixtures'
 import { importAssets } from '../../../../src/main/creation/assets'
-import { runDreamina, type DreaminaRunner } from '../../../../src/main/creation/dreamina'
+import { jimengArgs } from '../../../../src/main/creation/providers/jimeng'
 import { runGeneration } from '../../../../src/main/creation/generation'
 import { CreationProjects } from '../../../../src/main/creation/projects'
 import { renderPlayback, renderPreview, renderSequence } from '../../../../src/main/creation/render'
@@ -33,58 +33,14 @@ async function sound(file: string, frames: number) {
   }).join('')
 }
 
-// Exercise the adapter up to the first quote. All CLI replies are in memory; inspect the actual --file paths.
-async function uploadFiles(open: OpenProject, job: GenerationJob, max = 6) {
-  const cmd = (name: string, flags: string) => ({ name, flags: flags.split(' ').map(name => ({ name, constraints: name === 'mode' ? 'm2v' : undefined })) })
-  const node = 'project-id node-id'
-  const schema = { command: 'dreamina-canvas', subcommands: [
-    { name: 'auth', subcommands: [{ name: 'status' }] }, { name: 'canvas', subcommands: [cmd('create', 'project-id')] },
-    { name: 'model', subcommands: [cmd('list', 'type')] }, { name: 'operation', subcommands: [cmd('status', 'project-id')] },
-    { name: 'resource', subcommands: [cmd('get', 'project-id'), cmd('upload', 'project-id file resource-id type')] },
-    { name: 'node', subcommands: [
-      { name: 'create', subcommands: [cmd('video', `${node} update-id title mode prompt model ratio duration ref`)] },
-      cmd('quote', node), cmd('confirm', `${node} credit-ceiling`), cmd('run', `${node} submit-id credit-token`)
-    ] }
-  ] }
-  const uploads: { file: string; mediaType: string; resourceId: string }[] = []
-  const nodes: string[][] = []
-  const ok = (data: unknown) => ({ exitCode: 0, stdout: JSON.stringify({ schemaVersion: '1', ok: true, data }) })
-  const runner: DreaminaRunner = async args => {
-    const value = (flag: string) => args[args.indexOf(`--${flag}`) + 1]
-    if (args[0] === 'version') return ok({ version: 'fixture' })
-    if (args[0] === 'schema') return ok(schema)
-    switch (args.slice(0, 2).join(' ')) {
-      case 'auth status': return ok({ loggedIn: true })
-      case 'model list': return ok({ items: [{ model: 'fixture', modes: [{ name: 'm2v', flags: [{ flag: 'ratio' }, { flag: 'duration' }],
-        references: { min: 1, max, types: ['image', 'video', 'audio'].map(mediaType => ({ mediaType, min: 0, max: 6 })) } }] }] })
-      case 'canvas create': return ok({ project: { projectId: open.project.id } })
-      case 'resource upload': {
-        const ref = { file: value('file'), mediaType: value('type'), resourceId: value('resource-id') }
-        uploads.push(ref)
-        return ok(ref)
-      }
-      case 'node create':
-        nodes.push(args)
-        return ok({ mutation: { savedDraftVersion: 1 } })
-      case 'node quote': return ok({ items: [{ nodeId: value('node-id'), maxCredits: 1 }], totalMaxCredits: 1, draftVersion: 1 })
-      default: throw new Error(args.join(' '))
-    }
-  }
-  const quote = await runDreamina(open, job, 'confirm', runner)
-  if (job.input.assetIds.length > max) {
-    expect(quote).toMatchObject({ status: 'draft', error: expect.stringContaining('参考素材') })
-    expect(nodes).toHaveLength(0)
-    expect(uploads).toHaveLength(0)
-    return []
-  }
-  expect(quote.status, quote.error).toBe('quoted')
-  expect(nodes).toHaveLength(1)
-  const [args] = nodes
+// Inspect the actual, ordered local flags without executing the CLI.
+function uploadFiles(open: OpenProject, job: GenerationJob) {
+  const args = jimengArgs(open, job)
   expect(args[args.indexOf('--prompt') + 1]).toBe(job.input.prompt)
   expect(args[args.indexOf('--duration') + 1]).toBe('4')
-  expect(args.flatMap((arg, i) => arg === '--ref' ? [args[i + 1]] : [])).toEqual(uploads.map(ref => `res:${ref.resourceId}`))
-  expect(uploads.map(({ file, mediaType }) => [file, mediaType])).toEqual(job.references!.map(a => [join(dirname(open.entry.file), a.path), a.kind]))
-  return uploads.map(ref => ref.file)
+  const items = args.flatMap((arg, i) => ['--image', '--video', '--audio'].includes(arg) ? [[args[i + 1], arg]] : [])
+  expect(items).toEqual(job.references!.map(a => [join(dirname(open.entry.file), a.path), `--${a.kind}`]))
+  return items.map(([file]) => file)
 }
 
 local('同一分镜的逐帧监看、带声成片、有序原图与无声预演：切点、空镜、首图前铺和手选图各归其位', async () => {
@@ -109,7 +65,7 @@ local('同一分镜的逐帧监看、带声成片、有序原图与无声预演�
   const key = (at: number, assetId: string, submit = true) => ({ id: `f${at}`, at, assetId, submit, prompt: '' })
   const sequenceId = 'cut', trackId = 'story'
   applyTimelineEdit(open.project, 'sequences.save', { sequence: { id: sequenceId, width: 64, height: 36, fps: 10, tracks: [
-    { id: trackId, kind: 'aiVideo', start: 5, duration: 40, mode: 'references', preview: true,
+    { id: trackId, kind: 'aiVideo', model: 'fixture', start: 5, duration: 40, mode: 'references', preview: true,
       shots: [shot(0, '开场'), shot(10, '转身', true), { ...shot(17, '空镜', true), assetIds: [yellow.id] },
         shot(23, '过桥', true), shot(31, '硬切'), shot(36, '收尾', true)],
       frames: [key(2, red.id), { ...key(6, cyan.id, false), assetIds: [yellow.id], prompt: '侧身' }, key(9, green.id),
@@ -135,7 +91,7 @@ local('同一分镜的逐帧监看、带声成片、有序原图与无声预演�
     expect(await sound(file, timeline.length)).toBe('-'.repeat(10) + '+'.repeat(30) + '-'.repeat(5))
   }
 
-  const input = { sequenceId, trackId, provider: 'dreamina', kind: 'video', assetIds: [], prompt: '' }
+  const input = { sequenceId, trackId, provider: 'jimeng-novel', kind: 'video', assetIds: [], prompt: '' }
   const prepare = (source: OpenProject) => runGeneration(projects, source, 'generate.prepare', { inputs: [input] }, 'window', join(root, 'sdk'), () => {})
   const direct = await prepare(open)
   applyTimelineEdit(direct.project, 'timeline.edit', { sequenceId, edits: [{ op: 'track.set', args: { trackId, mode: 'animatic' } }] })
@@ -151,12 +107,12 @@ local('同一分镜的逐帧监看、带声成片、有序原图与无声预演�
   const ordered = [red, yellow, green, blue]
   expect(images.input.assetIds).toEqual(ordered.map(a => a.id))
   expect(images.input.prompt).toContain('关键帧 [0.6s]：参考图 2；侧身')
-  const files = await uploadFiles(both, images)
+  const files = uploadFiles(both, images)
   for (const [i, picture] of ordered.entries()) expect(await readFile(files[i])).toEqual(await readFile(join(root, picture.name)))
   expect(movie.references).toMatchObject([{ kind: 'video', audioStreams: 0, duration: 4 }])
   expect(movie.input.assetIds).toEqual([movie.references![0].id])
   expect(movie.input.prompt).toContain('关键帧 [0.6s]：侧身')
-  const [reference] = await uploadFiles(both, movie)
+  const [reference] = uploadFiles(both, movie)
   const { stdout } = await exec(ffprobe, ['-v', 'error', '-show_streams', '-of', 'json', reference])
   expect(JSON.parse(stdout).streams).toMatchObject([{ codec_type: 'video', codec_name: 'h264', avg_frame_rate: '10/1', nb_frames: '40' }])
   expect(await colors(reference)).toBe(submitted)
@@ -165,8 +121,8 @@ local('同一分镜的逐帧监看、带声成片、有序原图与无声预演�
   applyTimelineEdit(both.project, 'timeline.edit', { sequenceId, edits: [{ op: 'track.set', args: { trackId, director } }] })
   const companion = await prepare(both)
   const extra = companion.project.jobs.at(-1)!
-  await uploadFiles(companion, extra, 2)
-  const [film, image, soundFile] = await uploadFiles(companion, extra)
+
+  const [film, image, soundFile] = uploadFiles(companion, extra)
   expect(extra.input.assetIds).toEqual([extra.references![0].id, red.id, score.id])
   expect(await colors(film)).toBe(submitted)
   expect(await readFile(image)).toEqual(await readFile(join(root, red.name)))

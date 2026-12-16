@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import type { Asset, OpenProject, ProjectEntry } from '../../shared/creation'
+import type { Asset, OpenProject, ProjectEntry, Sequence } from '../../shared/creation'
 import type { CreationProjects } from './projects'
 
 type Recent = Pick<Asset, 'id' | 'name' | 'updatedAt' | 'thumbnail'> & {
@@ -47,11 +47,15 @@ function projectItems({ project }: OpenProject): Recent[] {
   // Video cards open editable sequences, not video files or generation tasks.
   for (const sequence of project.sequences) {
     let cover = preview(sequence.coverId)
-    for (const track of sequence.tracks) {
+    for (const lane of sequence.tracks) {
       if (cover) break
-      if (track.hidden || track.kind === 'audio' || track.kind === 'aiAudio') continue
-      if (!track.preview) cover = preview(track.selectedId)
-      cover ||= preview(track.frames?.[0]?.assetId) || preview(track.clips[0]?.assetId) || preview(track.versions?.at(-1))
+      if (lane.hidden || lane.kind === 'audio' || lane.kind === 'aiAudio') continue
+      for (const track of [lane, ...lane.generations ?? []]) {
+        if (track.hidden) continue
+        if (!track.preview) cover = preview(track.selectedId)
+        cover ||= preview(track.frames?.[0]?.assetId) || preview(track.clips[0]?.assetId) || preview(track.versions?.at(-1))
+        if (cover) break
+      }
     }
     add('video', sequence, cover)
   }
@@ -94,6 +98,29 @@ async function stamp(file: string): Promise<string> {
   return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
 }
 
+async function galleryStamp(entry: ProjectEntry) {
+  const [document, previews] = await Promise.all([stamp(entry.file), stamp(previewFile(entry)).catch(() => '')])
+  return { key: `${document}/${previews}`, previews }
+}
+
+// One read-only index per workspace. Scrolling a large project should not parse its
+// entire document and history for every visible thumbnail.
+const posterIndex = new WeakMap<CreationProjects, { stamp: string; open: OpenProject; videos: Map<string, Sequence> }>()
+
+export async function sequencePoster(projects: CreationProjects, entry: ProjectEntry, revision: number, sequenceId: string) {
+  const { key } = await galleryStamp(entry)
+  let index = posterIndex.get(projects)
+  if (index?.open.entry.file !== entry.file || index.stamp !== key) {
+    const open = projectView(await projects.readEntry(entry))
+    index = { open, stamp: key, videos: new Map(open.project.sequences.map(seq => [seq.id, seq])) }
+    posterIndex.set(projects, index)
+  }
+  const sequence = index.videos.get(sequenceId)
+  if (!sequence || index.open.project.id !== entry.id || index.open.project.revision !== revision) return null
+  const { videoPoster } = await import('./media')
+  return videoPoster(index.open, sequence)
+}
+
 export async function libraryHome(projects: CreationProjects): Promise<{ entries: ProjectEntry[]; recent: unknown[]; notice?: string }> {
   const entries = await projects.list()
   const previous = galleries.get(projects)
@@ -103,8 +130,7 @@ export async function libraryHome(projects: CreationProjects): Promise<{ entries
   // Reading the gallery never touches openedAt. GPUI applies recentLimit only to the project picker.
   for (const [index, entry] of entries.entries()) {
     try {
-      const [document, previews] = await Promise.all([stamp(entry.file), stamp(previewFile(entry)).catch(() => '')])
-      const key = `${document}/${previews}`
+      const { key, previews } = await galleryStamp(entry)
       let gallery = previous?.get(entry.id)
       if (gallery?.file !== entry.file || gallery.stamp !== key) {
         const open = await projects.readEntry(entry)

@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { RpcClient } from '@earendil-works/pi-coding-agent'
+import { RpcClient, SessionManager } from '@earendil-works/pi-coding-agent'
+import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
 import { ProviderAuthService } from '../../../../src/main/provider-auth'
 import { openAgentService } from '../../../../src/host/agent-service'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
@@ -541,6 +542,32 @@ it('holds business requests, domain shutdown and both explicit stores before pro
     await expect(lstat(join(h.paths.userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(query).toHaveBeenCalledOnce()
   } finally { pending.resolve({ timeoutMinutes: 10 }); organizationClose.resolve(); subagentClose.resolve(); await h.service.shutdown() }
+})
+
+it('renames a sidebar-selected session without resuming it and refreshes the saved title', async () => {
+  const start = vi.spyOn(RpcClient.prototype, 'start').mockRejectedValue(new Error('Unexpected SDK start'))
+  const { root: cwd, paths, service } = await open()
+  try {
+    const file = SessionManager.create(cwd, sessionDiscoveryDirectory(cwd, paths.sdkAgentDir))
+    const leaf = file.appendMessage({ role: 'user', content: '原文', timestamp: 1 })
+    const target = { cwd, sessionPath: file.getSessionFile()!, sessionId: file.getSessionId(), selectionRevision: 1 }
+    const select = (selectionRevision: number) => service.request({ kind: 'request', id: selectionRevision,
+      method: 'conversation.select', params: { target: { ...target, selectionRevision }, viewEpoch: 7 } })
+    const snapshot = (intentRevision: number) => service.request(wire({ domain: 'sessions', operation: 'snapshot',
+      args: {}, target, intentRevision }))
+    const rename = (intentRevision: number, name: string) => service.request(wire({ domain: 'sessions', operation: 'rename',
+      args: { name, selectionEpoch: 7, selectionIntent: 1, confirmed: true }, target, intentRevision }))
+    await select(1)
+    await expect(snapshot(1)).resolves.toMatchObject({ payload: { mutations: ['rename'] } })
+    await expect(rename(2, '新标题')).resolves.toMatchObject({ payload: { phase: 'accepted', displayCurrent: true } })
+    await expect(snapshot(3)).resolves.toMatchObject({ payload: { sessions: [{ title: '新标题' }] } })
+    await select(2)
+    await expect(rename(4, '过期操作')).rejects.toThrow()
+    const saved = SessionManager.open(target.sessionPath)
+    expect(saved.getSessionName()).toBe('新标题')
+    expect(saved.getBranch().at(-1)).toMatchObject({ type: 'session_info', parentId: leaf })
+    expect(start).not.toHaveBeenCalled()
+  } finally { await service.shutdown() }
 })
 
 it('keeps a pending business selection current when an identical selection reorders target fields', async () => {

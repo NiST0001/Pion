@@ -1,10 +1,12 @@
-//! Image drafts and the project-wide generation inbox. Only the inbox submits work.
+//! Image drafts and the project-wide generation inbox. Video reviews reuse the receipt display.
 use super::*;
 use crate::controls::StatusHint;
 use pion_native_dev::row_band::RowBand;
 
 mod canvas;
 mod confirmation;
+mod parameters;
+pub(super) use parameters::CODEX_MODELS;
 mod redraft;
 
 pub(super) fn toggle(list: &mut Value, item: &Value) {
@@ -46,7 +48,8 @@ fn focused_job<'a>(project: &'a Value, selected: &str) -> Option<&'a Value> {
 }
 
 fn is_job_result(job: &Value, asset: &Value) -> bool {
-    if job["outputId"].is_string() { asset["id"] == job["outputId"] }
+    if job["outputIds"].is_array() { rows(&job["outputIds"]).contains(&asset["id"]) }
+    else if job["outputId"].is_string() { asset["id"] == job["outputId"] }
     else { asset["jobId"] == job["id"] }
 }
 
@@ -63,7 +66,7 @@ fn original_reference<'a>(job: &'a Value, index: usize, id: &Value, current: Opt
     if let Some(list) = job["references"].as_array() {
         return list.get(index).filter(|a| &a["id"] == id).or_else(|| list.iter().find(|a| &a["id"] == id));
     }
-    if job["status"] == "draft" && !confirmation::saved_draft(job) { current } else { None }
+    if job["status"] == "draft" && job["remote"]["draftVersion"].is_null() { current } else { None }
 }
 
 // An asset ID survives relinking. Never substitute a later version for a historical reference.
@@ -77,13 +80,13 @@ fn reference_thumbnail<'a>(original: &'a Value, current: Option<&'a Value>, draf
 
 fn mode_title(mode: &str) -> &str {
     match mode {
-        "t2i" => "文生图", "i2i" => "参考图编辑", "t2v" => "文生视频", "m2v" => "多模态参考视频",
+        "t2i" => "文生图", "i2i" => "参考图编辑", "t2v" => "文生视频", "i2v" => "首帧 / 首尾帧", "m2v" => "多模态参考视频",
         "references" => "多帧参考", "animatic" => "分镜预演",
         "music" => "配乐", "tts" => "配音", "sfx" => "音效草案", other => other,
     }
 }
 
-fn media_title(kind: &str) -> &str {
+pub(super) fn media_title(kind: &str) -> &str {
     match kind { "image" => "图像", "video" => "视频", "audio" => "音频", other => other }
 }
 
@@ -98,14 +101,12 @@ fn requested(job: &Value) -> String {
             _ => label(&input["mode"]),
         }
     });
-    let service = match label(&input["provider"]) { "codex" => "Codex", "dreamina" => "即梦", other => other };
+    let service = providers::title(label(&input["provider"]));
     let mut parts = vec![service.to_owned()];
     if !mode.is_empty() { parts.push(mode_title(mode).to_owned()); }
-    if matches!(mode, "tts" | "sfx") {
+    if input["kind"] == "audio" {
         if let Some(n) = input["duration"].as_f64() { parts.push(format!("本地编排 {n} 秒")); }
-        if mode == "sfx" { return parts.join(" · "); }
-        parts.push(format!("音色 {}", input["voice"].as_str().unwrap_or("未指定")));
-        parts.push("只发送台词和音色，实际时长由即梦决定".to_owned());
+        if let Some(voice) = input["voice"].as_str() { parts.push(format!("音色 {voice}")); }
     } else {
         if let Some(model) = job["remote"]["model"].as_str().or(input["model"].as_str()) {
             let name = match job["remote"]["requestedModel"].as_str() {
@@ -113,14 +114,18 @@ fn requested(job: &Value) -> String {
                 _ => model.to_owned(),
             };
             parts.push(format!("请求模型 {name}"));
-        } else if job["status"] == "draft" && !codex {
-            parts.push("询价时匹配唯一模型".to_owned());
         }
-        let options = if codex { [("size", "尺寸"), ("quality", "质量")] }
-            else { [("ratio", "比例"), ("resolution", "分辨率")] };
-        for (key, title) in options {
-            if let Some(value) = input[key].as_str() { parts.push(format!("{title} {value}")); }
+        for key in ["size", "quality", "ratio", "resolution", "effort"] {
+            if let Some(value) = input[key].as_str() { parts.push(format!("{} {value}", providers::option_name(key))); }
         }
+        if let Some(options) = input["options"].as_object() {
+            for (key, value) in options {
+                parts.push(format!("{} {}", providers::option_name(key), providers::option_caption(label(value))));
+            }
+        }
+        if let Some(count) = job["remote"]["count"].as_str() { parts.push(format!("原件 {count} 份")); }
+        if let Some(value) = input["seed"].as_i64() { parts.push(format!("种子 {value}")); }
+        if let Some(value) = input["generateAudio"].as_bool() { parts.push(if value { "同步音频" } else { "静音" }.into()); }
         if !codex && let Some(n) = input["duration"].as_f64() { parts.push(format!("请求时长 {n} 秒")); }
         else if input["kind"] != "image" { parts.push("未指定请求时长".into()); }
     }
@@ -135,13 +140,14 @@ impl CreationPanel {
 
     pub(super) fn show_jobs(&mut self, open: bool) {
         self.picker.retire();
-        if self.page == CreationPage::Video {
-            if open { self.video.stop(); }
+        if matches!(self.page, CreationPage::Video | CreationPage::Nodes) {
+            if open { self.video.stop(); self.board.cancel(); }
         } else if let Some(job) = focused_job(&self.data["project"], &self.selected) {
             self.selected = rows(&self.data["project"]["assets"]).iter()
                 .find(|a| a["kind"] == "image" && is_job_result(job, a))
                 .map(|a| label(&a["id"]).to_owned()).unwrap_or_default();
         }
+        self.form["nodeJob"] = Value::Null;
         self.form["jobsOpen"] = json!(open);
         self.scroll.set_offset(Default::default());
     }
@@ -165,24 +171,6 @@ impl CreationPanel {
         self.bodies.remove("image.prompt");
     }
 
-    fn image_input(&self, cx: &App) -> Value {
-        let form = &self.form["image"];
-        let provider = &self.form["provider"];
-        let mut input = json!({"kind":"image", "provider":provider, "prompt":self.value("image.prompt", cx),
-            "assetIds":rows(&form["assetIds"]), "entities":rows(&form["entities"])});
-        if provider == "codex" {
-            input["model"] = self.form["codexModel"].clone();
-            input["quality"] = self.form["quality"].clone();
-            input["size"] = json!(self.value("image.size", cx).trim());
-        } else {
-            for key in ["model", "ratio", "resolution"] {
-                let text = self.value(&format!("image.{key}"), cx);
-                if !text.trim().is_empty() { input[key] = json!(text.trim()); }
-            }
-        }
-        input
-    }
-
     fn image_references(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let image = &self.form["image"];
         let project = &self.data["project"];
@@ -191,11 +179,15 @@ impl CreationPanel {
         let mut controls = style::actions();
         for (key, title, count) in [("pickImages", "参考图", ids.len()), ("pickLooks", "引用实体", entities.len())] {
             let open = image[key] == true;
-            let text = format!("{} {title} · {count}", if open { "▾" } else { "＋" });
-            controls = controls.child(self.action(format!("image-{key}"), &text, window, cx,
-                move |this, _| this.form["image"][key] = json!(!open)).selected(open));
+            let mut text = format!("{} {title}", if open { "▾" } else { "＋" });
+            if count > 0 { text.push_str(&format!(" · {count}")); }
+            let toggle = self.action(format!("image-{key}"), &text, window, cx,
+                move |this, _| this.form["image"][key] = json!(!open));
+            controls = controls.child(studio::active(toggle, open, self.palette, window, cx));
         }
-        let mut body = div().flex().flex_col().gap_2().child(controls);
+        let toolbar = style::actions().justify_between().child(controls)
+            .when(self.form["provider"] == "codex", |d| d.child(studio::caption("PNG/JPEG 最多 5 张", self.palette)));
+        let mut body = div().min_w_0().flex().flex_col().gap_2().child(toolbar);
         if image["pickImages"] == true || !ids.is_empty() {
             let items = rows(&project["assets"]).iter().enumerate().filter_map(|(i, a)|
                 (a["kind"] == "image" && (image["pickImages"] == true || ids.contains(&a["id"]))).then_some(i)).collect();
@@ -208,7 +200,7 @@ impl CreationPanel {
             }
             body = body.child(style::actions()
                 .child(self.action("image-assets", "打开素材库", window, cx, |this, cx| this.show(CreationPage::Assets, cx)))
-                .child(studio::caption("留空时自动引用实体图片，手选后仅使用所选图片。", self.palette)));
+                .child(studio::caption("默认引用实体图片，手选后仅用所选图。", self.palette)));
         }
         if image["pickLooks"] == true || !entities.is_empty() {
             body = body.child(div().id("image-looks").max_h(px(258.)).overflow_y_scroll().flex().flex_col()
@@ -233,9 +225,10 @@ impl CreationPanel {
             } else {
                 let item = item.clone();
                 let key = owner.map(str::to_owned);
-                buttons = buttons.child(self.action(format!("{owner:?}missing-{item}"), "移除失效引用", window, cx, move |this, _| {
+                buttons = buttons.child(self.action(format!("{owner:?}missing-{item}"), "移除失效引用", window, cx, move |this, cx| {
                     let draft = match &key { Some(key) => &mut this.form[key]["draft"], None => &mut this.form["image"] };
                     if single { draft["entity"] = Value::Null; } else { toggle(&mut draft["entities"], &item); }
+                    if key.is_some() { this.property_changed(cx); }
                 }));
             }
         }
@@ -274,6 +267,7 @@ impl CreationPanel {
                 let draft = &mut this.form[scope]["draft"];
                 if *single { draft["entity"] = if selected { Value::Null } else { reference.clone() }; }
                 else { toggle(&mut draft["entities"], &reference); }
+                this.property_changed(cx);
             }
         }).selected(selected).when(selected, |b| b.underline()).accessibility_label(hint.to_string())
             .tooltip(move |_, cx| cx.new(|_| StatusHint(hint.clone(), forced)).into()).into_any_element()
@@ -293,7 +287,8 @@ impl CreationPanel {
                         rows(&view.form["image"]["assetIds"]).iter().position(|id| id == &asset["id"])
                             .map_or_else(String::new, |n| format!("✓ {}", n + 1))
                     };
-                    let title = format!("{mark} #{} · {}", items[i] + 1, label(&asset["name"]));
+                    let title = format!("#{id} · {name}", id = items[i] + 1, name = label(&asset["name"]));
+                    let title = if mark.is_empty() { title } else { format!("{mark} {title}") };
                     view.image_tile(asset, current.as_deref(), &title, !mark.is_empty(), grid.bounds(i).size.width.as_f32(), window, cx)
                 }).collect()
             }).unwrap_or_default()
@@ -308,12 +303,13 @@ impl CreationPanel {
         let enabled = self.ready();
         let asset_id = label(&asset["id"]).to_owned();
         let id = ElementId::from(format!("image-tile-{history}-{asset_id}"));
+        let hint = gpui::SharedString::from(format!("{title} · {}", label(&asset["path"])));
         let button = style::selection_card(Button::new(id.clone()).disabled(!enabled)
             .when(enabled, |b| b.cursor_pointer()).focus_visible(|s| s.underline())
-            .accessibility_label(format!("{title} · {}", label(&asset["path"]))), selected, p)
-            .overflow_hidden().gap_1()
-            .child(self.thumb(label(&asset["thumbnail"]), (side - 24.).max(1.), (side - 52.).max(1.)))
-            .child(div().w_full().text_left().truncate().text_size(px(16.))
+            .accessibility_label(hint.clone()).tooltip(move |_, cx| cx.new(|_| StatusHint(hint.clone(), p == NativePalette::Contrast)).into()), selected, p)
+            .overflow_hidden().p(px(8.)).gap_1()
+            .child(self.thumb(label(&asset["thumbnail"]), (side - 16.).max(1.), (side - 42.).max(1.)))
+            .child(div().w_full().text_left().truncate().text_size(px(15.)).line_height(px(20.))
                 .text_color(rgb(if selected { p.selection_ink() } else { p.colors().text }))
                 .child(title.to_owned()));
         style::selection_feedback(button, id, self.wire.scope().epoch, enabled, 15., p, window, cx)
@@ -348,13 +344,18 @@ impl CreationPanel {
             let input = job["input"].clone();
             this.show_jobs(false);
             this.reset_image_editor();
-            this.form["provider"] = input["provider"].clone();
-            this.form["quality"] = input["quality"].clone();
-            for key in ["prompt", "assetIds", "entities", "size", "resolution", "ratio"] {
-                this.form["image"][key] = input[key].clone();
+            let service = label(&input["provider"]);
+            this.form["provider"] = if service == "dreamina" { Value::Null } else { input["provider"].clone() };
+            for key in ["prompt", "assetIds", "entities"] { this.form["image"][key] = input[key].clone(); }
+            if service == "codex" {
+                this.form["codexModel"] = input["model"].clone();
+                this.form["quality"] = input["quality"].clone();
+                this.form["image"]["size"] = input["size"].clone();
+            } else if service != "dreamina" {
+                for key in ["model", "ratio", "resolution", "effort", "size", "quality", "seed", "options"] {
+                    this.form["image"][service][key] = input[key].clone();
+                }
             }
-            if input["provider"] == "codex" { this.form["codexModel"] = input["model"].clone(); }
-            else { this.form["image"]["model"] = input["model"].clone(); }
         }))
     }
 
@@ -374,17 +375,21 @@ impl CreationPanel {
     }
 }
 
-// Keep upload, direct submission and payment separate, even for a mixed project inbox.
+pub(super) fn preview_cost(plan: &Value, service: &str) -> String {
+    confirmation::cost(plan).unwrap_or_else(|| format!("确认后将向 {service} 提交，可能立即计费。"))
+}
+
+// A single confirmation batch always addresses one billing channel.
 fn stage(job: &Value) -> &'static str {
+    let provider = label(&job["input"]["provider"]);
     match label(&job["status"]) {
-        "draft" if job["input"]["kind"] == "audio" && job["input"]["mode"] == "sfx" => "local",
-        "draft" if job["input"]["provider"] == "dreamina" => "upload",
-        "draft" => "submit",
-        "quoted" => "pay",
-        "submitted" if job["input"]["provider"] == "dreamina" && ["projectId", "submitId", "resourceId"].iter()
-            .all(|&key| !label(&job["remote"][key]).is_empty()) => match label(&job["input"]["kind"]) {
-                "image" => "retrieve", "video" | "audio" => "attach", _ => "query",
-            },
+        "done" | "failed" => "history",
+        _ if provider == "dreamina" => "legacy",
+        "draft" | "preview" => match provider {
+            "codex" => "submit", providers::JIMENG => providers::JIMENG, providers::EVO => providers::EVO,
+            "local" => "local", _ => "history",
+        },
+        "submitted" if job["remote"]["ready"] == "true" => "retrieve",
         "submitted" | "unknown" => "query",
         _ => "history",
     }
@@ -399,50 +404,41 @@ impl CreationPanel {
         if !services.is_object() { return controls; }
         controls = controls.child(self.action("creation-hide-services", "收起结果", window, cx,
             |this, _| this.data["providers"] = Value::Null));
-        let codex = &services["codex"];
-        let models = rows(&codex["models"]).iter().map(|m| {
-            let mark = if m["experimental"] == true { "（实验）" } else if m["id"] == codex["defaultModel"] { "（默认）" } else { "" };
-            format!("{}{mark}", label(&m["id"]))
-        }).collect::<Vec<_>>().join("、");
-        let quality = rows(&codex["qualities"]).iter().map(label).collect::<Vec<_>>().join(" / ");
-        let size = &codex["size"];
-        let refs = &codex["references"];
         let mut card = style::settings_surface(p, cx).child(controls)
-            .child(style::settings_hint("本机请求选项和即梦 CLI 规格。未联网核对登录、模型目录、权益或额度。", p))
-            .child(style::settings_row("Codex Images", &models, p))
-            .child(format!("描述上限 {} 字符 · 质量 {quality} · 尺寸 auto 或宽x高，边长为 {} 的倍数，最长 {} px，至多 {} 像素，长宽比上限 {}:1。",
-                codex["maxPromptLength"], size["step"], size["maxEdge"], size["maxPixels"], size["maxRatio"]))
-            .child(format!("参考图至多 {} 张 PNG / JPEG，单张 {} MiB，合计 {} MiB、{} 像素。", refs["maxCount"],
-                refs["maxBytes"].as_u64().unwrap_or_default() >> 20, refs["totalBytes"].as_u64().unwrap_or_default() >> 20,
-                refs["totalPixels"]))
-            .child(style::settings_hint(label(&codex["notice"]), p));
-        let dream = &services["dreamina"];
-        if let Some(error) = dream["error"].as_str() { return card.child(style::settings_row("即梦", error, p)); }
-        let version = format!("即梦 CLI {} {}", label(&dream["version"]), label(&dream["distribution"]));
-        let features = [("upload", "上传"), ("quote", "询价"), ("submit", "积分确认与提交"), ("status", "查询原任务")]
-            .into_iter().filter_map(|(key, name)| (dream[key] == true).then_some(name))
-            .chain((!rows(&dream["download"]).is_empty()).then_some("下载原图")).collect::<Vec<_>>().join("、");
-        card = card.child(style::settings_row(&version, &features, p));
-        for kind in ["image", "video", "audio"] {
-            let title = media_title(kind);
-            let modes = rows(&dream["modes"][kind]).iter().map(|v| mode_title(label(v))).collect::<Vec<_>>().join("、");
-            let flags = rows(&dream["parameters"][kind]).iter().map(|v| match label(v) {
-                "ratio" => "比例", "resolution" => "分辨率", "duration" => "时长", "count" => "数量（固定 1 份）", other => other,
+            .child(style::settings_hint("仅检查本机版本和配置。账号权限与可用额度以服务方为准。", p));
+        if self.page == CreationPage::Images {
+            let codex = &services["codex"];
+            let models = rows(&codex["models"]).iter().map(|m| {
+                let mark = if m["experimental"] == true { "（实验）" } else if m["id"] == codex["defaultModel"] { "（默认）" } else { "" };
+                format!("{}{mark}", label(&m["id"]))
             }).collect::<Vec<_>>().join("、");
-            let mut detail = if modes.is_empty() { "当前版本无可用模式".to_owned() } else { modes };
-            if !flags.is_empty() { detail.push_str(&format!(" · 候选参数：{flags}")); }
-            card = card.child(format!("{title}：{detail}"));
+            let quality = rows(&codex["qualities"]).iter().map(label).collect::<Vec<_>>().join(" / ");
+            let size = &codex["size"];
+            let refs = &codex["references"];
+            card = card.child(style::settings_row("Codex Images", &models, p))
+                .child(format!("描述上限 {} 字符 · 质量 {quality} · 尺寸 auto 或宽x高，边长为 {} 的倍数，最长 {} px，至多 {} 像素，长宽比上限 {}:1。",
+                    codex["maxPromptLength"], size["step"], size["maxEdge"], size["maxPixels"], size["maxRatio"]))
+                .child(format!("参考图至多 {} 张 PNG / JPEG，单张 {} MiB，合计 {} MiB、{} 像素。", refs["maxCount"],
+                    refs["maxBytes"].as_u64().unwrap_or_default() >> 20, refs["totalBytes"].as_u64().unwrap_or_default() >> 20,
+                    refs["totalPixels"]))
+                .child(style::settings_hint(label(&codex["notice"]), p));
         }
-        card.child(style::settings_hint(label(&dream["notice"]), p))
+        let cli = &services[providers::JIMENG];
+        let status = if let Some(error) = cli["error"].as_str() { error.to_owned() }
+            else { format!("jimeng-novel {}", label(&cli["version"])) };
+        let key = if services[providers::EVO]["configured"] == true { "已配置 EVOLINK_API_KEY" }
+            else { "请设置 EVOLINK_API_KEY 并重启 Oneiron" };
+        card.child(style::settings_row("即梦短剧", &status, p)).child(style::settings_row("EvoLink API", key, p))
     }
 
     fn attachment_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> BTreeMap<String, Div> {
-        let ids: Vec<_> = rows(&self.data["project"]["jobs"]).iter().filter(|job| stage(job) == "attach")
+        let ids: Vec<_> = rows(&self.data["project"]["jobs"]).iter().filter(|job|
+            matches!(stage(job), "local" | "retrieve") || (stage(job) == "query" && job["status"] == "unknown" && job["input"]["provider"] != "codex"))
             .map(|job| label(&job["id"]).to_owned()).collect();
         ids.into_iter().map(|id| {
             let key = format!("creation-original-{id}");
             let path = self.field(&key, "本机原件的完整路径", "", window, cx).flex_1().min_w(px(200.));
-            let action = self.action(format!("creation-attach-{id}"), "关联已导出的原件", window, cx, {
+            let action = self.action(format!("creation-attach-{id}"), "关联本机原件", window, cx, {
                 let id = id.clone();
                 move |this, cx| {
                     let path = this.value(&key, cx);
@@ -454,6 +450,18 @@ impl CreationPanel {
         }).collect()
     }
 
+    pub(super) fn preview_details(&self, plan: &Value) -> Div {
+        let project = &self.data["project"];
+        let assets = rows(&project["assets"]).iter().map(|a| (label(&a["id"]), a)).collect();
+        div().w_full().min_w_0().flex_none().flex().flex_col().gap_2()
+            .child(studio::caption(&requested(plan), self.palette))
+            .when(plan["input"]["kind"] == "image", |body| body.child(studio::caption(
+                &confirmation::summary(stage(plan), &[plan]), self.palette)))
+            .child(studio::heading("提交描述").text_size(px(16.)))
+            .child(div().w_full().whitespace_normal().child(plan["submissionPrompt"].as_str().unwrap_or_else(|| label(&plan["input"]["prompt"])).to_owned()))
+            .child(self.job_references(plan, &assets, &looks(project)))
+    }
+
     fn job_references(&self, job: &Value, assets: &BTreeMap<&str, &Value>, entities: &[Look<'_>]) -> Div {
         let input = &job["input"];
         let mut body = div().min_w_0().flex().flex_col().gap_1();
@@ -463,18 +471,18 @@ impl CreationPanel {
             } else { body = body.child(format!("实体已移除 · {reference}")); }
         }
         let ids = rows(&input["assetIds"]);
-        let title = match stage(job) {
-            "upload" if confirmation::saved_draft(job) => "已保存到画布 · 本步只重新询价",
-            "upload" | "submit" => "将上传的原件（含元数据）",
-            "pay" => "已上传的原件 · 本步无需再传",
-            _ => "参考原件",
-        };
+        let submit = matches!(stage(job), "submit" | providers::JIMENG | providers::EVO);
+        let title = if submit { "将上传的原件（含元数据）" } else { "参考原件" };
         let media = if input["mode"] == "animatic" { "首项为分镜视频 · 共 " } else { "" };
-        if !ids.is_empty() || matches!(stage(job), "upload" | "submit" | "pay") {
+        if !ids.is_empty() || submit {
             body = body.child(format!("{title} · {media}{} 项", ids.len()));
         }
         for (index, id) in ids.iter().enumerate() {
             let mut line = style::actions().child(format!("{}.", index + 1));
+            if index == 0 && input["mode"] == "animatic" && job["status"] == "preview" {
+                body = body.child(line.child("无声分镜视频 · 确认生成时在本机合成 MP4"));
+                continue;
+            }
             let current = assets.get(label(id)).copied();
             if let Some(asset) = original_reference(job, index, id, current) {
                 if let Some(path) = reference_thumbnail(asset, current, job["status"] == "draft") {
@@ -495,10 +503,12 @@ impl CreationPanel {
     pub(super) fn jobs_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut attachments = self.attachment_controls(window, cx);
         let project = &self.data["project"];
-        let focus = focused_job(project, &self.selected);
+        let focus = focused_job(project, self.form["nodeJob"].as_str().unwrap_or(&self.selected));
         let jobs = focus.map_or(rows(&project["jobs"]), std::slice::from_ref);
         let p = self.palette;
-        let back = if self.page == CreationPage::Video { "← 返回剪辑" } else { "← 返回图像创作" };
+        let back = match self.page {
+            CreationPage::Video => "← 返回剪辑", CreationPage::Nodes => "← 返回节点", _ => "← 返回图像创作",
+        };
         let mut inbox = div().w_full().min_w_0().max_w(px(1040.)).self_center().flex().flex_col().gap_4()
             .child(style::actions().justify_between().child(studio::heading("生成任务"))
                 .child(self.action("creation-jobs-back", back, window, cx, |this, _| this.show_jobs(false))));
@@ -514,18 +524,18 @@ impl CreationPanel {
                 .child(studio::caption("此工程还没有生成任务。图像和视频草案会在这里一起确认。", p)));
         }
         if jobs.iter().any(|job| matches!(label(&job["status"]), "draft" | "quoted")) {
-            inbox = inbox.child(style::settings_hint("确认只使用卡片上的内容。编辑后请另建草案，原卡和报价仍归原任务。新建只保存到本机。", p));
+            inbox = inbox.child(style::settings_hint("确认只使用卡片上的内容。修改后请另建草案，新建只保存到本机。", p));
         }
         let assets: BTreeMap<_, _> = rows(&project["assets"]).iter().map(|a| (label(&a["id"]), a)).collect();
         let entities = looks(project);
         for (step, title, detail) in [
-            ("upload", "即梦 · 第 1 步 · 询价", "确认后发送描述和所列原件，保存画布并询价。已有画布草稿只重新询价。取消仅移除本地草案，已上传内容保留。"),
+            (providers::JIMENG, "即梦短剧 · 待提交生成", "直接发送描述和所列原件，可能立即消耗积分。无预报价。"),
+            (providers::EVO, "EvoLink · 待提交生成", "将原件上传至 EvoLink 文件服务，按所选 API 模型付费生成。参考素材可能另计费，无预报价。"),
             ("submit", "Codex · 待提交生成", "一次确认后直接发送描述和所列原件。实际模型版本未报告，失败或中止也可能消耗额度。"),
-            ("pay", "即梦 · 第 2 步 · 确认费用", "按各项积分上限分别提交，报价变化需重新确认。实际扣费以即梦为准。取消仅移除本地草案，已上传内容保留。"),
-            ("query", "已提交或结果待核实", "即梦查询原提交，Codex 仅检查本地 PNG。"),
-            ("retrieve", "原图已就绪", "从即梦取回原图并保存到本工程。"),
-            ("attach", "待关联即梦原件", "请核对画布和资源，填写对应的导出文件。关联时检查媒体类型并复制到本工程；已另选版本的轨道保留当前选择。"),
-            ("local", "本地音效草案", "即梦暂未接入独立音效生成，可在素材库导入音效。"),
+            ("query", "已提交或结果待核实", "查询原任务，Codex 仅检查本地 PNG。回执丢失时请先核对账号记录。"),
+            ("retrieve", "原件已就绪", "取回原图或视频并保存到本工程。已另选版本的片段保留当前选择。"),
+            ("local", "本地声音草案", "可关联本机音频，加入素材库和片段版本。"),
+            ("legacy", "旧版即梦画布记录", "原任务留档，已停用画布服务。"),
             ("history", "任务记录", ""),
         ] {
             let mut group: Vec<_> = jobs.iter().filter(|j| stage(j) == step).collect();
@@ -538,7 +548,7 @@ impl CreationPanel {
                     window, cx, move |this, _| this.form["showJobHistory"] = json!(!expanded)));
                 if !expanded { group.retain(|job| job["status"] == "failed" || job["error"].is_string()); }
             }
-            let batch = !matches!(step, "history" | "attach") && group.len() > 1;
+            let batch = !matches!(step, "history" | "legacy") && group.len() > 1;
             let picks = rows(&self.form["jobBatch"][step]);
             let chosen = if batch { confirmation::selection(&group, picks) } else { Vec::new() };
             if batch {
@@ -555,7 +565,7 @@ impl CreationPanel {
                 let kind = media_title(label(&input["kind"]));
                 let state = match label(&job["status"]) {
                     "draft" => "草案", "quoted" => "已报价", "unknown" => "结果未知",
-                    "submitted" if matches!(step, "attach" | "retrieve") => "资源已就绪",
+                    "submitted" if step == "retrieve" => "资源已就绪",
                     "submitted" => "已受理",
                     "done" if job["remote"]["delivery"] == "manual" => "已手动关联原件",
                     "done" => "已完成", "failed" => "失败", v => v,
@@ -576,24 +586,24 @@ impl CreationPanel {
                     item = item.child(style::settings_hint(&format!("本地时间表（仅供编排）\n{sheet}"), p));
                 }
                 let seq = input["sequenceId"].as_str().and_then(|key| rows(&project["sequences"]).iter().find(|s| s["id"] == key));
-                let track = seq.and_then(|s| rows(&s["tracks"]).iter().find(|t| t["id"] == input["trackId"]));
+                let key = label(&input["trackId"]);
+                let target = seq.and_then(|s| video::generation(s, key));
+                let track = target.map(|(_, block)| block);
                 if let Some(sequence) = input["sequenceId"].as_str() {
                     let name = seq.and_then(|s| s["name"].as_str()).unwrap_or(sequence);
                     let lane = track.and_then(|t| t["name"].as_str()).unwrap_or_else(|| label(&input["trackId"]));
                     item = item.child(format!("{name} / {lane}"));
-                    if input["kind"] == "video" { item = item.child(style::settings_hint("整轨提交一项；切镜与关键帧时刻仅作文字引导。", p)); }
+                    if input["kind"] == "video" { item = item.child(style::settings_hint("每个片段提交一项；切镜与关键帧时刻仅作文字引导。", p)); }
                 }
                 if step == "submit" { item = item.child(format!("保存到：assets/{}.png", label(&id))); }
-                if step == "upload" && input["kind"] != "image" {
-                    item = item.child(style::settings_hint("生成后需从即梦画布导出，再在原任务中关联文件。", p));
-                }
                 item = item.child(self.job_references(job, &assets, &entities));
                 if let Some(cost) = confirmation::cost(job) { item = item.child(cost); }
-                if let Some(url) = job["remote"]["canvasUrl"].as_str() { item = item.child(format!("画布：{url}")); }
-                if let Some(resource) = job["remote"]["resourceId"].as_str() {
-                    item = item.child(format!("节点 {} · 资源 {resource}", label(&job["remote"]["nodeId"])));
-                } else if step == "query" && let Some(submit) = job["remote"]["submitId"].as_str() {
-                    item = item.child(format!("原提交：{submit}"));
+                let remote = &job["remote"];
+                if let Some(task) = remote["taskId"].as_str() {
+                    let progress = remote["progress"].as_str().map(|n| format!(" · {n}%")).unwrap_or_default();
+                    item = item.child(format!("任务：{task}{progress}"));
+                } else if let (Some(thread), Some(run)) = (remote["threadId"].as_str(), remote["runId"].as_str()) {
+                    item = item.child(format!("任务：{thread} / {run}"));
                 }
                 if let Some(error) = job["error"].as_str() {
                     item = item.child(error.replace("请取消原卡片，重新创建生成草案", "请另建草案，原卡可保留。"));
@@ -609,8 +619,8 @@ impl CreationPanel {
                     if let Some(note) = redraft::duration_difference(input, asset) {
                         item = item.child(note);
                     }
-                    if asset["kind"] == "audio" {
-                        item = item.child(self.audio_review(job, asset, track, window, cx));
+                    if asset["kind"] == "audio" || asset["kind"] == "video" && track.is_some() {
+                        item = item.child(self.generation_review(job, asset, track, window, cx));
                     }
                 } else if focus.is_some() && input["kind"] == "image" {
                     item = item.child("此任务暂无本地图像结果。");
@@ -618,8 +628,12 @@ impl CreationPanel {
                 if let Some(controls) = attachments.remove(label(&id)) {
                     item = item.child(controls);
                 }
-                if matches!(job["status"].as_str(), Some("draft" | "quoted" | "done" | "failed")) {
-                    item = item.child(self.redraft_row(job, track, window, cx));
+                if let Some(key) = job["nodeId"].as_str().filter(|id| studio::find(&project["nodes"], id).is_some()) {
+                    let key = key.to_owned();
+                    item = item.child(style::actions().child(self.action(format!("creation-view-node-{id}"), "定位到节点", window, cx,
+                        move |this, cx| this.locate_node(&key, cx))));
+                } else if input["provider"] != "dreamina" && matches!(job["status"].as_str(), Some("draft" | "done" | "failed")) {
+                    item = item.child(self.redraft_row(job, track, target.is_some_and(|(t,_)| t["locked"] == true), window, cx));
                 }
                 if input["kind"] == "image" && self.page == CreationPage::Images {
                     let mut actions = self.reuse_image(job, "job", window, cx);
@@ -636,7 +650,7 @@ impl CreationPanel {
                 card = card.child(item);
             }
             let chosen = if batch { &chosen } else { &group };
-            if !chosen.is_empty() && !matches!(step, "history" | "attach") {
+            if !chosen.is_empty() && !matches!(step, "history" | "legacy") {
                 if batch { card = card.child(confirmation::summary(step, chosen)); }
                 card = card.child(self.job_actions(step, chosen, window, cx));
             }
@@ -647,10 +661,8 @@ impl CreationPanel {
 
     fn job_actions(&self, step: &str, jobs: &[&Value], window: &mut Window, cx: &mut Context<Self>) -> Div {
         let title = match step {
-            "upload" if jobs.iter().all(|j| confirmation::saved_draft(j)) => "重新询价",
-            "upload" if jobs.iter().all(|j| confirmation::upload_count(j) == 0) => "确认发送描述并询价",
-            "upload" => "确认上传并询价", "submit" => "确认提交生成", "pay" => "确认费用并提交",
-            "retrieve" => "确认取回原图", _ => "核对原任务",
+            "submit" => "确认提交生成", providers::JIMENG => "确认提交并消耗积分",
+            providers::EVO => "确认上传并付费生成", "retrieve" => "确认取回原件", _ => "核对原任务",
         };
         let ids: Vec<_> = jobs.iter().map(|j| &j["id"]).collect();
         let prefix = if jobs.len() > 1 { format!("合并 {} 项 · ", jobs.len()) } else { String::new() };
@@ -726,19 +738,20 @@ mod tests {
     }
 
     #[test]
-    fn only_the_current_step_is_actionable_after_payment_or_submission() {
-        let mut job = json!({"status":"draft", "input":{"kind":"video","provider":"dreamina"},
-            "remote":{"projectId":"p","submitId":"s"}});
-        assert_eq!(stage(&job), "upload");
-        job["status"] = json!("quoted");
-        assert_eq!(stage(&job), "pay");
-        job["status"] = json!("submitted");
-        assert_eq!(stage(&job), "query");
-        job["remote"]["resourceId"] = json!("r");
-        assert_eq!(stage(&job), "attach");
-        job["input"]["kind"] = json!("image");
-        assert_eq!(stage(&job), "retrieve");
-        job["status"] = json!("unknown");
-        assert_eq!(stage(&job), "query");
+    fn only_the_current_service_and_step_can_be_confirmed() {
+        let mut job = json!({"status":"draft", "input":{"kind":"video","provider":"dreamina"}});
+        assert_eq!(stage(&job), "legacy");
+        for provider in [providers::JIMENG, providers::EVO] {
+            job["input"]["provider"] = json!(provider);
+            job["status"] = json!("draft");
+            job["remote"] = Value::Null;
+            assert_eq!(stage(&job), provider);
+            job["status"] = json!("submitted");
+            assert_eq!(stage(&job), "query");
+            job["remote"]["ready"] = json!("true");
+            assert_eq!(stage(&job), "retrieve");
+            job["status"] = json!("unknown");
+            assert_eq!(stage(&job), "query");
+        }
     }
 }

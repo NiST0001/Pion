@@ -102,7 +102,7 @@ fn edit_texts(cues: &mut [Value], edit: impl Fn(&Value) -> Option<String>) -> Re
 fn shift_all(cues: &mut [Value], delta: i64) -> Result<(), String> {
     for cue in cues {
         let at = start(cue) + delta;
-        if at < 0 { return Err("整体前移超出短片起点".into()); }
+        if at < 0 { return Err("整体前移超出视频起点".into()); }
         cue["start"] = json!(at);
     }
     Ok(())
@@ -113,7 +113,7 @@ impl CreationPanel {
         let clipboard = format!("{scope}/style");
         let mut fills = vec![("移到播放头", Fill::Move), ("入点对齐播放头", Fill::In), ("出点对齐播放头", Fill::Out)];
         let seq = self.sequence();
-        if let Some(track) = seq.and_then(|seq| find(&seq["tracks"], &self.video.track)) {
+        if let Some(track) = seq.and_then(|seq| subject(seq, &self.video.track)) {
             let local = self.video.cursor - start(track);
             if let Some(clip) = clip_at(track, self.video.cursor) {
                 fills.push(("对齐片段", Fill::Fit(start(clip), duration(clip))));
@@ -294,7 +294,8 @@ impl CreationPanel {
                 window, cx, move |this, _| this.form[&batch] = json!(!expanded)).selected(expanded));
         }
         let mut panel = pane(self.palette, cx).child(bar);
-        if expanded { panel = panel.child(self.caption_batch(&scope, window, cx)); }
+        let batch = expanded.then(|| (0, self.caption_batch(&scope, window, cx)));
+        panel = panel.children(motion::drawer("caption-batch", batch, self.palette, window, cx));
         let choice = self.form[&scope].clone();
         if cues.is_empty() && !choice["start"].is_number() { return panel; }
         let mut content = div().w_full().min_w_0().flex().flex_wrap().gap_2();

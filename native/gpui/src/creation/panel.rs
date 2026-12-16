@@ -9,7 +9,9 @@ impl CreationPanel {
             people: vec![], selected: String::new(), form: json!({}), fields: BTreeMap::new(), bodies: BTreeMap::new(),
             error: None, notice: None, refresh: false, opening: None,
             #[cfg(feature = "creation")] picker: Default::default(),
+            #[cfg(feature = "creation")] import: None,
             #[cfg(feature = "creation")] video: Default::default(),
+            #[cfg(feature = "creation")] board: Default::default(),
             #[cfg(feature = "creation")] image_drafts: BTreeMap::new(),
         }
     }
@@ -25,7 +27,9 @@ impl CreationPanel {
         if self.enabled == enabled { return; }
         self.enabled = enabled;
         #[cfg(feature = "creation")]
-        if !enabled { self.picker.retire(); self.video.stop(); }
+        if !enabled { self.picker.retire(); self.video.stop(); self.board.cancel(); }
+        #[cfg(feature = "creation")]
+        if enabled && !self.wire.busy() { self.resume_properties(cx); }
         cx.notify();
     }
     pub(crate) fn settings_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -41,13 +45,14 @@ impl CreationPanel {
         #[cfg(feature = "creation")] {
             self.video.stop();
             self.video = Default::default();
+            self.board = Default::default();
             self.image_drafts.clear();
             self.form = json!({});
         }
     }
     pub(crate) fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         if self.wire.scope() == &scope { return; }
-        #[cfg(feature = "creation")] self.hover.wire.set_scope(scope.clone());
+        #[cfg(feature = "creation")] self.hover.set_scope(scope.clone());
         self.wire.set_scope(scope);
         self.settings = Value::Null;
         self.release();
@@ -56,7 +61,7 @@ impl CreationPanel {
     }
     pub(crate) fn can_dispatch(&self, request: &BusinessRequest) -> bool {
         #[cfg(feature = "creation")]
-        if self.hover.wire.can_dispatch(request) { return true; }
+        if self.hover.wire.can_dispatch(request) || self.hover.models.can_dispatch(request) { return true; }
         self.wire.can_dispatch(request)
     }
     pub(crate) fn project_changed(&mut self, id: &str, revision: u64, cx: &mut Context<Self>) {
@@ -74,13 +79,13 @@ impl CreationPanel {
         self.refresh(cx);
     }
     pub(crate) fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
-        #[cfg(feature = "creation")] self.hover.wire.owner_closed(epoch);
+        #[cfg(feature = "creation")] self.hover.owner_closed(epoch);
         self.wire.owner_closed(epoch);
         self.resume(cx);
     }
     pub(crate) fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) {
         #[cfg(feature = "creation")]
-        if self.reject_preview(ticket) { cx.notify(); return; }
+        if self.reject_preview(ticket) { self.request_review(cx); cx.notify(); return; }
         self.wire.rejected(ticket);
         self.opening = None;
         self.resume(cx);
@@ -94,6 +99,7 @@ impl CreationPanel {
     fn resume(&mut self, cx: &mut Context<Self>) {
         if !self.wire.busy() {
             self.data["renderProgress"] = Value::Null;
+            #[cfg(feature = "creation")] self.resume_properties(cx);
             if self.refresh { self.refresh(cx); }
         }
         cx.notify();
@@ -102,6 +108,7 @@ impl CreationPanel {
         #[cfg(feature = "creation")]
         match self.page {
             CreationPage::Video => self.video.stop(),
+            CreationPage::Nodes => { self.board.cancel(); self.video.stop(); }
             CreationPage::Images => self.park_image_draft(),
             _ => {}
         }
@@ -124,7 +131,18 @@ impl CreationPanel {
         self.notice = None;
     }
     pub(crate) fn show(&mut self, page: CreationPage, cx: &mut Context<Self>) {
+        #[cfg(feature = "creation")]
+        if self.page == page && matches!(page, CreationPage::Images | CreationPage::Video | CreationPage::Nodes) && self.jobs_visible() {
+            self.show_jobs(false);
+            cx.notify();
+            return;
+        }
         if self.page != page {
+            #[cfg(feature = "creation")]
+            if matches!(self.page, CreationPage::Video | CreationPage::Nodes) {
+                self.board.cancel();
+                if !self.finish_properties_before(page, cx) { return; }
+            }
             self.opening = None;
             self.switch_page(page, "", None);
         }
@@ -168,6 +186,11 @@ impl CreationPanel {
         } else if op == "people" {
             self.people = payload["people"].take().as_array_mut().map(std::mem::take).unwrap_or_default();
         } else {
+            #[cfg(feature = "creation")]
+            {
+                self.properties_saved(&payload["project"], cx);
+                self.accept_nodes(op, &payload["project"]);
+            }
             if let Some((page, object)) = opening {
                 // The management form asks for its project's current revision before editing.
                 if page != CreationPage::Home { self.switch_page(page, &object, payload["project"]["id"].as_str()); }
@@ -177,11 +200,9 @@ impl CreationPanel {
             } else if matches!(op, "undo" | "redo" | "types.save" | "entities.remove" | "rename" | "pack") && self.page != CreationPage::Images
                 || op == "entities.save" && self.page == CreationPage::Entities {
                 self.select("");
-            } else if op == "assets.import" {
-                self.bodies.remove("asset-import");
             }
             #[cfg(feature = "creation")]
-            if op == "generate.prepare" && matches!(self.page, CreationPage::Images | CreationPage::Video) {
+            if op == "generate.prepare" && matches!(self.page, CreationPage::Images | CreationPage::Video | CreationPage::Nodes) {
                 self.show_jobs(true);
             }
             if matches!(op, "proxies.build" | "proxies.clear" | "relocate") { self.data["playback"] = Value::Null; }
@@ -231,36 +252,30 @@ impl CreationPanel {
     #[cfg(feature = "creation")]
     fn workspace_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         use CreationPage::*;
+        if self.ready() && matches!(self.import, Some(AssetImport::Selected(_))) {
+            cx.defer_in(window, |this, _, cx| this.submit_import(cx));
+        }
         let p = self.palette;
         let mut body = div().w_full().min_w_0().flex().flex_col().gap_4().px(px(24.)).py(px(20.))
             .text_size(px(18.)).text_color(rgb(p.colors().text));
         let project = &self.data["project"];
         let has_project = project["id"].is_string();
-        let studio = has_project && matches!(self.page, Images | Video);
+        let studio = has_project && matches!(self.page, Images | Video | Nodes);
         let inbox = studio && self.jobs_visible();
-        let mut nav = None;
-        let mut bar = style::actions();
+        let mut bar = style::actions().min_w_0();
         if has_project {
             let name = label(&project["name"]);
             bar = bar.child(self.action("creation-switch", &format!("{name}  ▾"), window, cx, |this, cx| {
                 this.show(Home, cx);
                 this.form["projectsOpen"] = json!(true);
             }).when(studio, |b| b.max_w(px(228.)).min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD)));
-            for (page, title) in [(Assets, "素材库"), (Entities, "实体"), (Images, "图像"), (Video, "视频"), (Permissions, "协作授权")] {
-                let button = self.action(format!("creation-{page:?}"), title, window, cx, move |this, cx| {
-                    if inbox && page == this.page { this.show_jobs(false); }
-                    else { this.show(page, cx); }
-                });
-                bar = bar.child(if studio { studio::active(button, self.page == page && !inbox, p) }
-                    else { button.selected(self.page == page) });
-            }
+            bar = bar.child(self.action("creation-permissions", "协作授权", window, cx,
+                |this, cx| this.show(Permissions, cx)).selected(self.page == Permissions));
             if studio {
                 let count = rows(&project["jobs"]).len();
                 let title = if count == 0 { "生成任务".into() } else { format!("生成任务 · {count}") };
                 bar = bar.child(studio::active(self.action("creation-inbox", &title, window, cx,
-                    move |this, _| this.show_jobs(!inbox)), inbox, p));
-                nav = Some(bar.min_w_0());
-                bar = style::actions().min_w_0();
+                    move |this, _| this.show_jobs(!inbox)), inbox, p, window, cx));
             }
             bar = bar.child(self.action("creation-save", "保存工程", window, cx, |this, cx| this.send("save", json!({}), cx)));
             for (key, op, title) in [("canUndo", "undo", "撤销"), ("canRedo", "redo", "重做")] {
@@ -278,18 +293,19 @@ impl CreationPanel {
             bar = bar.child(if studio { studio::caption(&version, p) } else { style::settings_hint(&version, p) });
         }
         bar = bar.child(self.action("creation-refresh", "刷新", window, cx, Self::refresh));
-        if let Some(nav) = nav {
+        if studio {
             body = body.px(px(18.)).py(px(12.)).gap_3().text_size(px(16.))
-                .when(self.page == Video && !inbox, |d| d.px_3().py_2().gap_2());
-            bar = style::actions().justify_between().child(nav).child(bar);
+                .when(matches!(self.page, Video | Nodes) && !inbox, |d| d.px_3().py_2().gap_2());
         }
         body = body.child(bar);
-        if inbox { return body.child(self.jobs_view(window, cx)); }
         let content = match if has_project { self.page } else { Home } {
+            _ if inbox => self.jobs_view(window, cx),
             Assets => self.assets_page(window, cx), Entities => self.entities_page(window, cx),
             Images => self.images_page(window, cx), Video => self.video_page(window, cx),
+            Nodes => self.nodes_page(window, cx),
             Permissions => self.permissions_page(window, cx), Home | Settings => self.home_page(window, cx),
         };
+        let content = if studio { motion::page("creation-jobs", inbox as usize, content, p, window, cx) } else { content };
         body.child(content)
     }
 }
@@ -306,7 +322,7 @@ impl Render for CreationPanel {
             root = root.child(div().px_5().py_2().child(message.clone()));
         }
         // A movie deck fills the pane; short or wrapped desks can still scroll as a unit.
-        let body = if self.page == CreationPage::Video {
+        let body = if matches!(self.page, CreationPage::Video | CreationPage::Nodes) {
             body.flex_grow(1.).flex_shrink_0()
         } else { style::scroll_body(px(0.), body) };
         root.child(div().id("creation-scroll").flex_1().min_h_0().w_full().flex().flex_col()

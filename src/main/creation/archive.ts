@@ -14,14 +14,14 @@ const originals = 'assets'
 
 function portableProject(source: CreationProject) {
   if (source.version !== 1) throw new Error('工程版本暂未支持')
-  const { version, id, name, revision, updatedAt, types, entities, sequences, assets, jobs } = copyContents(source)
+  const { version, id, name, revision, updatedAt, types, entities, sequences, assets, jobs, nodes } = copyContents(source)
   const files = new Map<string, Pick<Asset, 'name' | 'path'>>()
   function store({ path, name }: Asset, key: string) {
     if (!files.has(path)) files.set(path, { name, path: `${originals}/${key}${extname(path)}` })
     return files.get(path)!.path
   }
   const project: CreationProject = {
-    version, id, name, revision, updatedAt, types, entities, sequences, jobs,
+    version, id, name, revision, updatedAt, types, entities, sequences, jobs, nodes,
     assets: assets.map(asset => ({ ...original(asset), path: store(asset, encodeURIComponent(asset.id)) }))
   }
   // '@' is escaped in library IDs, so a relink can never reuse the current file's name.

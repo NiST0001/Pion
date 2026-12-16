@@ -9,7 +9,7 @@ import { NATIVE_P4_COMMAND_NAVIGATION, parseNativeP4Slash } from '../../../share
 
 const readOperations: Partial<Record<NativeBusinessDomainName, readonly string[]>> = {
   bots: ['list', 'banks', 'read', 'local', 'plugins', 'projects', 'memory', 'detail'],
-  creation: ['settings', 'home', 'people', 'preview', 'hover', 'providers', 'proxies.list', 'playback', 'playback.live', 'compare', 'mix.analyze', 'frames.analyze', 'providers.models'],
+  creation: ['settings', 'home', 'people', 'preview', 'generate.preview', 'hover', 'providers', 'proxies.list', 'playback', 'playback.live', 'compare', 'mix.analyze', 'frames.analyze', 'providers.models'],
   models: ['snapshot', 'pageSnapshot', 'authState'],
   capabilities: ['snapshot', 'policy.get', 'question.get', 'mode.get', 'trust.get'],
   tasks: ['snapshot', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail', 'subagent.sidebar'],

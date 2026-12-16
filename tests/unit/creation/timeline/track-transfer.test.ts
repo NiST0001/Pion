@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { applyAssetEdit, transferAssets } from '../../../../src/main/creation/assets'
 import { trackSelection } from '../../../../src/main/creation/assets-track'
-import { dreaminaIdentity, runDreamina } from '../../../../src/main/creation/dreamina'
+import { runVisual } from '../../../../src/main/creation/providers'
 import { applyEntityEdit } from '../../../../src/main/creation/entities'
 import { runGeneration } from '../../../../src/main/creation/generation'
 import { CreationProjects } from '../../../../src/main/creation/projects'
@@ -14,8 +14,8 @@ import { CreationWorkspace } from '../../../../src/main/creation/workspace'
 import type { CreationProject, MediaKind } from '../../../../src/shared/creation'
 
 vi.mock('../../../../src/main/creation/media', () => ({ describeMedia: async () => ({ kind: 'image' }) }))
-vi.mock('../../../../src/main/creation/dreamina', async original => ({
-  ...await original<typeof import('../../../../src/main/creation/dreamina')>(), runDreamina: vi.fn()
+vi.mock('../../../../src/main/creation/providers', async original => ({
+  ...await original<typeof import('../../../../src/main/creation/providers')>(), runVisual: vi.fn()
 }))
 
 function resize(project: CreationProject, trackId: string, duration: number) {
@@ -111,7 +111,7 @@ it.each([
   const profile = join(root, 'profile'), sdk = join(root, 'sdk')
   source.project.entities[0].variants[0].description = '白袍'
   const prompt = '@主角·夜回望'
-  const input = { kind: 'image', provider: 'dreamina', prompt, assetIds, ratio: '16:9' }
+  const input = { kind: 'image', provider: 'jimeng-novel', model: 'fixture', prompt, assetIds, ratio: '16:9' }
   let open = await runGeneration(projects, source, 'generate.prepare', { inputs: [input] }, 'session:source', sdk, () => {})
   const draft = open.project.jobs.at(-1)!
   expect(draft.draft).toEqual({ prompt, assetIds })
@@ -123,22 +123,21 @@ it.each([
   await writeFile(path, '新版')
   await writeFile(file, '成图')
   await applyAssetEdit(open, 'assets.relink', { id: sent[0], path })
-  const remote = { ...draft.remote, ceiling: '9', draftVersion: '1' }
-  const ready = { ...remote, resourceId: 'source-result' }
-  vi.mocked(runDreamina).mockResolvedValueOnce({ status: 'quoted', quote: '9 积分', remote })
-    .mockResolvedValueOnce({ status: 'submitted', remote })
+  const remote = { ...draft.remote, threadId: 'original', runId: 'source-result' }
+  const ready = { ...remote, ready: 'true' }
+  vi.mocked(runVisual).mockResolvedValueOnce({ status: 'submitted', remote })
     .mockResolvedValueOnce({ status: 'submitted', remote: ready })
-    .mockResolvedValueOnce({ status: 'done', remote: ready, file })
-  for (const op of ['confirm', 'confirm', 'status', 'confirm']) {
+    .mockResolvedValueOnce({ status: 'submitted', remote: ready, file })
+  for (const op of ['confirm', 'status', 'confirm']) {
     open = await runGeneration(projects, open, `generate.${op}`, { ids: [draft.id] }, 'window', sdk, () => {})
   }
-  const [upload] = vi.mocked(runDreamina).mock.calls[0]
+  const [upload] = vi.mocked(runVisual).mock.calls[0]
   expect(upload.project.assets.map(a => [a.id, a.path])).toEqual(sent.map(id => [id, id]))
   const done = open.project.jobs.at(-1)!
-  expect(done).toMatchObject({ status: 'done', origin: 'session:source', quote: '9 积分', remote: ready })
+  expect(done).toMatchObject({ status: 'done', origin: 'session:source', remote: ready })
   const [sequence] = open.project.sequences
   applyTimelineEdit(open.project, 'sequences.save', { sequence: { ...sequence, tracks: [...sequence.tracks, {
-    id: 'board', kind: 'aiVideo', duration: 90, shots: ['出门', '回望', '远去'].map((prompt, i) => ({ id: `s${i}`, prompt, start: i * 30 })),
+    id: 'board', kind: 'aiVideo', model: 'fixture', duration: 90, shots: ['出门', '回望', '远去'].map((prompt, i) => ({ id: `s${i}`, prompt, start: i * 30 })),
     frames: [{ id: 'middle', at: 30, prompt: '', assetId: done.outputId, submit: true }]
   }] } })
   const { id, revision } = (await projects.checkpoint(open)).project
@@ -181,19 +180,19 @@ it.each([
   })
   // Same payloads as images/redraft.rs: restore the image draft, recompile the saved video track.
   const inputs = [{ ...job.input, ...job.draft },
-    { kind: 'video', provider: 'dreamina', sequenceId: film.id, trackId: track.id, prompt: '', assetIds: [] }]
+    { kind: 'video', provider: 'jimeng-novel', sequenceId: film.id, trackId: track.id, prompt: '', assetIds: [] }]
   const result = await runGeneration(cold, edited, 'generate.prepare', { inputs }, 'window', sdk, () => {})
   const [original, next, video] = result.project.jobs
   expect(original).toEqual(job)
   const current = assetIds.length ? sent.map(asset) : [image]
   expect(next).toMatchObject({ status: 'draft', draft: job.draft, references: current,
     input: { entities, prompt: '主角·夜回望\n主角·夜：红衣', assetIds: current.map(a => a.id) } })
-  expect(next.remote).toEqual({ ...dreaminaIdentity(p.id, next.id), mode: 'i2i' })
-  expect(next.remote!.submitId).not.toBe(done.remote!.submitId)
+  expect(next.remote).toEqual({ mode: 'i2i' })
+  expect(next.remote!.runId).toBeUndefined()
   expect(next.quote).toBeUndefined()
   expect(video).toMatchObject({ status: 'draft', references: [image], input: { assetIds: [image.id],
     prompt: expect.stringMatching(/镜头 1 .*出门\n镜头 2 .*回眸一笑\n  关键帧 .*参考图 1\n镜头 3 .*远去/) } })
-  expect(runDreamina).toHaveBeenCalledTimes(4)
+  expect(runVisual).toHaveBeenCalledTimes(3)
 })
 
 it('跨工程保留裁首前后的就近选角及另附原件，改镜头选角后关键帧仍跟随', async () => {
@@ -229,9 +228,9 @@ it('跨工程保留裁首前后的就近选角及另附原件，改镜头选角�
 
 it('单发 AI 配音可恢复隐藏台词和变体，普通轨道与失效选择不触发复制', async () => {
   const { send, source } = await fixture()
-  expect(() => trackSelection(source, { sequenceId: 'main', trackId: 'detached' })).toThrow('AI')
-  expect(() => trackSelection(source, { sequenceId: 'other', trackId: 'v' })).toThrow('AI')
-  expect(() => trackSelection(source, { sequenceId: 'missing', trackId: 'v' })).toThrow('短片')
+  expect(() => trackSelection(source, { sequenceId: 'main', trackId: 'detached' })).toThrow('生成片段')
+  expect(() => trackSelection(source, { sequenceId: 'other', trackId: 'v' })).toThrow('生成片段')
+  expect(() => trackSelection(source, { sequenceId: 'missing', trackId: 'v' })).toThrow('视频')
   const p = await send('a')
   const [voice] = p.sequences[0].tracks, [hero] = p.entities
   expect(p.sequences[0].tracks).toHaveLength(1)

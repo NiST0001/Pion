@@ -1,20 +1,22 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { OpenProject } from '../../shared/creation'
+import { owner, subject } from './lanes'
 import { trackMarks } from './timeline'
 
 /** Keep the original IDs until transferAssets remaps the track, takes and their receipts together. */
 export function trackSelection(open: OpenProject, args: Record<string, unknown>): OpenProject {
   const sequence = open.project.sequences.find(s => s.id === args.sequenceId)
-  if (!sequence) throw new Error('找不到短片')
-  const track = sequence.tracks.find(t => t.id === args.trackId)
-  if (!track || (track.kind !== 'aiVideo' && track.kind !== 'aiAudio')) throw new Error('请选择 AI 视频轨或 AI 音频轨')
+  if (!sequence) throw new Error('找不到视频')
+  const track = subject(sequence, args.trackId)
+  if (!track || (track.kind !== 'aiVideo' && track.kind !== 'aiAudio')) throw new Error('请选择视频或音频生成片段')
 
-  const tracks = [track]
+  const lane = owner(sequence, track.id)!
+  const tracks = [lane === track ? track : { ...lane, clips: [], generations: [track], start: track.start, duration: track.duration }]
   if (track.kind === 'aiVideo') {
     for (const sound of sequence.tracks) {
       if (sound.kind !== 'audio') continue
       const clips = sound.clips.filter(clip => clip.link === track.id)
-      if (clips.length) tracks.push({ ...sound, clips, linkedTrackId: track.id, start: track.start, duration: track.duration })
+      if (clips.length) tracks.push({ ...sound, clips, generations: undefined, linkedTrackId: lane === track ? track.id : undefined, start: track.start, duration: track.duration })
     }
   }
   // Keep the original frame origin so a trimmed head can be extended again in the destination.

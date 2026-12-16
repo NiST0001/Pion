@@ -13,7 +13,8 @@ fn covered(tracks: &[Value], first: i64, last: i64) -> i64 {
         let (a, b) = (a.max(first), b.min(last));
         if b > a { ranges.push((a, b)); }
     };
-    for t in tracks.iter().filter(|t| !audio(t) && t["hidden"] != true) {
+    for t in tracks.iter().filter(|t| !audio(t) && t["hidden"] != true)
+        .flat_map(|lane| std::iter::once(lane).chain(rows(&lane["generations"]).iter().filter(|g| g["hidden"] != true))) {
         if !ai(t) {
             for c in rows(&t["clips"]) { add(start(c), end(c)); }
         } else if t["preview"] != true && t["selectedId"].is_string() {
@@ -94,7 +95,7 @@ impl CreationPanel {
         if bypass { title.push_str(" · 旁路"); }
         let owner = scope.clone();
         let length = duration(clip);
-        let toggle = self.action(format!("{scope}toggle"), &title, window, cx, move |this, _| {
+        let toggle = self.property_action(format!("{scope}toggle"), &title, window, cx, move |this, _| {
             if add {
                 let frames = this.sequence().map(|s| seconds_to_frames(s, 0.5)).unwrap_or(1).clamp(1, length);
                 this.form[&owner]["draft"] = json!({"kind":"dissolve", "duration":frames});
@@ -108,7 +109,7 @@ impl CreationPanel {
         for &(mode, title) in KINDS {
             let owner = scope.clone();
             let selected = kind(&draft) == mode;
-            choices = choices.child(self.action(format!("{scope}{mode}"), title, window, cx,
+            choices = choices.child(self.property_action(format!("{scope}{mode}"), title, window, cx,
                 move |this, _| this.form[&owner]["draft"]["kind"] = json!(mode))
                 .px_2().text_size(px(15.)).selected(selected).when(selected, |b| b.underline()));
         }
@@ -117,9 +118,9 @@ impl CreationPanel {
         let frames = self.value(&scope, cx).trim().parse().unwrap_or(0);
         let controls = style::actions().gap_1().items_end()
             .child(field.w(px(104.)).flex_grow(1.))
-            .child(self.action(format!("{scope}bypass"), if bypass { "启用" } else { "旁路" }, window, cx,
+            .child(self.property_action(format!("{scope}bypass"), if bypass { "启用" } else { "旁路" }, window, cx,
                 move |this, _| this.form[&owner]["draft"]["enabled"] = json!(bypass)).px_2())
-            .child(self.action(format!("{scope}remove"), "移除", window, cx, move |this, _| {
+            .child(self.property_action(format!("{scope}remove"), "移除", window, cx, move |this, _| {
                 this.fields.remove(&scope);
                 this.form[&scope]["draft"] = Value::Null;
             }).px_2());

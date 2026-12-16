@@ -104,6 +104,27 @@ it('round-trips Oneiron edits separately from OTIO cut duration, conforming fram
   ] }] })
 })
 
+it('keeps a mixed lane in order and exchanges only the chosen take, with a gap for previews', async () => {
+  open.project.assets.push({ ...open.project.assets[0], id: 'still', name: '静帧.png', kind: 'image', path: 'assets/photo.png' })
+  seq.tracks = [{ id: 'v', name: '画面', kind: 'video', start: 0, duration: 60, clips: [
+    { id: 'pic', assetId: 'still', start: 0, duration: 10, offset: 0 },
+    { id: 'media', assetId: 'a', start: 30, duration: 10, offset: 3 }
+  ], generations: [
+    { id: 'take', kind: 'aiVideo', name: '选用', start: 10, duration: 20, selectedId: 'a', clips: [] },
+    { id: 'work', kind: 'aiVideo', name: '草稿', start: 40, duration: 20, clips: [],
+      frames: [{ id: 'mark', assetId: 'still', at: 0, prompt: '仅本机', submit: false }] }
+  ] }]
+  const args = { sequenceId: seq.id, file }
+  await exchange(open, 'exchange.export', args)
+  const otio = JSON.parse(await readFile(file, 'utf8'))
+  expect(otio.tracks.children).toHaveLength(1)
+  expect(otio.tracks.children[0].children.at(-1)).toMatchObject({ OTIO_SCHEMA: 'Gap.1', source_range: { duration: { value: 20 } } })
+  await exchange(open, 'exchange.import', args)
+  expect(open.project.sequences[1].tracks[0]).toMatchObject({ kind: 'video', clips: [
+    { assetId: 'still', start: 0 }, { assetId: 'a', start: 10 }, { assetId: 'a', start: 30, offset: 3 }
+  ] })
+})
+
 it('flattens only selected AI results, reporting draft gaps and omitted links without exposing prompts', async () => {
   seq.tracks = [
     { id: 'v', kind: 'aiVideo', name: '选用', selectedId: 'a', start: 0, duration: 24, clips: [], director: { prompt: '未公开的提示词' } },

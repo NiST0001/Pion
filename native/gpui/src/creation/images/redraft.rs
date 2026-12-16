@@ -1,4 +1,4 @@
-//! A new draft has its own identity. Only the original card can use its quote or submission.
+//! A new draft has its own identity. Only the original card can query its submission.
 use super::*;
 
 fn redraft_input(job: &Value) -> Value {
@@ -20,7 +20,7 @@ pub(super) fn duration_difference(input: &Value, asset: &Value) -> Option<String
     let delta = asset["duration"].as_f64()? - input["duration"].as_f64()?;
     let seconds = (delta.abs() * 1000.).round() / 1000.;
     if seconds == 0. { return None; }
-    let basis = if input["mode"] == "tts" { "建稿时的本地编排" } else { "请求时长" };
+    let basis = if input["kind"] == "audio" { "建稿时的本地编排" } else { "请求时长" };
     let direction = if delta < 0. { "少" } else { "多" };
     Some(format!("本地文件比{basis}{direction} {seconds} 秒。"))
 }
@@ -30,42 +30,58 @@ impl CreationPanel {
         self.send("generate.prepare", json!({"inputs":[input]}), cx);
     }
 
-    pub(super) fn redraft_row(&self, job: &Value, track: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn redraft_row(&self, job: &Value, track: Option<&Value>, locked: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let input = &job["input"];
         let (title, hint) = if input["trackId"].is_string() {
             let Some(track) = track.filter(|t| matches!((label(&input["kind"]), label(&t["kind"])),
                 ("audio", "aiAudio") | ("video", "aiVideo"))) else {
-                return style::settings_hint("原 AI 轨道已移除，请在视频页选择其他轨道建稿。", self.palette);
+                return style::settings_hint("原生成片段已移除，请在视频页选择其他片段。", self.palette);
             };
-            if track["locked"] == true {
-                return style::settings_hint("解锁原 AI 轨道后可按该轨道新建草案。", self.palette);
+            if locked {
+                return style::settings_hint("请先解锁片段所在轨道。", self.palette);
             }
-            let hint = if track["mode"] == "animatic" { "请先保存属性。新草案会在本机重新渲染分镜预演。" }
-                else { "如有未保存的改动，请先在该轨道点击「保存属性」。" };
-            ("按已保存轨道新建草案", hint)
+            if track["kind"] == "aiVideo" {
+                let sequence = label(&input["sequenceId"]).to_owned();
+                let key = label(&input["trackId"]).to_owned();
+                let button = style::action(format!("creation-repreview-{}", label(&job["id"])), "按当前片段预览",
+                    self.ready(), self.wire.scope().epoch, self.palette, window, cx)
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        if !this.ready() || !crate::controls::primary_activation(event) { return; }
+                        this.show_jobs(false);
+                        if this.page != CreationPage::Video { this.show(CreationPage::Video, cx); }
+                        this.locate_generation(&sequence, &key);
+                        this.open_review(window, cx);
+                        cx.stop_propagation();
+                    }));
+                return style::actions().child(button);
+            }
+            ("按当前片段新建本地编排", "沿用片段当前的台词和时间。")
         } else {
             ("按本卡参数新建草案", "复用本卡描述，按当前工程重新关联素材和实体。")
         };
         let id = label(&job["id"]).to_owned();
+        let service = track.map(providers::clip);
         style::actions().child(self.action(format!("creation-redraft-{id}"), title, window, cx, move |this, cx| {
             let Some(job) = focused_job(&this.data["project"], &id) else { return };
-            this.prepare_draft(redraft_input(job), cx);
+            let mut input = redraft_input(job);
+            if let Some(provider) = service { input["provider"] = json!(provider); }
+            this.prepare_draft(input, cx);
         })).child(style::settings_hint(hint, self.palette))
     }
 
-    pub(super) fn audio_review(&self, job: &Value, asset: &Value, track: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn generation_review(&self, job: &Value, asset: &Value, track: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let version = track.and_then(|t| rows(&t["versions"]).iter().position(|id| id == &asset["id"]));
         let Some(version) = version else {
-            return style::settings_hint("在视频页将此素材插入音频轨，播放短片即可试听混音。", self.palette);
+            return style::settings_hint("可在视频页从素材栏插入这份结果。", self.palette);
         };
         let sequence = label(&job["input"]["sequenceId"]).to_owned();
-        let hint = format!("在该音轨选用版本 {}，检查静音和独奏，再点「播放」试听混音。", version + 1);
-        style::actions().child(self.action(format!("creation-review-{}", label(&job["id"])), "定位到短片", window, cx,
+        let key = label(&job["input"]["trackId"]).to_owned();
+        let hint = format!("版本 {}", version + 1);
+        style::actions().child(self.action(format!("creation-review-{}", label(&job["id"])), "定位到片段", window, cx,
             move |this, cx| {
                 this.show_jobs(false);
                 if this.page != CreationPage::Video { this.show(CreationPage::Video, cx); }
-                this.selected = sequence.clone();
-                this.scroll.set_offset(Default::default());
+                this.locate_generation(&sequence, &key);
             })).child(style::settings_hint(&hint, self.palette))
     }
 }
@@ -75,15 +91,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redraft_recompiles_the_original_lane_and_keeps_the_quote_on_the_old_card() {
-        for kind in ["video", "audio"] {
-            let job = json!({"id":"old", "status":"quoted", "quote":"10 积分", "remote":{"submitId":"s"},
-                "input":{"kind":kind,"provider":"dreamina","sequenceId":"film","trackId":"lane",
+    fn redraft_recompiles_the_original_clip_and_keeps_its_receipt_on_the_old_card() {
+        for (kind, provider) in [("video", providers::JIMENG), ("audio", "local")] {
+            let job = json!({"id":"old", "status":"done", "outputId":"take", "remote":{"taskId":"s"},
+                "input":{"kind":kind,"provider":provider,"sequenceId":"film","trackId":"clip",
                     "prompt":"旧内容","duration":10,"assetIds":["old-take"],"voice":"旧音色"}});
-            assert_eq!(redraft_input(&job), json!({"kind":kind,"provider":"dreamina","sequenceId":"film",
-                "trackId":"lane","prompt":"","assetIds":[]}));
-            assert_eq!(stage(&job), "pay");
+            assert_eq!(redraft_input(&job), json!({"kind":kind,"provider":provider,"sequenceId":"film",
+                "trackId":"clip","prompt":"","assetIds":[]}));
+            assert_eq!(stage(&job), "history");
         }
+        assert_eq!(stage(&json!({"status":"quoted","input":{"provider":"dreamina"}})), "legacy");
         let image = json!({"id":"old", "outputId":"file", "input":{"kind":"image", "provider":"codex",
             "prompt":"海", "size":"auto", "assetIds":["b", "a"]}});
         assert_eq!(redraft_input(&image), image["input"]);
@@ -94,11 +111,13 @@ mod tests {
     }
 
     #[test]
-    fn local_speech_timing_is_distinct_from_requested_duration() {
-        let speech = json!({"mode":"tts", "duration":10});
-        let music = json!({"mode":"music", "duration":9});
+    fn local_audio_timing_is_distinct_from_requested_video_duration() {
+        let speech = json!({"kind":"audio","mode":"tts","duration":10});
+        let music = json!({"kind":"audio","mode":"music","duration":9});
+        let video = json!({"kind":"video","duration":9});
         assert_eq!(duration_difference(&speech, &json!({"duration":9})).unwrap(), "本地文件比建稿时的本地编排少 1 秒。");
-        assert_eq!(duration_difference(&music, &json!({"duration":9.125})).unwrap(), "本地文件比请求时长多 0.125 秒。");
+        assert_eq!(duration_difference(&music, &json!({"duration":9.125})).unwrap(), "本地文件比建稿时的本地编排多 0.125 秒。");
+        assert_eq!(duration_difference(&video, &json!({"duration":9.125})).unwrap(), "本地文件比请求时长多 0.125 秒。");
         assert!(duration_difference(&music, &json!({"duration":9})).is_none());
         assert!(duration_difference(&speech, &json!({})).is_none());
     }

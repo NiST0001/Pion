@@ -15,7 +15,7 @@
 - [`topbar/`](src/topbar/)：`model` 维护页签模型，`oneiron` 解析当前导航，`render` 绘制顶栏。
 - `backend_workspace/`：`chat_projection`、`sidebar_projection`、`queue_interaction`、`composer_media`、`owner_pump` 分持正文、侧栏、队列、媒体与原回执分派；根模块继续持同一 Workspace owner。
 - [`backend_chat/`](src/backend_chat/)：`selection` 交接选择，`owner_events` 分发事件，`history_load` 加载历史，`live` 处理实时回复、队列和发送，`history_live/publication` 合并可见分支。`session_rows` 按工作树更新 `project_catalog` 索引。
-- `sidebar/bots.rs` 持有智能体搜索与滚动位置，`workbench/bots/sidebar.rs` 从同一 BotPanel 目录按可见行生成卡片。`backend_workspace/catalog_navigation.rs` 复用选择回执，在「智能体」页显示永久会话并保留普通项目的返回目标。见[智能体](../../docs/bots.md)。
+- `sidebar/bots.rs` 持有智能体搜索与滚动位置，`workbench/bots/sidebar.rs` 从同一 BotPanel 目录按可见行生成卡片。`workbench/bots/models.rs` 合并可见的 SDK 与 LM Studio 候选，复用 `PanelPicker` 的搜索、键盘选择和玻璃弹层。`backend_workspace/catalog_navigation.rs` 复用选择回执，在「智能体」页显示永久会话并保留普通项目的返回目标。见[智能体](../../docs/bots.md)。
 - `sidebar/tree.rs` 复用已保存行展示会话、搜索和首页近期，按窗口内全部运行路径排序和筛选。`backend_favorites.rs` 按当前配置读取跨项目收藏，`sidebar/favorites.rs` 沿索引定位会话，增删直接写入目标工作树的收藏设置。`glass_window/session_dialog.rs` 复用项目玻璃浮层，`workbench/sessions/action.rs` 处理会话操作和 `/fork` 消息选择，`workbench/sessions/archive.rs` 保留独立归档页。普通文件夹沿所点工作树的侧栏队列保存。
 - [`composer_view/`](src/composer_view/)：`drafts` 交接草稿，`backend` 接入会话，`status` 处理状态操作，`layout` 负责编辑器定位与切页。`backend_interactions/workspace_buttons` 共用按钮接线，`queue_drawer` 保留队列操作槽。
 - [`creation/`](src/creation/)：选装工作台按首页、资产、实体、图像和视频归组。`picker` 将路径交给发起操作的编辑器，与聊天附件和项目选择共用 [文件选择等待逻辑](src/system/file_picker.rs)。

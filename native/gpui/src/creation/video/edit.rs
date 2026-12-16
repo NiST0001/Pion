@@ -1,16 +1,8 @@
 //! Sequence edits work on a copy of the complete, currently displayed revision.
-//! Project time and media offsets are frames; storyboard marks are track-local.
+//! Project time and media offsets are frames; storyboard marks are local to one generation.
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-pub(super) fn uid() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    format!("v-{:x}-{:x}", chrono::Utc::now().timestamp_micros(), NEXT.fetch_add(1, Ordering::Relaxed))
-}
 
 pub(super) fn frame(v: &Value) -> i64 { v.as_i64().unwrap_or_default() }
-pub(super) fn id(v: &Value) -> &str { label(&v["id"]) }
-pub(super) fn kind(v: &Value) -> &str { label(&v["kind"]) }
 pub(super) fn ai(t: &Value) -> bool { matches!(kind(t), "aiVideo" | "aiAudio") }
 pub(super) fn audio(t: &Value) -> bool { matches!(kind(t), "audio" | "aiAudio") }
 pub(super) fn fps(seq: &Value) -> f64 { frame(&seq["fps"]) as f64 / frame(&seq["fpsDen"]).max(1) as f64 }
@@ -31,8 +23,10 @@ pub(super) fn snap_duration(seq: &Value, length: i64) -> i64 {
 }
 
 pub(super) fn model_fits(track: &Value, spec: &Value) -> bool {
-    if track["mode"] == "animatic" { return spec["mode"] == "m2v"; }
-    if spec["mode"] != "t2v" { return true; }
+    if let Some(key) = spec["provider"].as_str() && key != providers::clip(track) { return false; }
+    if track["kind"] == "aiVideo" && spec["mode"].is_string() && providers::output_kind(spec) != "video" { return false; }
+    if track["mode"] == "animatic" { return providers::accepts_video(spec); }
+    if spec["mode"] != "t2v" || spec["references"]["max"].as_i64().is_some_and(|n| n > 0) { return true; }
     let has_refs = |v: &Value| !rows(&v["assetIds"]).is_empty();
     !has_refs(&track["director"])
         && !rows(&track["shots"]).iter().any(|s| start(s) < duration(track) && has_refs(s))
@@ -95,9 +89,6 @@ pub(super) fn start(v: &Value) -> i64 { frame(&v["start"]) }
 pub(super) fn duration(v: &Value) -> i64 { frame(&v["duration"]) }
 pub(super) fn end(v: &Value) -> i64 { start(v) + duration(v) }
 pub(super) fn contains(v: &Value, at: i64) -> bool { (start(v)..end(v)).contains(&at) }
-pub(super) fn find<'a>(list: &'a Value, key: &str) -> Option<&'a Value> {
-    rows(list).iter().find(|item| id(item) == key)
-}
 pub(super) fn list<'a>(v: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
     if v[key].is_null() { v[key] = json!([]); }
     v[key].as_array_mut().unwrap()
@@ -123,8 +114,37 @@ pub(super) fn new_track(k: &str, at: i64, length: i64) -> Value {
     t
 }
 
+// A lane is also the editing target on a media cut or in a gap. A storyboard
+// carries its own stable ID for the inspector, markers, jobs and paired sound.
+pub(super) fn blocks(t: &Value) -> impl DoubleEndedIterator<Item = &Value> {
+    rows(&t["clips"]).iter().chain(rows(&t["generations"]))
+}
+
+pub(super) fn owns(t: &Value, key: &str) -> bool {
+    id(t) == key || find(&t["generations"], key).is_some()
+}
+
+pub(super) fn owner<'a>(seq: &'a Value, key: &str) -> Option<&'a Value> {
+    rows(&seq["tracks"]).iter().find(|t| owns(t, key))
+}
+
+pub(super) fn subject<'a>(seq: &'a Value, key: &str) -> Option<&'a Value> {
+    let lane = owner(seq, key)?;
+    Some(find(&lane["generations"], key).unwrap_or(lane))
+}
+
+pub(super) fn subject_mut<'a>(seq: &'a mut Value, key: &str) -> Option<&'a mut Value> {
+    let lane = list(seq, "tracks").iter_mut().find(|t| owns(t, key))?;
+    if id(lane) == key { return Some(lane); }
+    list(lane, "generations").iter_mut().find(|g| id(g) == key)
+}
+
+pub(super) fn generation_at(lane: &Value, at: i64) -> Option<&Value> {
+    rows(&lane["generations"]).iter().rev().find(|g| contains(g, at))
+}
+
 pub(super) fn extent(seq: &Value) -> i64 {
-    rows(&seq["tracks"]).iter().map(|t| rows(&t["clips"]).iter().map(end).max().unwrap_or_else(|| end(t)))
+    rows(&seq["tracks"]).iter().map(|t| blocks(t).map(end).max().unwrap_or_else(|| end(t)))
         .chain(rows(&seq["compositions"]).iter().map(end))
         .max().unwrap_or_default()
 }
@@ -152,51 +172,96 @@ pub(super) fn held_frame(track: &Value, local: i64) -> Option<&Value> {
 
 pub(super) fn preview_asset(t: &Value, cursor: i64) -> Option<&str> {
     if audio(t) || t["hidden"] == true { return None; }
-    if !ai(t) { return Some(label(&clip_at(t, cursor)?["assetId"])); }
+    if !ai(t) {
+        if let Some(key) = generation_at(t, cursor).and_then(|g| preview_asset(g, cursor)) { return Some(key); }
+        return clip_at(t, cursor)?["assetId"].as_str();
+    }
     if !contains(t, cursor) { return None; }
     if t["preview"] != true && t["selectedId"].is_string() { return t["selectedId"].as_str(); }
     Some(label(&held_frame(t, cursor - start(t))?["assetId"]))
 }
 
-fn refresh_extent(track: &mut Value) {
-    let clips = list(track, "clips");
-    clips.sort_by_key(start);
-    if let Some(first) = clips.first() {
-        let at = start(first);
-        let len = clips.iter().map(end).max().unwrap() - at;
-        track["start"] = json!(at);
-        track["duration"] = json!(len);
+pub(super) fn refresh_extent(track: &mut Value) {
+    for group in ["clips", "generations"] {
+        if let Some(items) = track.get_mut(group).and_then(Value::as_array_mut) { items.sort_by_key(start); }
     }
+    let at = blocks(track).map(start).min().unwrap_or_default();
+    let until = blocks(track).map(end).max().unwrap_or(at);
+    track["start"] = json!(at);
+    track["duration"] = json!(until - at);
 }
 
-/// Preserve all streams as independent ordinary audio tracks directly below the video.
-pub(super) fn insert_asset(seq: &mut Value, target: &str, asset: &Value, at: i64) -> String {
-    let k = kind(asset);
-    let length = seconds_to_frames(seq, asset["duration"].as_f64().unwrap_or(5.)).max(1);
-    let streams = if k == "video" { frame(&asset["audioStreams"]) } else { 0 };
+pub(super) fn lane_kind(k: &str) -> &'static str {
+    if matches!(k, "audio" | "aiAudio") { "audio" } else { "video" }
+}
+
+pub(super) fn asset_length(seq: &Value, asset: &Value) -> i64 {
+    seconds_to_frames(seq, asset["duration"].as_f64().unwrap_or(5.)).max(1)
+}
+
+// Find the first fitting gap at or after the playhead on the chosen lane.
+pub(super) fn insertion_time(lane: &Value, mut at: i64, length: i64) -> i64 {
+    let mut cuts = blocks(lane).collect::<Vec<_>>();
+    cuts.sort_by_key(|c| start(c));
+    for cut in cuts {
+        if start(cut) >= at + length { break; }
+        at = at.max(end(cut));
+    }
+    at
+}
+
+fn empty_lane(t: &Value, media: &str) -> bool {
+    kind(t) == media && t["locked"] != true && duration(t) == 0 && blocks(t).next().is_none()
+}
+
+fn insertion_lane(seq: &mut Value, target: &str, k: &str, at: i64) -> usize {
     let tracks = list(seq, "tracks");
-    let index = match tracks.iter().position(|t| id(t) == target && kind(t) == k && t["locked"] != true && !t["linkedTrackId"].is_string()) {
-        Some(i) if !rows(&tracks[i]["clips"]).iter().any(|c| start(c) < at + length && end(c) > at) => i,
-        _ => {
-            let mut track = new_track(k, at, length);
-            track["name"] = asset["name"].clone();
-            tracks.push(track);
-            tracks.len() - 1
-        }
-    };
+    let media = lane_kind(k);
+    if let Some(i) = tracks.iter().position(|t| owns(t, target) && lane_kind(kind(t)) == media && t["locked"] != true) {
+        return i;
+    }
+    if let Some(i) = tracks.iter().position(|t| empty_lane(t, media)) {
+        return i;
+    }
+    tracks.push(new_track(media, at, 0));
+    tracks.len() - 1
+}
+
+pub(super) fn insert_generation(seq: &mut Value, target: &str, mut block: Value) -> String {
+    let key = id(&block).to_owned();
+    let index = insertion_lane(seq, target, kind(&block), start(&block));
+    let lane = &mut seq["tracks"][index];
+    block["start"] = json!(insertion_time(lane, start(&block), duration(&block)));
+    list(lane, "generations").push(block);
+    refresh_extent(lane);
+    key
+}
+
+/// Return the lane and actual insertion frame. Each video stream keeps its own audio lane.
+pub(super) fn insert_asset(seq: &mut Value, target: &str, asset: &Value, at: i64) -> (String, i64) {
+    let k = kind(asset);
+    let length = asset_length(seq, asset);
+    let streams = if k == "video" { frame(&asset["audioStreams"]) } else { 0 };
+    let index = insertion_lane(seq, target, k, at);
+    let tracks = list(seq, "tracks");
+    let at = insertion_time(&tracks[index], at, length);
     let mut clip = json!({"id":uid(), "assetId":asset["id"], "start":at, "duration":length, "offset":0});
     if streams > 0 { clip["link"] = json!(uid()); }
     list(&mut tracks[index], "clips").push(clip.clone());
     refresh_extent(&mut tracks[index]);
     for stream in 0..streams {
-        let mut audio = new_track("audio", at, length);
-        audio["name"] = json!(format!("原声 {} · {}", stream + 1, label(&asset["name"])));
+        let pos = index + 1 + stream as usize;
+        if !tracks.get(pos).is_some_and(|t| empty_lane(t, "audio")) {
+            let mut sound = new_track("audio", at, length);
+            sound["name"] = json!(format!("原声 {} · {}", stream + 1, label(&asset["name"])));
+            tracks.insert(pos, sound);
+        }
         clip["stream"] = json!(stream);
         clip["id"] = json!(uid());
-        list(&mut audio, "clips").push(clip.clone());
-        tracks.insert(index + 1 + stream as usize, audio);
+        list(&mut tracks[pos], "clips").push(clip.clone());
+        refresh_extent(&mut tracks[pos]);
     }
-    id(&tracks[index]).to_owned()
+    (id(&tracks[index]).to_owned(), at)
 }
 
 pub(super) fn editable(track: &Value) -> Result<(), String> {
@@ -207,7 +272,8 @@ pub(super) fn editable(track: &Value) -> Result<(), String> {
 /// Clip IDs belong to one track. Only a real link (the AI owner's ID for generated audio) crosses lanes.
 pub(super) fn set_range(seq: &mut Value, track_id: &str, clip_id: Option<&str>, at: i64, length: i64, offset: Option<Value>) -> Result<(), String> {
     let tracks = list(seq, "tracks");
-    let owner = tracks.iter().find(|t| id(t) == track_id).ok_or("请选择轨道")?;
+    let lane = tracks.iter().find(|t| owns(t, track_id)).ok_or("请选择轨道")?;
+    let owner = find(&lane["generations"], track_id).unwrap_or(lane);
     let take = &owner["resultTiming"];
     let speed = take["speed"].clone();
     let offset = if clip_id.is_some() { offset } else { Some(take.get("offset").cloned().unwrap_or(json!(0))) };
@@ -248,16 +314,16 @@ pub(super) fn cut_edits(track: &Value, cursor: i64, image: Option<&str>, cut: bo
     editable(track)?;
     let key = id(track);
     if kind(track) == "aiVideo" {
-        if !contains(track, cursor) { return Err("请在 AI 视频轨道内选择位置".into()); }
+        if !contains(track, cursor) { return Err("请在视频生成片段内选择位置".into()); }
         let local = cursor - start(track);
         let mut edits = Vec::new();
         if cut { edits.push(command(key, "shot.set", json!({"start":local}))); }
         if let Some(asset) = image { edits.push(command(key, "frame.set", json!({"at":local,"assetId":asset}))); }
         return Ok(edits);
     }
-    if image.is_some() { return Err("请将图片拖到 AI 视频轨道".into()); }
-    if kind(track) == "aiAudio" { return Err("请先将配音转为普通轨道".into()); }
-    if track["linkedTrackId"].is_string() { return Err("请先解除 AI 原声关联，或编辑对应的 AI 视频轨道".into()); }
+    if image.is_some() { return Err("请将图片拖到视频生成片段上".into()); }
+    if kind(track) == "aiAudio" { return Err("请先将配音版本转为素材片段".into()); }
+    if track["linkedTrackId"].is_string() { return Err("请先解除原声关联，或编辑对应的视频生成片段".into()); }
     let clip = clip_at(track, cursor).filter(|c| cursor > start(c)).ok_or("请在片段内部切分")?;
     Ok(vec![command(key, "clip.split", json!({"id":id(clip), "at":cursor}))])
 }
@@ -268,12 +334,25 @@ impl CreationPanel {
         self.send("timeline.edit", json!({"sequenceId":self.video.sequence, "edits":edits}), cx);
     }
 
+    pub(super) fn is_still(&self, lane: &Value, clip: &Value) -> bool {
+        kind(lane) == "image" || find(&self.data["project"]["assets"], label(&clip["assetId"])).is_some_and(|a| kind(a) == "image")
+    }
+
+    pub(super) fn generated_sound(&self, clip: &Value) -> bool {
+        let Some(link) = clip["link"].as_str() else { return false };
+        self.sequence().and_then(|seq| subject(seq, link)).is_some_and(|g| kind(g) == "aiVideo")
+    }
+
     pub(super) fn timeline_command(&mut self, op: &str, args: Value, cx: &mut Context<Self>) {
-        self.timeline_batch(vec![command(&self.video.track, op, args)], cx);
+        let target = if matches!(op, "track.set" | "track.remove") {
+            let Some(lane) = self.sequence().and_then(|s| owner(s, &self.video.track)) else { return };
+            id(lane)
+        } else { &self.video.track };
+        self.timeline_batch(vec![command(target, op, args)], cx);
     }
 
     pub(super) fn cut_at_cursor(&mut self, image: Option<&str>, cut: bool, cx: &mut Context<Self>) {
-        let Some(track) = self.sequence().and_then(|seq| find(&seq["tracks"], &self.video.track)) else { return };
+        let Some(track) = self.sequence().and_then(|seq| subject(seq, &self.video.track)) else { return };
         match cut_edits(track, self.video.cursor, image, cut) {
             Ok(edits) => self.timeline_batch(edits, cx),
             Err(error) => self.error = Some(error),
@@ -325,7 +404,7 @@ pub(super) fn resize_track(t: &mut Value, length: i64, scale: bool, head: bool) 
             let at = frame(&item[pos]);
             let new = if !scale { at + length - old } else if at < 0 { map(at).min(-1) }
                 else if at < old { map(at).min(length - 1) } else { map(at) };
-            if key != "cues" && new >= 0 && new == previous { return Err("调整后标记重叠，请加长轨道或移动标记".into()); }
+            if key != "cues" && new >= 0 && new == previous { return Err("调整后标记重叠，请加长片段或移动标记".into()); }
             if scale && item["duration"].is_number() {
                 item["duration"] = json!((map(at + duration(item)) - new).max(1));
             }
@@ -350,7 +429,7 @@ pub(super) fn resize_track(t: &mut Value, length: i64, scale: bool, head: bool) 
 }
 
 pub(super) fn put_marker(track: &mut Value, group: &str, at: i64, image: &str) -> Result<(), String> {
-    if !(0..duration(track)).contains(&at) { return Err("请把播放头移到选中轨道内".into()); }
+    if !(0..duration(track)).contains(&at) { return Err("请把播放头移到选中片段内".into()); }
     let pos = if group == "shots" { "start" } else { "at" };
     let marks = list(track, group);
     if let Some(m) = marks.iter_mut().find(|m| frame(&m[pos]) == at) {

@@ -9,18 +9,21 @@ use serde_json::{Value, json};
 
 mod panel;
 #[cfg(feature = "creation")] mod studio;
+#[cfg(feature = "creation")] mod motion;
 #[cfg(feature = "creation")] mod home;
 #[cfg(feature = "creation")] mod picker;
-#[cfg(feature = "creation")] use picker::CreationPicker;
+#[cfg(feature = "creation")] use picker::{AssetImport, Choose};
 #[cfg(feature = "creation")] mod hover;
 #[cfg(feature = "creation")] mod assets;
 #[cfg(feature = "creation")] mod entities;
+#[cfg(feature = "creation")] mod providers;
 #[cfg(feature = "creation")] mod images;
 #[cfg(feature = "creation")] mod video;
+#[cfg(feature = "creation")] mod nodes;
 #[cfg(feature = "creation")] mod permissions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CreationPage { Home, Assets, Entities, Images, Video, Permissions, Settings }
+pub(crate) enum CreationPage { Home, Assets, Entities, Images, Video, Nodes, Permissions, Settings }
 
 #[cfg(feature = "creation")]
 struct ImageDraft {
@@ -48,7 +51,9 @@ pub(crate) struct CreationPanel {
     refresh: bool,
     opening: Option<(CreationPage, String)>,
     #[cfg(feature = "creation")] picker: style::PanelPicker<&'static str>,
+    #[cfg(feature = "creation")] import: Option<AssetImport>,
     #[cfg(feature = "creation")] video: video::VideoState,
+    #[cfg(feature = "creation")] board: nodes::Board,
     #[cfg(feature = "creation")] image_drafts: BTreeMap<String, ImageDraft>,
     #[cfg(feature = "creation")] hover: hover::Hover,
 }
@@ -63,25 +68,45 @@ impl CreationPanel {
     fn action(&self, id: impl Into<ElementId>, title: &str, window: &mut Window, cx: &mut Context<Self>,
         f: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> style::Projected<Button> {
         style::action(id, title.to_owned(), self.ready(), self.wire.scope().epoch, self.palette, window, cx)
-            .when(matches!(self.page, CreationPage::Images | CreationPage::Video), |b|
+            .when(matches!(self.page, CreationPage::Images | CreationPage::Video | CreationPage::Nodes), |b|
                 b.h(px(34.)).px(px(11.)).text_size(px(16.)).max_w_full())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if this.ready() { f(this, cx); cx.stop_propagation(); cx.notify(); }
             }))
     }
+    fn line_input(&mut self, key: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let field = self.fields.entry(key.to_owned()).or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(initial.to_owned()));
+            #[cfg(feature = "creation")]
+            Self::watch_property(key, &input, window, cx);
+            input
+        });
+        style::input(field, self.palette, cx)
+    }
     fn field(&mut self, key: &str, title: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let field = self.fields.entry(key.to_owned()).or_insert_with(|| cx.new(|cx| InputState::new(window, cx).default_value(initial.to_owned())));
-        div().min_w_0().flex().flex_col().gap_1().child(title.to_owned()).child(style::input(field, self.palette, cx))
+        div().min_w_0().flex().flex_col().gap_1().child(title.to_owned()).child(self.line_input(key, initial, window, cx))
+    }
+    #[cfg(feature = "creation")]
+    fn body_input(&mut self, key: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let colors = self.palette.colors();
+        let field = self.bodies.entry(key.to_owned()).or_insert_with(|| {
+            let input = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).submit_on_enter(false).default_value(initial.to_owned());
+            if key != "image.prompt" { return state.auto_grow(2, 8); }
+            state.set_editor_style(gpui_base::input::InputEditorStyle {
+                foreground: rgb(colors.text).into(), muted_foreground: rgb(colors.muted).into(),
+                caret: rgb(colors.accent).into(), selection: style::highlight(self.palette, 0.35), ..Default::default()
+            });
+            state.auto_grow(5, 8).placeholder("描述主体、环境、光线与构图…")
+            });
+            Self::watch_property(key, &input, window, cx);
+            input
+        });
+        style::raised(div().w_full().px_2().py_1().flex_none(), self.palette, colors.surface, 8., cx).child(Textarea::new(field))
     }
     #[cfg(feature = "creation")]
     fn body_field(&mut self, key: &str, title: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let field = self.bodies.entry(key.to_owned()).or_insert_with(|| cx.new(|cx| {
-            let state = TextareaState::new(window, cx).submit_on_enter(false).default_value(initial.to_owned());
-            if key == "image.prompt" { state.auto_grow(4, 8).placeholder("描述画面、光线和构图，可引用 @名称 或 @名称·变体") }
-            else { state.auto_grow(2, 8) }
-        }));
-        div().min_w_0().flex().flex_col().gap_1().child(title.to_owned()).child(style::raised(div().w_full().px_2().py_1().flex_none(), self.palette,
-            self.palette.colors().surface, 8., cx).child(Textarea::new(field)))
+        div().min_w_0().flex().flex_col().gap_1().child(title.to_owned()).child(self.body_input(key, initial, window, cx))
     }
     fn value(&self, key: &str, cx: &App) -> String {
         if let Some(field) = self.fields.get(key) { return field.read(cx).value().to_string(); }
@@ -90,6 +115,7 @@ impl CreationPanel {
     fn clear_form(&mut self) {
         #[cfg(feature = "creation")] {
             self.picker.retire();
+            self.import = None;
             self.park_video();
         }
         self.fields.clear();

@@ -85,6 +85,21 @@ impl CreationPanel {
         Some(json!({"sequenceId":sequence, "frame":cursor, "trackId":track, "zoom":zoom}))
     }
 
+    // Jobs keep the generation ID, even when a different lane now owns it.
+    pub(in crate::creation) fn locate_generation(&mut self, sequence: &str, key: &str) {
+        let Some((_, block)) = find(&self.data["project"]["sequences"], sequence)
+            .and_then(|seq| generation(seq, key)) else { return };
+        let at = start(block);
+        self.selected = sequence.to_owned();
+        self.sync_video_position();
+        self.video.format = false;
+        self.video.track = key.to_owned();
+        self.video.desk.active_row = None;
+        self.clear_clip_selection();
+        self.timeline_seek(at);
+        self.scroll.set_offset(Default::default());
+    }
+
     pub(super) fn sync_video_position(&mut self) {
         let source = &self.data["project"];
         let project = id(source);
@@ -103,6 +118,8 @@ impl CreationPanel {
         let revision = source["revision"].as_u64();
         // Let the user seek into empty space for an insertion between revisions.
         if self.video.project == project && self.video.sequence == key && owner.and_then(|p| p.revision) == revision { return; }
+        self.video.menu = None;
+        self.video.catalog = None;
         self.video.positions.entry(project.to_owned()).or_default().revision = revision;
         let first_visit = self.video.visit(project, key, &mut self.form, &mut self.scroll);
         let Some(seq) = next else { return };
@@ -112,7 +129,7 @@ impl CreationPanel {
             self.video.zoom = frame(&slot["zoom"]) as i32;
         }
         self.video.cursor = self.video.cursor.clamp(0, (extent(seq) - 1).max(0));
-        if find(&seq["tracks"], &self.video.track).is_none() {
+        if super::owner(seq, &self.video.track).is_none() {
             self.video.track = rows(&seq["tracks"]).first().map(id).unwrap_or_default().to_owned();
         }
     }
@@ -164,6 +181,33 @@ fn projects_restore_their_last_sequence_and_explicit_selection_without_restartin
     panel.data["project"]["sequences"] = json!([sequence]);
     panel.sync_video_position();
     assert_eq!(panel.video.cursor, 124);
+}
+
+#[cfg(test)]
+#[test]
+fn result_navigation_follows_the_moved_generation_in_a_mixed_lane() {
+    let mut panel = CreationPanel::new(Default::default());
+    panel.page = CreationPage::Video;
+    panel.data["project"] = json!({"id":"p","revision":1,"sequences":[{"id":"other"},{"id":"s","fps":24,"tracks":[
+        {"id":"a","kind":"audio","clips":[]},
+        {"id":"b","kind":"audio","clips":[{"id":"sound","start":0,"duration":12}],"generations":[
+            {"id":"first","kind":"aiAudio","start":12,"duration":12},
+            {"id":"voice","kind":"aiAudio","start":24,"duration":48,"selectedId":"take"}]}]}]});
+    panel.sync_video_position();
+    panel.locate_generation("s", "voice");
+    assert_eq!(panel.video_position().unwrap(), json!({"sequenceId":"s","frame":24,"trackId":"voice","zoom":0}));
+    panel.form["videoClips"]["ids"] = json!(["sound"]);
+    let seq = &mut panel.data["project"]["sequences"][1];
+    let mut voice = list(&mut seq["tracks"][1], "generations").pop().unwrap();
+    voice["start"] = json!(60);
+    seq["tracks"][0]["generations"] = json!([voice]);
+    panel.locate_generation("s", "voice");
+    assert_eq!(panel.video.cursor, 60);
+    let seq = panel.sequence().unwrap();
+    assert!(panel.form["videoClips"]["ids"].is_null());
+    let (lane, take) = generation(seq, &panel.video.track).unwrap();
+    assert_eq!(id(lane), "a");
+    assert_eq!(take["selectedId"], "take");
 }
 
 #[cfg(test)]

@@ -252,9 +252,10 @@ impl MainView {
         self.request_status_detail(false, window, cx);
     }
 
-    pub(super) fn request_status_detail(&mut self, show_activity: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if show_activity && self.chat.backend_drawer_requested(false)
-            && !self.chat.queue_selected() && !self.chat.command_drawer_present(cx) { return; }
+    pub(super) fn request_status_detail(&mut self, from_indicator: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Switch other pages to activity; on activity use the chevron's normal fold.
+        let show_activity = from_indicator && (!self.chat.backend_drawer_requested(false)
+            || self.chat.queue_selected() || self.chat.command_drawer_present(cx));
         if self.model_picker_requested(cx)
             && let Some(route) = self.composer.read(cx).active_backend_route().map(str::to_owned)
             && let Some(panel) = &self.backend_panel {

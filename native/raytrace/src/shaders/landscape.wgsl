@@ -398,27 +398,28 @@ fn city(q: vec2f, tile: vec2f, t: f32, circuit: vec2f) -> vec3f {
 @fragment fn fs(in: Vertex) -> @location(0) vec4f {
     let size = vec2f(p.size);
     let scale = in.view.z;
-    let grid = floor((in.position.xy - in.view.xy) / in.view.w);
-    let pitch = in.view.w / scale;
-    let xy = (grid + 0.5) * pitch + STAGE * 0.5;
-    let edge = min(xy, STAGE - xy);
-    // Preserve the lookout and beacon on narrow screens. Outside the
-    // composition only the graphite backdrop remains.
-    let bleed = max(vec2f(0.0), (size / scale - STAGE) * 0.5);
-    let fade = smoothstep(vec2f(0.0), vec2f(72.0), bleed)
-             * (1.0 - smoothstep(vec2f(0.0), vec2f(105.0), edge));
-    let border = max(fade.x, fade.y);
-    var color = vec3f(12.0);
+    // Measure the silhouette in device pixels, independently of the art grid.
+    // Widen the feather inward as margins open; even the first exposed pixel
+    // is pure graphite. Half a pixel leaves a flush edge fully visible.
+    let margin = (size - STAGE * scale) * 0.5;
+    let inside = min(in.position.xy, size - in.position.xy) - margin;
+    let feather = max(vec2f(0.5), min(2.0 * margin, vec2f(105.0 * scale)));
+    let fade = smoothstep(vec2f(0.0), feather, inside);
+    let opacity = min(fade.x, fade.y);
+    let graphite = vec3f(12.0);
+    var color = graphite;
     if in.turn.z > 0.0 {
-        if any(edge <= vec2f(0.0)) { discard; }
+        if opacity == 0.0 { discard; }
         color = maple_leaf(in.leaf_uv, in.turn);
-    } else if border < 1.0 {
-        let t = p.seconds * (TAU / 256.0);
+    } else if opacity > 0.0 {
+        let grid = floor((in.position.xy - in.view.xy) / in.view.w);
+        let pitch = in.view.w / scale;
+        let xy = (grid + 0.5) * pitch + STAGE * 0.5;
         let q = floor(clamp(xy, vec2f(0.0), STAGE - 1.0));
         let tile = mosaic(grid) * pitch + STAGE * 0.5;
-        color = city(q, tile, t, in.circuit);
+        color = city(q, tile, p.seconds * (TAU / 256.0), in.circuit);
     }
-    let code = clamp(mix(color, vec3f(12.0), border) / 255.0, vec3f(0.0), vec3f(1.0));
+    let code = mix(graphite, clamp(color, vec3f(0.0), vec3f(255.0)), opacity) / 255.0;
     let linear = select(pow((code + 0.055) / 1.055, vec3f(2.4)), code / 12.92, code <= vec3f(0.04045));
     return vec4f(linear, 1.0);
 }

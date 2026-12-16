@@ -1,15 +1,17 @@
 import type { BotCollection } from '../../../main/bots/collection'
+import type { ProviderVisibilityStore } from '../../../main/provider-visibility'
 import type { MemoryInput } from '../../../main/memory/bot-memory'
 import { botSettings, dailyDefault, type BotDraft, type BotModel } from '../../../shared/bots'
 import { botPlugins } from '../../../main/bots/plugins'
-import { localModels, localProvider } from '../../../main/bots/local-models'
+import { chatPort, localModels, localProvider } from '../../../main/bots/local-models'
 import type { NativeBusinessDomain } from './types'
 
 interface Input extends MemoryInput {
   port?: number; botId: string; draft: BotDraft; archived: boolean
 }
 
-export function createBotsDomain(bots: BotCollection, models: () => Promise<BotModel[]>, extensions: () => Promise<string[]>,
+export function createBotsDomain(bots: BotCollection, visibility: Pick<ProviderVisibilityStore, 'filterModels'>,
+  models: () => Promise<BotModel[]>, extensions: () => Promise<string[]>,
   listProjects: (current: () => void) => Promise<{ cwd: string; title: string }[]>): NativeBusinessDomain {
   return {
     domain: 'bots', operations: ['list', 'banks', 'local', 'plugins', 'projects', 'read', 'create', 'save', 'copy', 'archive', 'open', 'memory', 'detail', 'remember', 'update', 'forget'],
@@ -23,14 +25,19 @@ export function createBotsDomain(bots: BotCollection, models: () => Promise<BotM
           return { items, pluginIds }
         }
         if (operation === 'local') {
-          const { chat, embeddings } = await localModels(input.port)
-          return { chatProvider: input.port === 1234 ? localProvider : null,
-            models: chat.map(({ id }) => ({ provider: localProvider, id })), embeddings }
+          const port = input.port ?? chatPort
+          const { chat, embeddings } = await localModels(port)
+          if (port !== chatPort) return { chatProvider: null, models: [], embeddings }
+          const choices = await visibility.filterModels(chat.map(({ id }) => ({ provider: localProvider, id })))
+          return { chatProvider: localProvider, chatHidden: chat.length > 0 && !choices.length, models: choices, embeddings }
         }
         if (operation === 'banks') return { items: await bots.list() }
         if (operation === 'list') {
-          const choices = await models()
-          return { items: await bots.list(), models: choices, draft: { name: '', description: '', instructions: '',
+          // Runtime snapshots can still contain unloaded LM Studio instances.
+          // Only the live local directory supplies that provider's choices.
+          const catalog = await models().then(rows => visibility.filterModels(rows.filter(m => m.provider !== localProvider)))
+            .then(models => ({ models }), error => ({ modelError: error instanceof Error ? error.message : '模型目录读取失败' }))
+          return { items: await bots.list(), ...catalog, draft: { name: '', description: '', instructions: '',
             tools: ['read', 'grep', 'find', 'ls'], model: null, settings: botSettings('direct'), maintenance: dailyDefault, autoSoul: false, rule: '', soul: '', embedding: null } }
         }
         if (operation === 'open') {

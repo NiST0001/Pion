@@ -8,7 +8,6 @@ mod references;
 mod proxies;
 mod transfer;
 
-const IMPORT: &str = "asset-import";
 const RELINK: &str = "asset-relink";
 
 fn tags(asset: &Value) -> impl Iterator<Item = &str> {
@@ -56,7 +55,7 @@ pub(super) fn waveform_canvas(color: u32, height: f32, max_columns: Option<usize
     }).w_full().h(px(height))
 }
 
-fn waveform(samples: &[Value], color: u32, height: f32) -> impl IntoElement + use<> {
+pub(super) fn waveform(samples: &[Value], color: u32, height: f32) -> impl IntoElement + use<> {
     let levels: Vec<_> = samples.iter().map(Value::as_f64).collect();
     waveform_canvas(color, height, Some(levels.len()), move |i, count| {
         levels[i * levels.len() / count..(i + 1) * levels.len() / count].iter().flatten().copied().reduce(f64::max)
@@ -64,7 +63,7 @@ fn waveform(samples: &[Value], color: u32, height: f32) -> impl IntoElement + us
 }
 
 impl CreationPanel {
-    fn search_input(&mut self, key: &str, placeholder: &'static str, window: &mut Window,
+    pub(super) fn search_input(&mut self, key: &str, placeholder: &'static str, window: &mut Window,
         cx: &mut Context<Self>) -> Entity<InputState> {
         self.fields.entry(key.to_owned()).or_insert_with(|| {
             let field = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -85,55 +84,21 @@ impl CreationPanel {
         window: &mut Window, cx: &mut Context<Self>) -> Div {
         style::actions().children(choices.iter().map(|&(kind, name)| {
             let selected = label(&self.form[key]) == kind;
-            self.action(format!("{key}-{kind}"), name, window, cx, move |this, _| this.form[key] = json!(kind))
-                .selected(selected).when(selected, |b| b.underline().text_color(rgb(self.palette.selection_ink())))
+            let action = self.action(format!("{key}-{kind}"), name, window, cx, move |this, _| this.form[key] = json!(kind))
+                .when(self.page == CreationPage::Images, |b| b.px(px(6.)).w(px(if key == "provider" { 80. } else { 52. })).flex_grow(1.));
+            studio::active(action, selected, self.palette, window, cx).when(selected, |b| b.underline())
         }))
     }
 
-    fn add_asset_paths(&mut self, paths: &[PathBuf], relink: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(paths) = paths.iter().map(|p| p.to_str()).collect::<Option<Vec<_>>>() else {
-            self.error = Some("文件路径含无法显示的字符".into());
-            return;
-        };
-        if relink {
-            if let [path] = paths.as_slice() {
-                self.fields[RELINK].update(cx, |input, cx| input.set_value((*path).to_owned(), window, cx));
-            } else { self.error = Some("请为当前素材选择一个文件".into()); }
-        } else {
-            let mut text = self.value(IMPORT, cx);
-            if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
-            text.push_str(&paths.join("\n"));
-            self.bodies[IMPORT].update(cx, |input, cx| input.set_value(text, window, cx));
-        }
+    pub(super) fn asset_import(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.import_target(style::actions().child(self.path_button(Choose::Import, window, cx)), cx)
     }
 
-    fn asset_picker(&self, relink: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<style::Projected<Button>> {
-        let picker = cx.try_global::<CreationPicker>()?.0.clone();
-        let (key, title, editor) = if relink { ("choose-relink", "选择文件", self.fields[RELINK].entity_id()) }
-            else { ("choose-import", "选择文件…", self.bodies[IMPORT].entity_id()) };
-        Some(style::action(key, title, self.ready(), self.wire.scope().epoch, self.palette, window, cx)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if !this.ready() { return; }
-                let Some(id) = picker.borrow_mut().start(cx) else { return; };
-                let field = if relink { RELINK } else { IMPORT };
-                Self::receive_paths(picker.clone(), id, field, editor, window, cx,
-                    move |this, paths, window, cx| this.add_asset_paths(paths, relink, window, cx));
-            })))
-    }
-
-    fn asset_import(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let input = self.body_field(IMPORT, "本机文件 · 拖入或每行填写一条完整路径", "", window, cx);
-        style::settings_surface(self.palette, cx).child(input)
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                if this.ready() { this.add_asset_paths(paths.paths(), false, window, cx); cx.notify(); }
-            }))
-            .child(style::actions().children(self.asset_picker(false, window, cx))
-                .child(self.action("import-assets", "导入素材", window, cx, |this, cx| {
-                    let text = this.value(IMPORT, cx);
-                    let paths: Vec<_> = text.lines().filter(|s| !s.trim().is_empty()).collect();
-                    if paths.is_empty() { this.error = Some("请先选择文件或填写路径".into()); }
-                    else { this.send("assets.import", json!({"paths": paths}), cx); }
-                })))
+    pub(super) fn import_target(&self, area: Div, cx: &mut Context<Self>) -> Div {
+        area.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+            this.import = Some(AssetImport::Selected(paths.paths().to_vec()));
+            cx.notify();
+        }))
     }
 
     fn asset_card(&self, asset: &Value, slot: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -224,7 +189,7 @@ impl CreationPanel {
         if let [id] = ids {
             let id = id.clone();
             editor = editor.child(style::actions().items_end().child(self.field(RELINK, "新文件的完整路径", "", window, cx).flex_1())
-                .children(self.asset_picker(true, window, cx))
+                .child(self.path_button(Choose::File(RELINK), window, cx))
                 .child(self.action("relink-asset", "重新链接", window, cx, move |this, cx| {
                     this.send("assets.relink", json!({"id": id, "path": this.value(RELINK, cx)}), cx);
                 })));
@@ -237,7 +202,9 @@ impl CreationPanel {
             let id = std::mem::take(&mut self.selected);
             self.target_asset(&id);
         }
-        let mut page = div().w_full().min_w_0().flex().flex_col().gap_3().child(self.asset_import(window, cx));
+        let import = self.asset_import(window, cx).w_full()
+            .child(studio::caption("可多选，或将图片、视频、音频拖到这里", self.palette));
+        let mut page = div().w_full().min_w_0().flex().flex_col().gap_3().child(import);
         let (search, query) = self.directory_search("asset-search", "搜索名称、路径、目录和标签", window, cx);
         let assets = rows(&self.data["project"]["assets"]);
         if assets.is_empty() { return page; }
@@ -248,12 +215,14 @@ impl CreationPanel {
             let display = |s: &str| if s.is_empty() { "根目录".to_owned() } else { s.to_owned() };
             let selected = self.form[key].as_str();
             let text = selected.map_or_else(|| title.to_owned(), |s| format!("{title} · {}", display(s)));
-            filters = filters.child(self.action(key, &text, window, cx, move |this, _| {
+            let active = open || selected.is_some();
+            let toggle = self.action(key, &text, window, cx, move |this, _| {
                 this.form["assetBrowse"] = if open { Value::Null } else { json!(key) };
-            }).when(open || selected.is_some(), |b| b.underline().text_color(rgb(self.palette.selection_ink()))));
+            });
+            filters = filters.child(studio::active(toggle, active, self.palette, window, cx).when(active, |b| b.underline()));
         }
         tools = tools.child(filters);
-        if let Some(key) = self.form["assetBrowse"].as_str() {
+        let facets = self.form["assetBrowse"].as_str().map(|key| {
             let (key, values): (_, BTreeSet<_>) = if key == "assetFolder" {
                 ("assetFolder", assets.iter().map(|a| label(&a["folder"])).collect())
             } else { ("assetTag", assets.iter().flat_map(tags).collect()) };
@@ -266,8 +235,9 @@ impl CreationPanel {
                     this.form[key] = json!(choice); this.form["assetBrowse"] = Value::Null;
                 }).selected(self.form[key] == value));
             }
-            tools = tools.child(choices);
-        }
+            ((key == "assetTag") as usize, choices)
+        });
+        tools = tools.children(motion::drawer("asset-filters", facets, self.palette, window, cx));
         let selected = self.selected_assets();
         let visible: Vec<_> = assets.iter().enumerate().filter_map(|(i, a)| matches_asset(a, &self.form, &query).then_some(i)).collect();
         let mut actions = style::actions().child(format!("{} 项 · 已选 {}", visible.len(), selected.len()))
@@ -297,11 +267,12 @@ impl CreationPanel {
             actions = actions.child(self.transfer_row(json!({"assetIds": selected}), window, cx));
         }
         page = page.child(tools.child(actions)).child(self.proxy_controls(&selected, window, cx));
-        if self.form["assetPanel"] == "edit" && !selected.is_empty() {
-            page = page.child(self.asset_editor(&selected, window, cx));
+        let detail = if self.form["assetPanel"] == "edit" && !selected.is_empty() {
+            Some((0, self.asset_editor(&selected, window, cx)))
         } else if self.form["assetPanel"] == "references" && let [id] = selected.as_slice() {
-            page = page.child(self.asset_references(id, window, cx));
-        }
+            Some((1, self.asset_references(id, window, cx)))
+        } else { None };
+        page = page.children(motion::drawer("asset-details", detail, self.palette, window, cx));
         let owner = cx.weak_entity();
         page.child(RowBand::squares(visible.len(), 204., 12., move |range, grid, window, cx| {
             owner.update(cx, |view, cx| {

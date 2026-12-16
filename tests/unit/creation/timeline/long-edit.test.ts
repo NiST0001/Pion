@@ -130,7 +130,7 @@ it.runIf(process.env.PION_CREATION_LONG_EDIT === '1')('三分钟四轨：原件�
     { op: 'clip.move', args: { trackId: 'v', id: 'av', start: minute } }
   ] })
   const tracks = open.project.sequences[0].tracks
-  expect(tracks.map(t => t.kind)).toEqual(['image', 'video', 'audio', 'audio'])
+  expect(tracks.map(t => t.kind)).toEqual(['video', 'video', 'audio', 'audio'])
   for (const track of tracks.slice(1, 3)) expect(track.clips.map(c => c.offset)).toEqual([minute, 0, cut])
 
   async function monitor(source: OpenProject, useProxies: boolean) {

@@ -5,7 +5,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { exec, ffprobe, hasMediaTools, mediaCommand, useMediaTools } from '../fixtures'
 import { createCreationDomain } from '../../../../src/host/native/business/creation'
 import { createNativeBusinessService } from '../../../../src/host/native/business/registry'
-import * as dreamina from '../../../../src/main/creation/dreamina'
+import * as visual from '../../../../src/main/creation/providers'
 import type { CreationCommand, GenerationJob, OpenProject, Track } from '../../../../src/shared/creation'
 import { makeStaticPng } from '../../../fixtures/static-png'
 
@@ -17,17 +17,15 @@ async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'oneiron-交付-'))
   const file = (name: string) => join(root, name)
   useMediaTools()
-  // Only the adapter is simulated. Video and audio still require a status receipt and a local original.
+  // Only remote video receipts are simulated. Local audio never goes through the adapter.
   const calls: string[][] = []
   const submissions: Pick<GenerationJob, 'input' | 'references'>[] = []
   const expected: string[][] = []
-  vi.spyOn(dreamina, 'runDreamina').mockImplementation(async (view, job, action) => {
-    calls.push([action, job.status, job.id]) // Generation updates this job in place after each receipt.
-    if (job.input.mode === 'sfx') return { status: 'draft', error: '当前即梦 CLI 未提供 sfx 创作能力' }
-    if (action === 'status') return { status: 'submitted', remote: { ...job.remote, resourceId: `local-${job.id}` } }
-    if (job.status === 'draft') return { status: 'quoted', quote: '10 积分', remote: { ...job.remote, ceiling: '10', draftVersion: '1' } }
+  vi.spyOn(visual, 'runVisual').mockImplementation(async (view, job, action) => {
+    calls.push([action, job.status, job.id])
+    if (action === 'status') return { status: 'submitted', remote: { ...job.remote, ready: 'true' } }
     submissions.push(structuredClone({ input: job.input, references: job.references && view.project.assets }))
-    return { status: 'submitted', remote: job.remote }
+    return { status: 'submitted', remote: { ...job.remote, threadId: 'fixture', runId: `local-${job.id}` } }
   })
   const domain = createCreationDomain({ userData: file('profile'), agentDir: file('sdk'), changed() {},
     people: async () => [], actor() { throw new Error('仅窗口操作') } })
@@ -51,18 +49,15 @@ async function fixture() {
   await send('sequences.save', { sequence: { ...format, id: 's', name: '交付样例', tracks: [] } })
   const edit = async (...edits: CreationCommand[]) => (await send('timeline.edit', { sequenceId: 's', edits })).project.sequences[0]
   const prepare = (kind: 'video' | 'audio', ...tracks: string[]) => send('generate.prepare', {
-    inputs: tracks.map(trackId => ({ provider: 'dreamina', kind, sequenceId: 's', trackId, prompt: '', assetIds: [] }))
+    inputs: tracks.map(trackId => ({ provider: kind === 'video' ? 'jimeng-novel' : 'local', kind, sequenceId: 's', trackId, prompt: '', assetIds: [] }))
   })
-  const confirm = async (ids: string[], payable = ids) => {
+  const confirm = async (ids: string[]) => {
     expect(calls).toEqual(expected)
-    expected.push(...ids.map(id => ['confirm', 'draft', id]), ...payable.map(id => ['confirm', 'quoted', id]),
-      ...payable.map(id => ['status', 'submitted', id]))
-    const { project: priced } = await send('generate.confirm', { ids })
-    expect(priced.jobs.filter(j => j.status === 'quoted').map(j => j.id)).toEqual(payable)
-    const { project: submitted } = await send('generate.confirm', { ids: payable })
-    expect(submitted.jobs.filter(j => j.status === 'submitted').map(j => j.id)).toEqual(payable)
+    expected.push(...ids.map(id => ['confirm', 'draft', id]), ...ids.map(id => ['status', 'submitted', id]))
+    const { project: submitted } = await send('generate.confirm', { ids })
+    expect(submitted.jobs.filter(j => j.status === 'submitted').map(j => j.id)).toEqual(ids)
     const { project: ready } = await send('generate.status', { ids })
-    expect(ready.assets).toEqual(priced.assets)
+    expect(ready.assets).toEqual(submitted.assets)
     return ready.jobs
   }
   const render = async (frames: number, sequenceId = 's') => {
@@ -205,7 +200,7 @@ local('15 秒三镜六帧：改第二镜生成新版，回选首版剪出正中 
   // Library order is deliberately the reverse of the six reference slots.
   const pictures = (await send('assets.import', { paths: paths.toReversed() })).project.assets.toReversed()
   const trackId = 'story', seconds = [0, 4, 6, 8, 10, 14]
-  await edit(cmd('track.add', { id: trackId, kind: 'aiVideo', mode: 'animatic', duration: 360, director: { prompt: '雨夜' } }),
+  await edit(cmd('track.add', { id: trackId, kind: 'aiVideo', model: 'fixture', mode: 'animatic', duration: 360, director: { prompt: '雨夜' } }),
     cmd('shot.set', { trackId, start: 0, prompt: '出门' }), cmd('shot.set', { trackId, start: 96, prompt: '过桥' }),
     cmd('shot.set', { trackId, start: 240, prompt: '收伞' }), ...seconds.map((s, i) =>
       cmd('frame.set', { trackId, at: s * 24, assetId: pictures[i].id, submit: true })))
@@ -225,8 +220,8 @@ local('15 秒三镜六帧：改第二镜生成新版，回选首版剪出正中 
   const { project: delivered } = await send('generate.attach', { id: draft.id, path })
   const sound = delivered.assets.at(-1)!
   expect(sound).toMatchObject({ jobId: draft.id, kind: 'video', audioStreams: 1 })
-  expect(delivered.sequences[0].tracks).toMatchObject([{ selectedId: sound.id, versions: [sound.id] },
-    { kind: 'audio', linkedTrackId: trackId, clips: [{ assetId: sound.id }] }])
+  expect(delivered.sequences[0].tracks).toMatchObject([{ kind: 'video', generations: [{ selectedId: sound.id, versions: [sound.id] }] },
+    { kind: 'audio', clips: [{ assetId: sound.id, link: trackId }] }])
 
   // Swapped pictures distinguish the revised storyboard from playback of the first take.
   const revised = [0, 1, 3, 2, 4, 5].map(i => pictures[i])
@@ -237,7 +232,7 @@ local('15 秒三镜六帧：改第二镜生成新版，回选首版剪出正中 
   expect(both.jobs).toHaveLength(2)
   const raw = both.jobs[1]
   expect(both.jobs[0]).toEqual(delivered.jobs[0])
-  expect(raw.remote?.submitId).not.toBe(draft.remote?.submitId)
+  expect(raw.id).not.toBe(draft.id)
   for (const [job, mode, middle] of [[draft, 'animatic', '过桥'], [raw, 'references', '跑过桥']] as const) {
     expect(job).toMatchObject({ status: 'draft', remote: { mode: 'm2v' }, input: { mode, duration: 15, ratio: '16:9', sequenceId: 's', trackId } })
     expect(job.input.prompt.match(/镜头 .+/g)).toEqual(['镜头 1 [0s–4s]：出门', `镜头 2 [4s–10s]：${middle}`, '镜头 3 [10s–15s]：收伞'])
@@ -251,16 +246,17 @@ local('15 秒三镜六帧：改第二镜生成新版，回选首版剪出正中 
   const ready = [first, second]
   expect(ready.map(j => j.input)).toEqual([draft.input, raw.input])
   expect(ready).toMatchObject([draft, raw].map(({ id, remote }) => ({ id, status: 'submitted',
-    remote: { ...remote, resourceId: `local-${id}` } })))
+    remote: { ...remote, ready: 'true', runId: `local-${id}` } })))
   await send('generate.attach', { id: raw.id, path: file('静音.mkv') })
   const { project: reopened } = await send('open')
   const silent = reopened.assets.at(-1)!
   expect(silent).toMatchObject({ jobId: raw.id, kind: 'video', audioStreams: 0 })
   const versions = [sound.id, silent.id]
-  expect(reopened.sequences[0].tracks).toEqual([{ ...sequence.tracks[0], selectedId: silent.id, versions }])
+  const storyboard = sequence.tracks[0].generations![0]
+  expect(reopened.sequences[0].tracks).toEqual([{ ...sequence.tracks[0], generations: [{ ...storyboard, selectedId: silent.id, versions }] }])
   const selected = await edit(cmd('version.select', { trackId, assetId: sound.id }))
-  expect(selected.tracks).toMatchObject([{ selectedId: sound.id, versions },
-    { kind: 'audio', linkedTrackId: trackId, clips: [{ assetId: sound.id, link: trackId, stream: 0 }] }])
+  expect(selected.tracks).toMatchObject([{ generations: [{ selectedId: sound.id, versions }] },
+    { kind: 'audio', clips: [{ assetId: sound.id, link: trackId, stream: 0 }] }])
   const converted = await edit(cmd('version.convert', { trackId, id: 'cut' }))
   const id = converted.tracks[1].clips[0].id
   const split = await edit(cmd('clip.split', { trackId: 'cut', id, at: 24 }), cmd('clip.slip', { trackId: 'cut', id, delta: 144 }))
@@ -273,8 +269,10 @@ local('15 秒三镜六帧：改第二镜生成新版，回选首版剪出正中 
   const cut = await edit(cmd('clip.remove', { trackId: 'cut', id }), cmd('clip.trim', { ...rest, start: 120, duration: 120 }),
     cmd('clip.move', { ...rest, start: 0 }))
   expect(cut.tracks).toHaveLength(3)
-  const [story, video, audio] = cut.tracks
-  expect(story).toEqual({ ...sequence.tracks[0], hidden: true, selectedId: sound.id, versions })
+  const [lane, video, audio] = cut.tracks
+  const story = lane.generations![0]
+  expect(story).toEqual({ ...storyboard, hidden: true, selectedId: sound.id, versions })
+  expect(lane.hidden).toBeUndefined()
   paired(video, audio)
   expect(video.clips).toMatchObject([{ assetId: sound.id, start: 0, offset: 120, duration: 120 }])
   // A hidden storyboard still keeps its 15-second extent. Deliver the linked pair as its own sequence.
@@ -298,7 +296,7 @@ local('15 秒三镜六帧：改第二镜生成新版，回选首版剪出正中 
   const { project: target, entry: destination } = await send('open', { projectId: empty.id })
   expect(target.sequences).toHaveLength(1)
   const [{ id: sequenceId, tracks }] = target.sequences
-  const [board] = tracks
+  const board = tracks[0].generations![0]
   expect(sequenceId).not.toBe('s')
   expect(board.id).not.toBe(trackId)
   const copyOf = (asset: typeof sound) => {
@@ -308,9 +306,9 @@ local('15 秒三镜六帧：改第二镜生成新版，回选首版剪出正中 
     return copy
   }
   const takes = [sound, silent].map(copyOf), refs = revised.map(copyOf), guide = copyOf(reference)
-  expect(tracks).toMatchObject([{ kind: 'aiVideo', duration: 360, selectedId: takes[0].id, versions: takes.map(a => a.id),
+  expect(tracks).toMatchObject([{ kind: 'video', duration: 360, generations: [{ kind: 'aiVideo', duration: 360, selectedId: takes[0].id, versions: takes.map(a => a.id),
     shots: story.shots!.map(({ start, prompt }) => ({ start, prompt })),
-    frames: refs.map((a, i) => ({ at: seconds[i] * 24, assetId: a.id, submit: true })) }])
+    frames: refs.map((a, i) => ({ at: seconds[i] * 24, assetId: a.id, submit: true })) }] }])
   expect(target.jobs).toHaveLength(2)
   for (const [i, take] of takes.entries()) {
     const job = target.jobs.find(j => j.id === take.jobId)!
@@ -332,11 +330,11 @@ local('15 秒三镜六帧：改第二镜生成新版，回选首版剪出正中 
   expect(replay.peak(6.5, 0)).toBeCloseTo(0.125, 2)
   expect(replay.peak(8.5, 0)).toBeLessThan(0.001)
   const { project: next } = await send('generate.prepare', { inputs: [
-    { provider: 'dreamina', kind: 'video', sequenceId, trackId: board.id, prompt: '', assetIds: [] }
+    { provider: 'jimeng-novel', kind: 'video', sequenceId, trackId: board.id, prompt: '', assetIds: [] }
   ] })
   expect(next.jobs).toHaveLength(3)
   const pending = next.jobs[2]
-  expect(pending).toMatchObject({ status: 'draft', remote: { projectId: target.id, mode: 'm2v' },
+  expect(pending).toMatchObject({ status: 'draft', remote: { mode: 'm2v' },
     input: { ...raw.input, sequenceId, trackId: board.id, assetIds: refs.map(a => a.id) },
     references: refs.map(({ id, path }) => ({ id, path })) })
   for (const ref of pending.references!) {
@@ -344,8 +342,8 @@ local('15 秒三镜六帧：改第二镜生成新版，回选首版剪出正中 
   }
 })
 
-local('配音、配乐与视频原声混音；音效缺能力时保留本地稿，显式导入并选版后一起导出', async () => {
-  const { file, send, edit, prepare, confirm, render, submissions } = await fixture()
+local('配音、配乐与视频原声混音；音效保留本地稿，显式导入并选版后一起导出', async () => {
+  const { file, send, edit, prepare, render, submissions } = await fixture()
   const [voice, score, alternate, effect] = ['台词.wav', '音乐.wav', '音乐二版.wav', '音效.wav'].map(file)
   await media('-f', 'lavfi', '-i', `${left(1)},adelay=1000:all=1`, '-f', 'lavfi', '-i', right(15),
     '-f', 'lavfi', '-i', `${right(11)},volume=0.5,adelay=4000:all=1`, '-f', 'lavfi', '-i', `${left(1)},adelay=10000:all=1`,
@@ -361,11 +359,10 @@ local('配音、配乐与视频原声混音；音效缺能力时保留本地稿�
     { mode: 'music', prompt: expect.stringContaining('音乐 [4s]：钢琴进入') },
     { mode: 'sfx', prompt: expect.stringContaining('音效 [10s]：收伞声') }
   ])
-  const [tts, music, sfx] = project.jobs.map(j => j.id)
-  const ready = await confirm([tts, sfx, music], [tts, music])
-  expect(ready[2]).toMatchObject({ id: sfx, status: 'draft', error: expect.stringContaining('sfx') })
-  expect(submissions.map(s => s.input)).toEqual(project.jobs.slice(0, 2).map(j => j.input))
-  await expect(send('generate.attach', { id: sfx, path: effect })).rejects.toThrow('请先查询')
+  const [tts, music] = project.jobs.map(j => j.id)
+  const { project: ready } = await send('generate.confirm', { ids: project.jobs.map(j => j.id) })
+  expect(ready.jobs).toEqual(project.jobs)
+  expect(submissions).toEqual([])
   await send('generate.attach', { id: music, path: score })
   await send('generate.attach', { id: tts, path: voice })
   const original = file('原声.mkv')
@@ -377,12 +374,12 @@ local('配音、配乐与视频原声混音；音效缺能力时保留本地稿�
     cmd('version.select', { trackId: 'music', assetId: second.id }), cmd('version.convert', { trackId: 'music', id: 'mix' }))
   const { project: saved } = await send('open')
   expect(saved.jobs).toMatchObject([{ id: tts, status: 'done', outputId: speech.id },
-    { id: music, status: 'done', outputId: first.id }, ready[2]])
+    { id: music, status: 'done', outputId: first.id }, ready.jobs[2]])
   expect(saved.sequences[0].tracks).toMatchObject([
-    { kind: 'aiAudio', selectedId: speech.id, versions: [speech.id] },
-    { kind: 'aiAudio', muted: true, selectedId: second.id, versions: [first.id, second.id] },
+    { kind: 'audio', generations: [{ selectedId: speech.id, versions: [speech.id] }] },
+    { kind: 'audio', generations: [{ muted: true, selectedId: second.id, versions: [first.id, second.id] }] },
     { kind: 'audio', id: 'mix', clips: [{ assetId: second.id }] },
-    { kind: 'aiAudio', selectedId: foley.id, versions: [foley.id], cues: [{ at: 240, text: '收伞声' }] },
+    { kind: 'audio', generations: [{ selectedId: foley.id, versions: [foley.id], cues: [{ at: 240, text: '收伞声' }] }] },
     { kind: 'video', clips: [{ assetId: film.id }] }, { kind: 'audio', clips: [{ assetId: film.id }] }
   ])
   expect(saved.jobs[2].outputId).toBeUndefined()

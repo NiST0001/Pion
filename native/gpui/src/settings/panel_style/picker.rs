@@ -1,8 +1,9 @@
 //! Shared wiring for controlled P4 panel dropdowns. The panels own the choices and commits.
-use std::rc::Rc;
+use std::{cell::OnceCell, rc::Rc};
 
-use gpui::{AnyElement, Context, FocusHandle, Role, UniformListScrollHandle, ScrollStrategy, Window, uniform_list, div, prelude::*, px, rgb};
-use gpui_base::{Popup, Select, actions::{Cancel, SelectDown, SelectUp}};
+use gpui::{AnyElement, Context, Entity, EntityInputHandler, FocusHandle, Focusable, Role, Subscription,
+    UniformListScrollHandle, ScrollStrategy, Window, uniform_list, div, prelude::*, px, rgb};
+use gpui_base::{Popup, Select, actions::{Cancel, SelectDown, SelectUp}, input::{InputAccessibility, InputEvent, InputState}};
 
 use super::{PanelGlass, Projected, feedback, raised};
 use crate::theme::NativePalette;
@@ -26,17 +27,40 @@ pub struct PickerView<'a, K, V> {
     pub group: fn(&V) -> Option<&str>,
 }
 
+struct Search {
+    input: Entity<InputState>,
+    _subscription: Subscription,
+    matches: OnceCell<Option<Rc<[usize]>>>,
+}
+
+impl Search {
+    // Keep original indices so duplicate labels and provider groups stay exact.
+    fn indices<V>(&self, choices: &[PickerChoice<V>], group: fn(&V) -> Option<&str>, cx: &gpui::App) -> Option<Rc<[usize]>> {
+        self.matches.get_or_init(|| {
+            let query = self.input.read(cx).value().trim().to_lowercase();
+            if query.is_empty() { return None; }
+            let terms: Vec<_> = query.split_whitespace().collect();
+            Some(choices.iter().enumerate().filter_map(|(i, choice)| {
+                let label = choice.label.to_lowercase();
+                let provider = group(&choice.value).unwrap_or_default().to_lowercase().replace(' ', "");
+                terms.iter().all(|s| label.contains(s) || provider.contains(s)).then_some(i)
+            }).collect())
+        }).clone()
+    }
+}
+
 /// One open menu per panel, with a distinct trigger focus handle supplied by the caller.
 pub struct PanelPicker<K> {
     menu: Option<K>,
     generation: Rc<()>,
     highlighted: usize,
     scroll: UniformListScrollHandle,
+    search: Option<Search>,
 }
 
 impl<K> Default for PanelPicker<K> {
     fn default() -> Self {
-        Self { menu: None, generation: Rc::new(()), highlighted: 0, scroll: UniformListScrollHandle::default() }
+        Self { menu: None, generation: Rc::new(()), highlighted: 0, scroll: UniformListScrollHandle::default(), search: None }
     }
 }
 
@@ -75,8 +99,16 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
     /// Retire callbacks even when closed (e.g. when a panel swaps scopes or choices).
     pub fn retire(&mut self) {
         self.menu = None;
+        self.search = None;
+        self.choices_changed();
+    }
+
+    /// Keep the active search editor, but release callbacks for its previous results.
+    pub fn choices_changed(&mut self) {
         self.generation = Rc::new(());
         self.highlighted = 0;
+        self.scroll = UniformListScrollHandle::default();
+        if let Some(search) = &mut self.search { search.matches.take(); }
     }
 
     fn is_current(&self, generation: &Rc<()>) -> bool { Rc::ptr_eq(&self.generation, generation) }
@@ -85,11 +117,26 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
         self.menu = Some(kind);
         self.generation = generation;
         self.highlighted = 0;
+        self.scroll = UniformListScrollHandle::default();
+        self.search = None;
     }
 
     pub fn render<P: 'static, V: Clone + 'static>(
         &self,
         view: PickerView<'_, K, V>,
+        current: impl Fn(&mut P) -> Option<&mut Self> + 'static,
+        on_open: impl Fn(&mut P) + 'static,
+        choose: impl Fn(&mut P, V, &mut Context<P>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<P>,
+    ) -> AnyElement {
+        self.render_with_search(view, None, current, on_open, choose, window, cx)
+    }
+
+    pub fn render_with_search<P: 'static, V: Clone + 'static>(
+        &self,
+        view: PickerView<'_, K, V>,
+        placeholder: Option<&'static str>,
         // Return the live picker only while this render's business owner is still eligible.
         current: impl Fn(&mut P) -> Option<&mut Self> + 'static,
         on_open: impl Fn(&mut P) + 'static,
@@ -103,7 +150,10 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
         let open = enabled && self.is_open(kind);
         let focused = enabled && window.is_window_active()
             && window.last_input_was_keyboard() && focus.is_focused(window);
-        let count = choices.len();
+        let search = self.search.as_ref().filter(|_| open);
+        let indices = search.and_then(|s| s.indices(&choices, group, cx));
+        let count = indices.as_ref().map_or(choices.len(), |v| v.len());
+        let source = move |i: usize| indices.as_ref().map_or(i, |rows| rows[i]);
         let generation = self.generation.clone();
         // Select opens on Up/Down before bubbling that same action to the wrapper.
         // Let that action navigate the just-opened menu, without admitting an older popup.
@@ -111,14 +161,33 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
         let incarnation = Rc::as_ptr(&open_generation) as usize as u64;
         let owner: Rc<Owner<P, K>> = Rc::new(current);
         let mounted = Rc::new(OpenMenu { owner: owner.clone(), enabled, kind, generation: open_generation.clone() });
-        let change_open = Rc::new(cx.listener(move |panel, requested: &bool, _, cx| {
+        let trigger_focus = focus.clone();
+        let change_open = Rc::new(cx.listener(move |panel, requested: &bool, window, cx| {
             if !enabled { return; }
             let Some(state) = owner(panel).filter(|state| state.is_current(&generation)) else { return; };
             if *requested {
                 state.open(kind, open_generation.clone());
+                if let Some(hint) = placeholder {
+                    let input = cx.new(|cx| {
+                        let mut input = InputState::new(window, cx).placeholder(hint);
+                        input.set_accessibility(InputAccessibility::new(Some(Role::TextInput)).with_label(Some(hint.into())));
+                        input
+                    });
+                    let owner = owner.clone();
+                    let subscription = cx.subscribe(&input, move |panel, editor, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) && let Some(state) = owner(panel)
+                            && state.search.as_ref().is_some_and(|s| s.input == editor) {
+                            state.choices_changed();
+                            cx.notify();
+                        }
+                    });
+                    input.focus_handle(cx).focus(window, cx);
+                    state.search = Some(Search { input, _subscription: subscription, matches: OnceCell::new() });
+                }
                 on_open(panel);
             } else if state.is_open(kind) {
                 state.retire();
+                if placeholder.is_some() { trigger_focus.focus(window, cx); }
             } else { return; }
             cx.notify();
         }));
@@ -129,7 +198,10 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
         let (trigger, gain) = feedback(trigger, trigger_id, Rc::as_ptr(&self.generation) as usize as u64,
             enabled, palette, window, cx);
         let ink = rgb(if enabled { c.text } else { c.muted }).blend(rgb(c.accent).opacity(gain));
-        let trigger = raised(trigger, palette, c.surface, RADIUS, cx).text_color(ink)
+        let trigger = if placeholder.is_some() {
+            super::raised_with(trigger, palette, c.surface, RADIUS, cx.try_global::<PanelGlass>().map(|glass| glass.selection))
+        } else { raised(trigger, palette, c.surface, RADIUS, cx) };
+        let trigger = trigger.text_color(ink)
             .when(enabled, |d| d.cursor_pointer())
             .when(focused || open, |d| d.underline().text_color(rgb(c.accent)))
             .flex().items_center().gap_2()
@@ -142,38 +214,91 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
         let mut popup = Popup::new(id, trigger).offset(px(5.));
         let mut select = Select::new(id).open(open).disabled(!enabled).focus_handle(focus)
             .accessibility_label(title)
-            .on_open_change(move |open, window, cx| change_open(&open, window, cx));
+            .on_open_change({
+                let change_open = change_open.clone();
+                move |open, window, cx| change_open(&open, window, cx)
+            });
 
+        let navigate = Rc::new(cx.listener({
+            let mounted = mounted.clone();
+            move |panel, direction: &Direction, _, cx| {
+                let Some(state) = mounted.current(panel) else { return; };
+                if let Some(index) = next_index(state.highlighted, count, *direction) {
+                    state.highlighted = index;
+                    state.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
+            }
+        }));
         if open {
             // Mounted callbacks hold this generation until the popup's frame retires.
             let activate = Rc::new(cx.listener({
                 let choices = choices.clone();
                 let mounted = mounted.clone();
-                move |panel, index: &Option<usize>, _, cx| {
+                let source = source.clone();
+                let focus = focus.clone();
+                move |panel, index: &Option<usize>, window, cx| {
                     let Some(state) = mounted.current(panel) else { return; };
-                    if let Some(choice) = choices.get(index.unwrap_or(state.highlighted)) {
-                        choose(panel, choice.value.clone(), cx);
+                    let index = index.unwrap_or(state.highlighted);
+                    if index < count {
+                        choose(panel, choices[source(index)].value.clone(), cx);
+                        if placeholder.is_some() { focus.focus(window, cx); }
                     }
                 }
             }));
             let glass = cx.try_global::<PanelGlass>().filter(|_| !contrast)
                 .and_then(|factory| (factory.picker)(window, cx, MENU_RADIUS));
             let option = glass.as_ref().map(|g| g.option.clone());
-            let menu = div().id((gpui::ElementId::from(id), "menu")).role(Role::ListBox)
+            let mut menu = div().id((gpui::ElementId::from(id), "menu")).role(Role::ListBox)
                 .relative().p(px(6.)).rounded(px(MENU_RADIUS)).on_scroll(|_, _, cx| cx.stop_propagation())
                 .when(glass.is_none(), |d| d.bg(rgb(c.panel)))
                 .when(contrast, |d| d.border_1().border_color(rgb(c.border)))
                 .children(glass.map(|g| g.plate));
             let confirm = activate.clone();
             let highlighted = self.highlighted;
-            let grouped = choices.iter().take(2).any(|choice| group(&choice.value).is_some());
+            let grouped = search.is_some() || choices.iter().take(2).any(|choice| group(&choice.value).is_some());
+            let width = (window.viewport_size().width - px(48.)).clamp(px(1.), px(if grouped { 420. } else { 256. }));
+            if let Some(search) = search {
+                let input = search.input.clone();
+                let navigate = navigate.clone();
+                let activate = activate.clone();
+                let dismiss = change_open.clone();
+                let outside = mounted.clone();
+                let field = super::input_with(&input, palette, None)
+                    .children(option.as_ref().map(|glass| glass(RADIUS, 0.)));
+                menu = menu.flex().flex_col().gap_1().p(px(9.))
+                    .child(div().w(width).child(field))
+                    .on_mouse_down_out(cx.listener(move |panel, _: &gpui::MouseDownEvent, _, cx| {
+                        if let Some(state) = outside.current(panel) { state.retire(); cx.notify(); }
+                    }))
+                    .capture_key_down(move |event, window, cx| {
+                        let key = &event.keystroke;
+                        if key.modifiers.modified() || key.modifiers.shift || event.prefer_character_input
+                            || !matches!(key.key.as_str(), "up" | "down" | "enter" | "escape") { return; }
+                        cx.stop_propagation();
+                        if input.update(cx, |s, cx| s.marked_text_range(window, cx).is_some()) { return; }
+                        window.prevent_default();
+                        match key.key.as_str() {
+                            "up" => navigate(&Direction::Up, window, cx),
+                            "down" => navigate(&Direction::Down, window, cx),
+                            "enter" => activate(&None, window, cx),
+                            _ => dismiss(&false, window, cx),
+                        }
+                    });
+                if count == 0 {
+                    menu = menu.child(div().w(width).px_3().py_2().text_color(rgb(c.muted))
+                        .child(if choices.is_empty() { "暂无可选模型" } else { "没有匹配的模型" }));
+                }
+            }
             let rows = uniform_list((id, 1usize), count, move |range, window, cx| {
                 range.map(|index| {
-                    let choice = &choices[index];
-                    let heading = group(&choice.value).filter(|&name| index == 0 || group(&choices[index - 1].value) != Some(name));
-                    let key = gpui::ElementId::from((id, index + 2));
+                    let choice = &choices[source(index)];
+                    let heading = group(&choice.value).filter(|&name| placeholder.is_some() || index == 0
+                        || group(&choices[source(index - 1)].value) != Some(name));
+                    let key = gpui::ElementId::from((id, source(index) + 2));
                     let selected = highlighted == index;
                     let row = div().id(key.clone()).role(Role::ListBoxOption).aria_selected(selected).aria_label(choice.label.clone())
+                        .when_some(heading.filter(|_| placeholder.is_some()), |d, name| d.aria_description(name.to_owned()))
                         .relative().size_full().px_3().flex().flex_col().justify_center().rounded(px(RADIUS)).cursor_pointer()
                         .text_size(px(17.)).line_height(px(22.)).text_color(rgb(if selected { palette.selection_ink() } else { c.text }))
                         .when(selected, |d| d.underline());
@@ -187,21 +312,10 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                 }).collect()
             }).with_sizing_behavior(gpui::ListSizingBehavior::Infer)
                 .track_scroll(&self.scroll).max_h(px(240.)).rounded(px(RADIUS))
-                .w((window.viewport_size().width - px(48.)).clamp(px(1.), px(if grouped { 420. } else { 256. })));
-            popup = popup.content(menu.child(rows));
+                .w(width);
+            popup = popup.content(menu.when(count > 0 || search.is_none(), |menu| menu.child(rows)));
             select = select.on_confirm(move |window, cx| confirm(&None, window, cx));
         }
-        let navigate = Rc::new(cx.listener({
-            let mounted = mounted.clone();
-            move |panel, direction: &Direction, _, cx| {
-                let Some(state) = mounted.current(panel) else { return; };
-                if let Some(index) = next_index(state.highlighted, count, *direction) {
-                    state.highlighted = index;
-                    state.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
-                    cx.notify();
-                }
-            }
-        }));
         div().min_w_0().max_w_full().on_action({
             let navigate = navigate.clone();
             move |_: &SelectDown, window, cx| navigate(&Direction::Down, window, cx)
@@ -261,6 +375,71 @@ mod tests {
                 assert!((3..100).contains(&MEASURED.get()), "group probes: {}", MEASURED.get());
             }).unwrap();
             cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn searchable_picker_keeps_input_across_catalog_updates_and_commits_the_filtered_identity() {
+        use gpui::{AnyWindowHandle, App, KeyDownEvent, Keystroke, PlatformInput, WindowOptions};
+        struct Catalog {
+            picker: PanelPicker<()>,
+            focus: FocusHandle,
+            rows: Rc<[PickerChoice<usize>]>,
+            chosen: Option<usize>,
+        }
+        impl Render for Catalog {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.picker.render_with_search(PickerView {
+                    kind: (), id: "model-search", title: "主模型".into(), choices: self.rows.clone(),
+                    enabled: true, focus: &self.focus, palette: NativePalette::default(),
+                    group: |value| Some(if *value == 999 { "LM Studio" } else { "Provider" }),
+                }, Some("搜索模型"), |p| Some(&mut p.picker), |_| {}, |p, value, cx| {
+                    p.chosen = Some(value);
+                    p.picker.retire();
+                    cx.notify();
+                }, window, cx)
+            }
+        }
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            let view = cx.new(|cx| Catalog { picker: Default::default(), focus: cx.focus_handle(), chosen: None,
+                rows: (0..500).map(|i| PickerChoice { label: format!("model-{i}"), value: i }).collect() });
+            let win = cx.open_window(WindowOptions::default(), |window, cx|
+                cx.new(|cx| gpui_base::Root::new(view.clone(), window, cx))).unwrap();
+            let win = AnyWindowHandle::from(win);
+            let key = |name, cx: &mut App| win.update(cx, |_, window, cx| {
+                window.refresh(); window.draw(cx).clear(cx);
+                let keystroke = Keystroke::parse_with_os(name, cx.platform_info().os).unwrap();
+                window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false,
+                    prefer_character_input: false }), cx);
+            }).unwrap();
+            win.update(cx, |_, window, cx| view.read(cx).focus.clone().focus(window, cx)).unwrap();
+            key("enter", cx);
+            let input = view.read(cx).picker.search.as_ref().unwrap().input.clone();
+            win.update(cx, |_, window, cx| {
+                window.refresh(); window.draw(cx).clear(cx);
+                assert!(input.focus_handle(cx).is_focused(window));
+                input.update(cx, |s, cx| s.set_value("model-49 PROVIDER", window, cx));
+            }).unwrap();
+            key("down", cx);
+            assert_eq!(view.read(cx).picker.highlighted, 1);
+            view.update(cx, |p, cx| {
+                p.rows = std::iter::once(PickerChoice { label: "model-49".into(), value: 999 })
+                    .chain((0..500).map(|i| PickerChoice { label: format!("model-{i}"), value: i })).collect();
+                p.picker.choices_changed();
+                cx.notify();
+            });
+            assert_eq!(view.read(cx).picker.search.as_ref().unwrap().input, input);
+            key("down", cx);
+            key("enter", cx);
+            assert_eq!(view.read(cx).chosen, Some(490));
+            assert!(!view.read(cx).picker.is_open(()));
+            key("enter", cx);
+            assert!(view.read(cx).picker.search.as_ref().unwrap().input.read(cx).value().is_empty());
+            key("escape", cx);
+            assert!(!view.read(cx).picker.is_open(()));
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
         });
     }
 

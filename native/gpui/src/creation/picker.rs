@@ -1,35 +1,152 @@
-//! Project paths and asset imports share the window's file chooser and shutdown receipt.
+//! Project fields, relinking and multi-file imports share the window's native chooser.
 use super::*;
+use crate::controls::primary_activation;
 use crate::system::file_picker::{Picker, PickerOutcome, wait_for_selection};
 use std::path::PathBuf;
 
-pub(super) struct CreationPicker(pub(super) Picker);
+struct CreationPicker(Picker);
 impl gpui::Global for CreationPicker {}
+
+pub(super) enum Choose { Import, File(&'static str), Directory(&'static str) }
+pub(super) enum AssetImport { Picking(u64), Selected(Vec<PathBuf>) }
+type Editor = (&'static str, gpui::EntityId);
+
+fn chosen_path(paths: &[PathBuf]) -> Result<&str, &'static str> {
+    let [path] = paths else { return Err("请一次选择一个文件或目录"); };
+    path.to_str().ok_or("文件路径含无法显示的字符")
+}
 
 impl CreationPanel {
     pub(crate) fn install_asset_picker(picker: Picker, cx: &mut App) {
         cx.set_global(CreationPicker(picker));
     }
 
-    pub(super) fn receive_paths(
-        picker: Picker, id: u64, field: &'static str, editor: gpui::EntityId,
-        window: &mut Window, cx: &mut Context<Self>,
-        selected: impl FnOnce(&mut Self, &[PathBuf], &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(outcome) = wait_for_selection(&picker, id).await else { return; };
-            let _ = this.update_in(cx, |this, window, cx| {
-                // The portal temporarily owns focus; match the original editor instead.
-                let current = this.fields.get(field).map(|input| input.entity_id())
-                    .or_else(|| this.bodies.get(field).map(|input| input.entity_id()));
-                if current != Some(editor) { return; }
-                match outcome {
-                    PickerOutcome::Selected(paths) => selected(this, &paths, window, cx),
-                    PickerOutcome::Unknown(message) => this.error = Some(message),
-                    PickerOutcome::Cancelled => {}
-                }
-                cx.notify();
-            });
-        }).detach();
+    pub(super) fn fill_path(&mut self, key: &str, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        match chosen_path(paths) {
+            Ok(path) => {
+                self.fields[key].update(cx, |input, cx| input.set_value(path.to_owned(), window, cx));
+                self.error = None;
+            }
+            Err(message) => self.error = Some(message.into()),
+        }
     }
+
+    pub(super) fn path_button(&self, choice: Choose, window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {
+        let picker = cx.try_global::<CreationPicker>().map(|p| p.0.clone());
+        let directory = matches!(choice, Choose::Directory(_));
+        let (id, title, editor) = match choice {
+            Choose::Import => ("import-assets".to_owned(), "导入素材", None),
+            Choose::File(key) | Choose::Directory(key) => (format!("choose-{key}"),
+                if directory { "选择目录…" } else { "选择文件…" }, Some((key, self.fields[key].entity_id()))),
+        };
+        style::action(id, title, self.ready() && picker.is_some(), self.wire.scope().epoch, self.palette, window, cx)
+            .when(editor.is_none(), |b| b.h(px(34.)).px(px(11.)).text_size(px(16.)).max_w_full())
+            .on_click(cx.listener(move |this, event, window, cx| {
+                let Some(picker) = picker.clone() else { return };
+                if !this.ready() || !primary_activation(event) || this.settings_composing(window, cx) { return; }
+                let id = if directory { picker.borrow_mut().start_directory(cx) } else { picker.borrow_mut().start(cx) };
+                let Some(id) = id else { return };
+                if editor.is_none() { this.import = Some(AssetImport::Picking(id)); }
+                cx.stop_propagation();
+                cx.spawn_in(window, async move |this, cx| {
+                    let Some(outcome) = wait_for_selection(&picker, id).await else { return };
+                    let _ = this.update_in(cx, |this, window, cx| this.picked_paths(id, editor, outcome, window, cx));
+                }).detach();
+                cx.notify();
+            }))
+    }
+
+    fn picked_paths(&mut self, id: u64, editor: Option<Editor>, outcome: PickerOutcome, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((key, owner)) = editor {
+            if self.fields.get(key).map(|f| f.entity_id()) != Some(owner) { return; }
+        } else if matches!(self.import, Some(AssetImport::Picking(ticket)) if ticket == id) {
+            self.import = None;
+        } else { return; }
+        match outcome {
+            PickerOutcome::Selected(paths) => match editor {
+                Some((key, _)) => self.fill_path(key, &paths, window, cx),
+                None => self.import = Some(AssetImport::Selected(paths)),
+            },
+            PickerOutcome::Unknown(message) => self.error = Some(message),
+            PickerOutcome::Cancelled => {}
+        }
+        cx.notify();
+    }
+
+    // The portal or external drag can still own input at selection time. Dispatch
+    // once from the next enabled visit; changing project or page clears the form.
+    pub(super) fn submit_import(&mut self, cx: &mut Context<Self>) {
+        if !self.ready() { return; }
+        let Some(AssetImport::Selected(paths)) = &self.import else { return };
+        if !paths.is_empty() {
+            // Preserve each path verbatim, including whitespace and line breaks.
+            match serde_json::to_value(paths) {
+                Ok(paths) => self.send("assets.import", json!({"paths": paths}), cx),
+                Err(_) => {
+                    self.error = Some("文件路径含无法显示的字符".into());
+                    cx.notify();
+                }
+            }
+        }
+        self.import = None;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn project_path_uses_one_exact_local_selection() {
+    let path = PathBuf::from("/目录 一/片.oneironproj");
+    assert_eq!(chosen_path(std::slice::from_ref(&path)), Ok("/目录 一/片.oneironproj"));
+    assert!(chosen_path(&[path.clone(), path]).is_err());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn multi_file_import_waits_for_input_and_stays_with_the_original_form() {
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let panel = cx.new(|_| {
+            let mut p = CreationPanel::new(Default::default());
+            p.wire.set_scope(BusinessScope { target: None, epoch: 1, selection: 1, active: true });
+            p.settings = json!({"installed":true,"enabled":true});
+            p.data = json!({"project":{"id":"p","revision":4,"name":"剪辑","assets":[]}});
+            p.page = CreationPage::Assets;
+            p
+        });
+        let win = cx.open_window(Default::default(), |window, cx| {
+            cx.new(|cx| gpui_base::Root::new(panel.clone(), window, cx))
+        }).unwrap();
+        let win = gpui::AnyWindowHandle::from(win);
+        let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = requests.clone();
+        let _sub = cx.subscribe(&panel, move |_, req: &BusinessRequest, _| sink.borrow_mut().push(req.clone()));
+        let paths = ["/目录 一/镜头.mov", "/目录 一/海浪\n原声.wav"];
+        let selection = || PickerOutcome::Selected(paths.map(PathBuf::from).to_vec());
+        let draw = |cx: &mut App| win.update(cx, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        }).unwrap();
+        win.update(cx, |_, window, cx| panel.update(cx, |p, cx| {
+            p.import = Some(AssetImport::Picking(1));
+            p.picked_paths(1, None, PickerOutcome::Cancelled, window, cx);
+            assert!(p.import.is_none());
+            p.import = Some(AssetImport::Picking(2));
+            p.clear_form();
+            p.picked_paths(2, None, selection(), window, cx);
+            assert!(p.import.is_none());
+            p.import = Some(AssetImport::Picking(3));
+            p.picked_paths(3, None, selection(), window, cx);
+        })).unwrap();
+        draw(cx);
+        assert!(requests.borrow().is_empty());
+        panel.update(cx, |p, cx| p.set_input_enabled(true, cx));
+        draw(cx);
+        let request = requests.borrow_mut().pop().unwrap();
+        assert_eq!(request.params["operation"], "assets.import");
+        assert_eq!(request.params["args"], json!({"projectId":"p","revision":4,"paths":paths}));
+        panel.update(cx, |p, cx| p.rejected(request.ticket, cx));
+        draw(cx);
+        assert!(requests.borrow().is_empty() && panel.read(cx).bodies.is_empty());
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
 }

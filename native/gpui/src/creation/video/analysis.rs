@@ -181,7 +181,7 @@ impl CreationPanel {
             last["frame"], last["x"], last["y"]));
         let Some((track, clip)) = find(&seq["tracks"], &self.video.track).filter(|t| !audio(t) && !ai(t))
             .and_then(|t| Some((t, clip_at(t, first)?))) else {
-            return bar.child("请选择在跟踪起点有片段的图像或视频轨。");
+            return bar.child("请选择跟踪起点处的视频或图片片段。");
         };
         if track["locked"] == true { return bar.child("请先解锁目标轨道。"); }
         let count = motion.partition_point(|m| frame(&m["frame"]) < end(clip));

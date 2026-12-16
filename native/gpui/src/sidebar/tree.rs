@@ -1,5 +1,5 @@
 //! In-memory preview tree and host-supplied session projection.
-use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{HashMap, HashSet}, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, cmp::{Ordering, Reverse}, collections::{HashMap, HashSet}, rc::Rc};
 use super::{organizer::SidebarOrganizerProjection, session_list::row_band::RowPlan};
 
 mod catalog;
@@ -12,6 +12,7 @@ use gpui::SharedString;
 use crate::child_sessions::{ChildSessions, Key as ChildKey, Label as ChildLabel};
 use pion_native_dev::conversation_state::ConversationTarget;
 use pion_native_dev::draft_persistence::{new_local_id, uuid_v4};
+use pion_native_dev::p7_display::NewSessionPosition;
 use pion_ui::animation::Disclosure;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -153,18 +154,19 @@ struct BackendProject {
     organizer: Option<SidebarOrganizerProjection>,
 }
 
-impl BackendProject {
-    fn local_draft(&mut self, route: &str) -> Option<&mut Session> {
-        if !route.strip_prefix(DRAFT_PREFIX).is_some_and(uuid_v4) { return None; }
-        let key = SessionKey::Backend { project: self.project.clone(), route: route.into() };
-        if let Some(i) = self.drafts.iter().position(|draft| draft.key == key) {
-            return Some(&mut self.drafts[i]);
-        }
-        self.next_draft = self.next_draft.checked_add(1)?;
-        let name = format!("新会话 {}", self.next_draft).into();
-        self.drafts.push(Session { key, name });
-        self.drafts.last_mut()
-    }
+// The UUID survives first send, even when discovery replaces the entire list.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SiblingOrder {
+    Top(Reverse<u64>),
+    Ranked(u64),
+    Natural,
+    Bottom(u64),
+}
+
+#[derive(Default)]
+struct DraftSlots {
+    next: u64,
+    routes: HashMap<Rc<str>, SiblingOrder>,
 }
 
 pub struct Tree {
@@ -172,6 +174,8 @@ pub struct Tree {
     folds: layout::PendingFolds,
     projects: Vec<Project>,
     backend: Option<BackendProject>,
+    pub(super) new_session_position: NewSessionPosition,
+    draft_slots: HashMap<Rc<str>, DraftSlots>,
     catalog: Option<CatalogTree>,
     display_organizers: HashMap<String, Rc<SidebarOrganizerProjection>>,
     backend_interactive: bool,
@@ -211,6 +215,7 @@ impl Tree {
         let disclosures = [NodeKey::Project("/demo/pion"), NodeKey::Branch(cwd)]
             .into_iter().map(|key| (key, Disclosure::new(true))).collect();
         Self { layout: SidebarLayout::default(), folds: Default::default(), projects, backend: None, catalog: None, display_organizers: HashMap::new(),
+            new_session_position: Default::default(), draft_slots: HashMap::new(),
             child_labels: Rc::default(), children: HashMap::new(), selected_child: None,
             backend_interactive: true, disclosures, selected: None, multi: HashSet::new(), next_draft: 0,
             favorites: HashSet::new(), archived: HashSet::new(), filter: Default::default(), sort: Default::default(), running_paths: None,
@@ -345,19 +350,39 @@ impl Tree {
         !self.is_backend() || (self.backend_interactive && self.backend_project().is_some_and(|cwd| !cwd.is_empty()))
     }
 
+    fn local_draft(&mut self, route: &str) -> Option<SessionKey> {
+        if !route.strip_prefix(DRAFT_PREFIX).is_some_and(uuid_v4) { return None; }
+        let backend = self.backend.as_mut()?;
+        let project = backend.project.clone();
+        let route: Rc<str> = route.into();
+        let key = SessionKey::Backend { project: project.clone(), route: route.clone() };
+        if backend.drafts.iter().any(|draft| draft.key == key) { return Some(key); }
+        backend.next_draft = backend.next_draft.checked_add(1)?;
+        let name = format!("新会话 {}", backend.next_draft).into();
+        backend.drafts.push(Session { key: key.clone(), name });
+        let slots = self.draft_slots.entry(project).or_default();
+        slots.routes.entry(route).or_insert_with(|| {
+            slots.next += 1;
+            match self.new_session_position {
+                NewSessionPosition::Top => SiblingOrder::Top(Reverse(slots.next)),
+                NewSessionPosition::Bottom => SiblingOrder::Bottom(slots.next),
+            }
+        });
+        self.invalidate_rows();
+        Some(key)
+    }
+
     pub(super) fn new_draft(&mut self) -> Option<SessionKey> {
         if !self.can_new_draft() { return None; }
-        if let Some(backend) = self.backend.as_mut() {
-            let id = new_local_id()?;
-            let key = backend.local_draft(&format!("{DRAFT_PREFIX}{id}"))?.key.clone();
+        if let Some(backend) = &self.backend {
             let cwd = backend.project.clone();
+            let key = self.local_draft(&format!("{DRAFT_PREFIX}{}", new_local_id()?))?;
             let registered_root = self.catalog.as_ref().and_then(|catalog| catalog.worktrees.get(&cwd)).map(|branch| branch.root.clone());
             let root = NodeKey::BackendProject(registered_root.clone().unwrap_or_else(|| cwd.clone()));
             self.disclosures.entry(root).or_insert_with(|| Disclosure::new(true)).set_open(true, true);
             if self.catalog.is_some() {
                 self.disclosures.entry(NodeKey::BackendBranch(cwd)).or_insert_with(|| Disclosure::new(true)).set_open(true, true);
             }
-            self.invalidate_rows();
             return Some(key);
         }
 
@@ -366,7 +391,10 @@ impl Tree {
         let session = Session { key: key.clone(), name: format!("新会话 {id}").into() };
         let main = self.projects.iter_mut().flat_map(|project| &mut project.branches)
             .find(|branch| branch.cwd == MAIN_CWD)?;
-        main.sessions.push(session);
+        match self.new_session_position {
+            NewSessionPosition::Top => main.sessions.insert(0, session),
+            NewSessionPosition::Bottom => main.sessions.push(session),
+        }
         // Explicit creation reveals the main branch; ordinary search never edits folds.
         for group in [NodeKey::Project(MAIN_CWD), NodeKey::Branch(MAIN_CWD)] {
             self.disclosures.entry(group).or_insert_with(|| Disclosure::new(false)).set_open(true, true);
@@ -385,6 +413,9 @@ impl Tree {
         let Some(backend) = self.backend.as_mut().filter(|b| b.project.as_ref() == cwd) else { return false; };
         let before = backend.drafts.len();
         backend.drafts.retain(|draft| !matches!(&draft.key, SessionKey::Backend { route, .. } if routes.contains(route.as_ref())));
+        if let Some(slots) = self.draft_slots.get_mut(cwd) {
+            for route in routes { slots.routes.remove(route.as_str()); }
+        }
         if backend.drafts.len() == before { return false; }
         self.retire_missing_selection();
         self.invalidate_rows();
@@ -392,13 +423,11 @@ impl Tree {
     }
 
     pub(super) fn merge_backend_local_drafts(&mut self, routes: &[String]) {
-        let Some(backend) = &mut self.backend else { return; };
-        let before = backend.drafts.len();
-        let saved = self.catalog.as_ref().and_then(|catalog| catalog.worktrees.get(&backend.project));
+        let Some(cwd) = self.backend.as_ref().map(|b| b.project.clone()) else { return; };
         for route in routes {
-            if saved.is_none_or(|b| !b.entries.contains_key(route.as_str())) { backend.local_draft(route); }
+            let saved = self.catalog.as_ref().and_then(|catalog| catalog.worktrees.get(&cwd));
+            if saved.is_none_or(|b| !b.entries.contains_key(route.as_str())) { self.local_draft(route); }
         }
-        if backend.drafts.len() != before { self.invalidate_rows(); }
     }
 
     pub(super) fn recent(&self) -> Vec<&Session> {
@@ -683,8 +712,9 @@ impl Tree {
         let active = self.backend.as_ref().filter(|b| &b.project == cwd);
         let sessions = branch.into_iter().flat_map(|b| &b.sessions)
             .chain(active.into_iter().flat_map(|b| b.pending.iter().chain(&b.drafts)));
-        let Some(layout) = self.display_organizers.get(cwd.as_ref()).map(|p| &p.layout)
-            .filter(|l| !l.folders.is_empty() || !l.placements.is_empty()) else {
+        let slots = self.draft_slots.get(cwd);
+        let layout = self.display_organizers.get(cwd.as_ref()).map(|p| &p.layout);
+        if slots.is_none() && layout.is_none_or(|l| l.folders.is_empty() && l.placements.is_empty()) {
             if self.sort == SessionSort::Manual {
                 self.append_sessions(rows, sessions, depth, in_target, query);
             } else {
@@ -693,22 +723,31 @@ impl Tree {
                 self.append_sessions(rows, saved.into_iter().chain(drafts), depth, in_target, query);
             }
             return;
-        };
-        use super::organizer::OrganizerFolder;
+        }
+        use super::organizer::{OrganizerFolder, OrganizerLayout};
+        let empty = OrganizerLayout::default();
+        let layout = layout.unwrap_or(&empty);
         enum Child<'a> { Session(&'a Session), Folder(&'a OrganizerFolder) }
         enum Walk<'a> { Child(&'a Child<'a>, usize, bool), Finish(usize) }
         let ids: HashSet<_> = layout.folders.iter().map(|folder| folder.id.as_str()).collect();
-        let mut groups: HashMap<Option<&str>, Vec<(Option<u64>, Child<'_>)>> = HashMap::new();
+        let mut groups: HashMap<Option<&str>, Vec<(SiblingOrder, Child<'_>)>> = HashMap::new();
         for session in sessions {
             let placement = self.display_path(&session.key).and_then(|path| layout.placements.get(path));
             let parent = placement.and_then(|p| p.folder.as_deref()).filter(|id| ids.contains(id));
-            groups.entry(parent).or_default().push((placement.and_then(|p| p.order), Child::Session(session)));
+            let order = match (&session.key, parent, placement.and_then(|p| p.order)) {
+                (_, _, Some(rank)) => SiblingOrder::Ranked(rank),
+                (SessionKey::Backend { route, .. }, None, None) if route.starts_with(DRAFT_PREFIX) =>
+                    slots.and_then(|s| s.routes.get(route)).copied().unwrap_or(SiblingOrder::Natural),
+                _ => SiblingOrder::Natural,
+            };
+            groups.entry(parent).or_default().push((order, Child::Session(session)));
         }
         for folder in &layout.folders {
-            groups.entry(folder.parent.as_deref()).or_default().push((folder.order, Child::Folder(folder)));
+            let order = folder.order.map_or(SiblingOrder::Natural, SiblingOrder::Ranked);
+            groups.entry(folder.parent.as_deref()).or_default().push((order, Child::Folder(folder)));
         }
         for siblings in groups.values_mut() {
-            siblings.sort_by_key(|(rank, _)| rank.unwrap_or(u64::MAX));
+            siblings.sort_by_key(|(order, _)| *order);
             if self.sort == SessionSort::Manual { continue; }
             // Sort saved siblings into their existing session slots. Folder and
             // draft placement, including mixed rank layouts, stays untouched.
@@ -976,7 +1015,7 @@ mod tests {
         let second = "local-draft:12345678-1234-4abc-9def-1234567890ab";
         let mut tree = Tree::demo();
         tree.set_backend_sessions("workspace", vec![]);
-        let key = tree.backend.as_mut().unwrap().local_draft(first).unwrap().key.clone();
+        let key = tree.local_draft(first).unwrap();
         tree.select(key.clone());
         tree.toggle(NodeKey::BackendProject(Rc::from("workspace")));
 

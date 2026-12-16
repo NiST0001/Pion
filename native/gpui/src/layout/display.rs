@@ -39,10 +39,14 @@ pub struct Visibility {
     pub projects: Option<bool>, pub chat: Option<bool>, pub review: Option<bool>,
     pub terminal: Option<bool>, pub git_commit_tree: Option<bool>,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NewSessionPosition { #[default] Top, Bottom }
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Preferences {
     pub show_duration: Option<bool>, pub show_cost: Option<bool>, pub history_nav_gap: Option<f64>,
     pub history_nav_max_visible: Option<u64>, pub session_preview_density: Option<String>,
+    pub new_session_position: NewSessionPosition,
 }
 /// Session rows contain a title followed by an optional existing preview. No timestamp is inferred.
 pub fn preview_text(text: &str, density: Option<&str>) -> String {
@@ -86,8 +90,14 @@ impl Metadata {
             if seen.len() != PANELS.len() { return Err("display missing panel"); } Some(node)
         };
         let p = &v["preferences"];
-        if !optional_keys(p, &["showDuration", "showCost", "historyNavGap", "historyNavMaxVisible", "sessionPreviewDensity"]) { return Err("display preferences"); }
+        if !optional_keys(p, &["showDuration", "showCost", "historyNavGap", "historyNavMaxVisible", "sessionPreviewDensity", "newSessionPosition"]) { return Err("display preferences"); }
         let preferences = Preferences {
+            new_session_position: match p.get("newSessionPosition") {
+                None => NewSessionPosition::default(),
+                Some(v) if v == "top" => NewSessionPosition::Top,
+                Some(v) if v == "bottom" => NewSessionPosition::Bottom,
+                _ => return Err("display new session position"),
+            },
             show_duration: boolean(p, "showDuration")?, show_cost: boolean(p, "showCost")?,
             history_nav_gap: p.get("historyNavGap").map(|v| v.as_f64().filter(|n| n.is_finite() && (1.0..=16.0).contains(n)).ok_or("display gap")).transpose()?,
             history_nav_max_visible: p.get("historyNavMaxVisible").map(|v| count(v).and_then(|n| if (8..=120).contains(&n) { Ok(n) } else { Err("display navigation count") })).transpose()?,
@@ -113,7 +123,7 @@ impl Metadata {
             .filter(|item| !adopted || item.as_str() != "layout-metadata-only").cloned().collect();
         if !adopted && self.layout.is_some() { retained.push("layout：多分栏树、顺序、比例（完整保源）".into()); }
         if self.theme_id.is_some() && self.palette().is_none() { retained.push("themeId".into()); }
-        if !adopted && self.preferences != Preferences::default() { retained.push("preferences：时间/费用/导航/预览密度".into()); }
+        if !adopted && self.preferences != Preferences::default() { retained.push("preferences：时间/费用/导航/预览密度/新会话位置".into()); }
         if !adopted && (self.visibility.review.is_some() || self.visibility.git_commit_tree.is_some()) {
             retained.push("review/gitCommitTree：独立几何与可见性保源".into());
         }

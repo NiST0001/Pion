@@ -83,7 +83,7 @@ function tracker(width: number, height: number, region: Region) {
  * Motion is relative to the first box, in sequence pixels. No edit or media path leaves this read. */
 export async function analyzeFrames(open: OpenProject, args: Record<string, unknown>) {
   const sequence = open.project.sequences.find(s => s.id === args.sequenceId)
-  if (!sequence) throw new Error('请选择短片')
+  if (!sequence) throw new Error('请选择视频')
   const { width, height, id: sequenceId } = sequence
   const frame = args.frame as number, end = args.end as number
   if (!Number.isSafeInteger(frame) || frame < 0) throw new Error('分析起点须为非负整数帧')

@@ -346,7 +346,7 @@ fn shared_picker_keeps_a_fixed_plate_and_mounts_only_visible_deferred_options() 
                 let rows: Vec<_> = f.surfaces.iter().filter(|(_, l)| *l == SurfaceLevel::PopupRaised).collect();
                 assert!((2..=7).contains(&rows.len()), "{rows:?}");
                 assert!(rows.iter().all(|(row, _)| plate.contains(&face_bounds(*row).center())));
-                assert!(f.poses.iter().all(|(_, p)| *p == GlassPose::default().selection_card()));
+                assert!(f.poses.iter().all(|(_, p)| *p == GlassPose::default().picker()));
                 face_bounds(rows[0].0).center()
             };
             click(first, window, cx);

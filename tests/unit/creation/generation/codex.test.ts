@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import * as transport from '../../../../src/main/agent/codex-image-transport'
-import { runCodex } from '../../../../src/main/creation/codex'
+import { runCodex } from '../../../../src/main/creation/providers/codex'
 import type { GenerationJob, OpenProject } from '../../../../src/shared/creation'
 import { makeStaticPng } from '../../../fixtures/static-png'
 

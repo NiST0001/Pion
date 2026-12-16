@@ -1,4 +1,7 @@
 import type { CreationProject, Director, EntityRef, GenerationInput, Keyframe, Shot, Track } from '../../shared/creation'
+import { subject } from './lanes'
+import { videoRatio } from './providers/evolink/catalog'
+import { inheritedRatio } from './providers/options'
 import { mentions, resolveEntity } from './entities'
 import { framesToSeconds, modelDurations, secondsToFrames, shotPlan } from './timeline'
 
@@ -28,14 +31,15 @@ function aspectRatio(width: number, height: number): string {
   return `${width / a}:${height / a}`
 }
 
-/** Compile one local track into one draft. Only the final project resolver expands visual descriptions and media. */
+/** Compile one generation clip into one request. Only the final project resolver expands visual descriptions and media. */
 export function compileTrack(project: CreationProject, sequenceId: string, trackId: string): GenerationInput {
   const sequence = project.sequences.find(item => item.id === sequenceId)
-  if (!sequence) throw new Error('找不到短片')
-  const track = sequence.tracks.find(item => item.id === trackId)
-  if (!track || (track.kind !== 'aiVideo' && track.kind !== 'aiAudio')) throw new Error('请选择 AI 视频轨或 AI 音频轨')
+  if (!sequence) throw new Error('找不到视频')
+  const track = subject(sequence, trackId)
+  if (!track || (track.kind !== 'aiVideo' && track.kind !== 'aiAudio')) throw new Error('请选择视频或音频生成片段')
 
   const video = track.kind === 'aiVideo'
+  const provider: GenerationInput['provider'] = video ? track.provider ?? 'jimeng-novel' : 'local'
   const mode = track.mode ?? (video ? 'references' : 'music')
   const time = (frame: number) => `${Number(framesToSeconds(sequence, frame).toFixed(6))}s`
   const refs = new Map<string, { ref: EntityRef; name: string; voice?: string }>()
@@ -50,12 +54,14 @@ export function compileTrack(project: CreationProject, sequenceId: string, track
   }
   const assets = new Map(project.assets.map(asset => [asset.id, asset.kind]))
   const selected = new Map<string, string>()
+  const counts = { image: 0, video: 0, audio: 0 }
   const reference = (assetId: string) => {
     const previous = selected.get(assetId)
     if (previous) return previous
-    const kind = assets.get(assetId)
+    const kind = assets.get(assetId) ?? 'image'
     const label = kind === 'audio' ? '参考音频' : kind === 'video' ? '参考视频' : '参考图'
-    const title = mode === 'animatic' ? '参考视频画面' : `${label} ${selected.size + 1}`
+    const index = ++counts[kind]
+    const title = mode === 'animatic' ? '参考视频画面' : provider === 'evolink' ? `@${kind}${index}` : `${label} ${index}`
     selected.set(assetId, title)
     return title
   }
@@ -68,7 +74,7 @@ export function compileTrack(project: CreationProject, sequenceId: string, track
     if (video) {
       const parents = [shot?.entities, director.entities]
       for (const [i, text] of parts.entries()) {
-        parts[i] = mentions(project, { prompt: text, entities, parents }, entityRef, ref => `@${entityRef(ref).name}`)
+        parts[i] = mentions(project, { prompt: text, entities, parents, materialTags: provider === 'evolink' }, entityRef, ref => `@${entityRef(ref).name}`)
       }
     }
     for (const ref of entities) {
@@ -81,9 +87,9 @@ export function compileTrack(project: CreationProject, sequenceId: string, track
     if (mode === 'references') for (const id of assetIds) if (id !== frame?.assetId) materials.add(id)
     return [...Array.from(materials, reference), ...parts].filter(Boolean).join('；')
   }
-  const lines = [`整轨 [${time(track.duration)}，${track.duration} 帧]：${describe(director)}`]
+  const lines = [`片段 [${time(track.duration)}，${track.duration} 帧]：${describe(director)}`]
   const base = () => ({
-    provider: 'dreamina' as const, mode, sequenceId, trackId,
+    provider, mode, sequenceId, trackId,
     duration: modelDurations(track)
       ?.find(seconds => secondsToFrames(sequence, seconds) === track.duration) ?? framesToSeconds(sequence, track.duration),
     prompt: lines.join('\n'), entities: Array.from(refs.values(), item => item.ref), assetIds: [...selected.keys()]
@@ -96,7 +102,11 @@ export function compileTrack(project: CreationProject, sequenceId: string, track
         if (notes) lines.push(`  关键帧 [${time(frame.at)}]：${notes}`)
       }
     })
-    return { ...base(), kind: 'video', model: track.model, ratio: aspectRatio(sequence.width, sequence.height), resolution: track.resolution }
+    const aspect = aspectRatio(sequence.width, sequence.height)
+    const ratio = track.ratio ?? (provider === 'evolink' ? videoRatio(track.model, aspect, track.resolution)
+      : inheritedRatio(track.modelSpec?.ratios, aspect))
+    return { ...base(), kind: 'video', model: track.model, ratio,
+      resolution: track.resolution, seed: track.seed, generateAudio: track.generateAudio, options: track.options }
   }
 
   // Resolve speaker tags in their own cue. The shared TTS projection strips tags without appending
@@ -151,7 +161,7 @@ export function compileTrack(project: CreationProject, sequenceId: string, track
     script.push(speaker.text)
     for (const name of speaker.voices) voices.add(name)
   }
-  if (voices.size > 1) throw new Error('即梦配音每次只支持一种音色，请统一音色或将不同角色分轨')
+  if (voices.size > 1) throw new Error('每段配音只支持一种音色，请统一音色或将不同角色分成多个片段')
   const request = base()
   const [voice] = voices
   // The final resolver infers a voice from a sole reference. A silent marker must never cast the dialogue.

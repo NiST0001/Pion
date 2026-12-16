@@ -59,7 +59,7 @@ export async function captionFile(sequence: Sequence, op: 'captions.import' | 'c
     sequence.updatedAt = Date.now()
     return
   }
-  if (!sequence.captions?.length) throw new Error('短片中暂无字幕')
+  if (!sequence.captions?.length) throw new Error('视频中暂无字幕')
   const cues = sequence.captions.toSorted((a, b) => a.start - b.start).map(({ start, duration, text }, index) => {
     const timing = `${timecode(sequence, start, vtt)} --> ${timecode(sequence, start + duration, vtt)}`
     // Prefix otherwise blank lines with one non-breaking space so they stay inside the cue.

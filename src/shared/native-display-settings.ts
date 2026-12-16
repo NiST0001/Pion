@@ -7,8 +7,9 @@ export type NativeDisplayUnsupported = 'layout-metadata-only' | 'legacy-reading-
 export interface NativeDisplayPreferences {
   showDuration?: boolean; showCost?: boolean; historyNavGap?: number; historyNavMaxVisible?: number
   sessionPreviewDensity?: 'compact' | 'comfortable' | 'detailed'
+  newSessionPosition?: 'top' | 'bottom'
 }
-const preferenceKeys = ['showDuration', 'showCost', 'historyNavGap', 'historyNavMaxVisible', 'sessionPreviewDensity'] as const
+const preferenceKeys = ['showDuration', 'showCost', 'historyNavGap', 'historyNavMaxVisible', 'sessionPreviewDensity', 'newSessionPosition'] as const
 
 /** Native edits stay separate from the immutable renderer import. Unknown stored
  * extension fields are retained privately and omitted from the display response. */
@@ -21,6 +22,7 @@ export function parseNativeDisplayPreferencesOverride(raw: unknown): NativeDispl
     const valid = key === 'showDuration' || key === 'showCost' ? typeof field === 'boolean'
       : key === 'historyNavGap' ? typeof field === 'number' && Number.isFinite(field) && field >= 1 && field <= 16
       : key === 'historyNavMaxVisible' ? typeof field === 'number' && Number.isInteger(field) && field >= 8 && field <= 120
+      : key === 'newSessionPosition' ? field === 'top' || field === 'bottom'
       : typeof field === 'string' && ['compact', 'comfortable', 'detailed'].includes(field)
     if (!valid) throw new Error('Invalid display preference field')
     Object.assign(preferences, { [key]: field })

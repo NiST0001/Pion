@@ -7,7 +7,7 @@ fn edit_reference(track: &mut Value, key: &str, edit: ReferenceEdit<'_>) -> Resu
     editable(track)?;
     let source = find(&track["frames"], key).ok_or("关键帧已移除或已裁去")?;
     let from = frame(&source["at"]);
-    if !(0..duration(track)).contains(&from) { return Err("关键帧已在轨外，请先恢复轨道长度".into()); }
+    if !(0..duration(track)).contains(&from) { return Err("关键帧已在片段外，请先恢复片段长度".into()); }
     match edit {
         ReferenceEdit::ReplaceWith(image) => {
             if source["assetId"] == image { return Err("关键帧已使用这张图片".into()); }
@@ -44,7 +44,8 @@ impl CreationPanel {
         for seq in rows(&self.data["project"]["sequences"]) {
             let sequence = id(seq);
             let cursor = self.video.stored_cursor(&self.data, sequence);
-            for track in rows(&seq["tracks"]).iter().filter(|t| kind(t) == "aiVideo" && t["locked"] != true) {
+            for track in rows(&seq["tracks"]).iter().filter(|t| t["locked"] != true)
+                .flat_map(|t| rows(&t["generations"])).filter(|g| kind(g) == "aiVideo") {
                 let at = if contains(track, cursor) { cursor } else { start(track) };
                 let replace = rows(&track["frames"]).iter().any(|f| frame(&f["at"]) == at - start(track));
                 let verb = if replace { "替换" } else { "放入" };
@@ -59,7 +60,7 @@ impl CreationPanel {
                 found = true;
             }
         }
-        if !found { bar = bar.child(style::settings_hint("请先在视频页新建或解锁 AI 视频轨。", self.palette)); }
+        if !found { bar = bar.child(style::settings_hint("请先在视频页添加视频生成片段，或解锁所在轨道。", self.palette)); }
         bar
     }
 

@@ -30,7 +30,7 @@ fn picture_start(seq: &Value, origin: i64, length: i64, at: i64, cuts: bool) -> 
             if (0..duration(clip)).contains(&local) { offer(start(clip) + local); }
         }
     }
-    let storyboards = tracks.iter().filter(|t| kind(t) == "aiVideo");
+    let storyboards = tracks.iter().flat_map(|t| std::iter::once(t).chain(rows(&t["generations"]))).filter(|t| kind(t) == "aiVideo");
     for block in storyboards.chain(rows(&seq["compositions"])) {
         if cuts {
             offer(start(block));
@@ -48,8 +48,8 @@ fn picture_start(seq: &Value, origin: i64, length: i64, at: i64, cuts: bool) -> 
 impl CreationPanel {
     // Read pending positions too: two adjacent cues can be adjusted before one Save.
     fn cue_time(&self, cue_id: &str, align: Align, cx: &App) -> Result<i64, String> {
-        let seq = self.sequence().ok_or("请选择短片")?;
-        let track = find(&seq["tracks"], &self.video.track).ok_or("请选择轨道")?;
+        let seq = self.sequence().ok_or("请选择视频")?;
+        let track = subject(seq, &self.video.track).ok_or("请选择音频片段")?;
         let read = |subject: &Value, field: &str| -> Result<i64, String> {
             let key = format!("{}{field}", self.prop_prefix(subject));
             if !self.fields.contains_key(&key) { return Ok(frame(&subject[field])); }
@@ -57,7 +57,7 @@ impl CreationPanel {
         };
         let at = read(find(&track["cues"], cue_id).ok_or("请选择音频标记")?, "at")?;
         let mut end = read(track, "duration")?;
-        if !(0..end).contains(&at) { return Err("请将起点移到轨内".into()); }
+        if !(0..end).contains(&at) { return Err("请将起点移到片段内".into()); }
         match align {
             Align::Second => {
                 let second = (at as f64 / fps(seq)).round();
@@ -74,7 +74,7 @@ impl CreationPanel {
             Align::Cut | Align::Keyframe => {
                 let cuts = align == Align::Cut;
                 picture_start(seq, read(track, "start")?, end, at, cuts).ok_or_else(|| {
-                    if cuts { "轨内没有画面切点" } else { "轨内没有画面关键帧" }.into()
+                    if cuts { "段内没有画面切点" } else { "段内没有画面关键帧" }.into()
                 })
             }
         }
@@ -86,7 +86,7 @@ impl CreationPanel {
             "tts" => (&["配音者", "语速", "情绪", "停顿"],
                 "指定音色优先，其次用所选实体或配音者的 @名称·变体。语速、情绪和停顿只记在本地。"),
             "sfx" => (&["位置", "强度"], "音效与环境声仅在本地编排。起点可吸附到最近的画面切点或关键帧，再逐帧微调。"),
-            _ => (&["曲风", "乐器", "节奏", "转折"], "确认询价时，分段时间与字段随提示词发送，仅作文字引导。"),
+            _ => (&["曲风", "乐器", "节奏", "转折"], "按分段时间和字段编排本地音乐。"),
         };
         let mut bar = style::actions().gap_1();
         for &name in names {
@@ -103,6 +103,7 @@ impl CreationPanel {
                         this.bodies[&format!("{key}value-{i}")].focus_handle(cx).focus(window, cx);
                     } else {
                         list(&mut this.form[&key], "slots").push(json!([name, ""]));
+                        this.property_changed(cx);
                     }
                     cx.stop_propagation();
                     cx.notify();
@@ -123,6 +124,7 @@ impl CreationPanel {
                         Ok(value) => {
                             this.error = None;
                             this.fields[&key].update(cx, |input, cx| input.set_value(value.to_string(), window, cx));
+                            this.property_changed(cx);
                         }
                         Err(error) => this.error = Some(error),
                     }

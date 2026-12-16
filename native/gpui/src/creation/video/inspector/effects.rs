@@ -1,11 +1,14 @@
-//! Clip-local drafts share Save with the other inspector fields. Key positions
+//! Clip-local drafts share autosave with the other inspector fields. Key positions
 //! stay in source frames across trims; effect inputs follow their slot on reorder.
 use super::*;
 
 pub(super) const VISUAL: &[(&str, &str)] = &[
     ("x", "水平"), ("y", "垂直"), ("scale", "缩放"), ("rotation", "旋转角度"), ("opacity", "不透明度"),
 ];
-const EFFECTS: &[(&str, &str, f64)] = &[
+#[derive(Clone, Copy)]
+pub(in crate::creation::video) enum EffectAction { Add(&'static str, f64), Denoise, Edit }
+
+pub(in crate::creation::video) const EFFECTS: &[(&str, &str, f64)] = &[
     ("brightness", "亮度", 0.1), ("contrast", "对比度", 1.1), ("saturation", "饱和度", 1.2),
     ("grayscale", "灰度", 1.), ("blur", "模糊", 3.),
 ];
@@ -24,6 +27,10 @@ fn source_frame(clip: &Value, cursor: i64) -> i64 { cursor - start(clip) + anima
 fn sequence_frame(clip: &Value, at: i64) -> i64 { start(clip) + at - animation_origin(clip).round() as i64 }
 fn key_at(key: &Value) -> i64 { frame(&key["at"]) }
 fn effect_slot(effect: &Value) -> Value { json!({"id":uid(), "effect":effect}) }
+
+fn append_effect(state: &mut Value, kind: &str, value: f64) {
+    list(state, "effects").push(effect_slot(&json!({"kind":kind,"value":value})));
+}
 
 #[derive(Clone, Copy)]
 enum Curve { Clip(&'static str), Effect(usize) }
@@ -162,24 +169,11 @@ impl CreationPanel {
 
     fn fx_action(&self, key: String, title: &str, window: &mut Window, cx: &mut Context<Self>,
         run: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> style::Projected<Button> {
-        self.action(key, title, window, cx, run).px_2().h(px(32.)).text_size(px(15.))
+        self.property_action(key, title, window, cx, run).px_2().h(px(32.)).text_size(px(15.))
     }
 
-    pub(super) fn clip_effects(&mut self, clip: &Value, sound: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let scope = format!("fx:{}", self.prop_prefix(clip));
-        let mut tabs = style::actions().gap_1().flex_none();
-        let second = if sound { ("mix", "混音") } else { ("effects", "效果链") };
-        for (section, title) in [("animation", if sound { "音量关键帧" } else { "动画关键帧" }), second] {
-            let expanded = self.form[&scope]["open"] == section;
-            let title = format!("{} {title}", if expanded { "▾" } else { "▸" });
-            let owner = scope.clone();
-            tabs = tabs.child(self.fx_action(format!("{scope}{section}"), &title, window, cx, move |this, _| {
-                this.form[&owner]["open"] = json!(if expanded { "" } else { section });
-            }).selected(expanded));
-        }
-        let mut body = div().flex().flex_col().gap_1().flex_none().child(tabs);
-        if label(&self.form[&scope]["open"]).is_empty() { return body; }
-        let state = &mut self.form[&scope];
+    fn effect_draft(&mut self, scope: &str, clip: &Value) -> &mut Value {
+        let state = &mut self.form[scope];
         for field in ["animation", "effects", "denoise"] {
             if state["source"][field] == clip[field] { continue; }
             let prefix = format!("{scope}{field}/");
@@ -188,15 +182,51 @@ impl CreationPanel {
             state[field] = if field == "effects" { Value::Array(rows(&clip[field]).iter().map(effect_slot).collect()) }
                 else { clip[field].clone() };
         }
-        if state["open"] == "animation" {
-            body = body.child(self.animation_keys(clip, &scope, sound, window, cx));
-        } else if sound {
+        state
+    }
+
+    pub(in crate::creation::video) fn open_effects(&mut self, action: EffectAction) {
+        let Some(lane) = self.sequence().and_then(|s| owner(s, &self.video.track)) else { return };
+        let Some(clip) = self.picked_block(lane).cloned() else { return };
+        let sound = audio(lane);
+        let scope = format!("fx:{}", self.prop_prefix(&clip));
+        let state = self.effect_draft(&scope, &clip);
+        state["open"] = json!(if sound { "mix" } else { "effects" });
+        match action {
+            EffectAction::Add(kind, value) => append_effect(state, kind, value),
+            EffectAction::Denoise => state["denoise"] = json!(state["denoise"] != true),
+            EffectAction::Edit => (),
+        }
+        self.form["videoEffectFocus"] = json!(scope);
+        self.video.desk.reveal_inspector(&self.scroll);
+    }
+
+    pub(super) fn clip_effects(&mut self, clip: &Value, sound: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let scope = format!("fx:{}", self.prop_prefix(clip));
+        let mut tabs = style::actions().gap_1().flex_none();
+        let second = if sound { ("mix", "混音") } else { ("effects", "效果链") };
+        for (section, title) in [("animation", if sound { "音量关键帧" } else { "动画关键帧" }), second] {
+            if ai(clip) && section == "animation" { continue; }
+            let expanded = self.form[&scope]["open"] == section;
+            let title = format!("{} {title}", if expanded { "▾" } else { "▸" });
+            let owner = scope.clone();
+            tabs = tabs.child(self.fx_action(format!("{scope}{section}"), &title, window, cx, move |this, _| {
+                this.form[&owner]["open"] = json!(if expanded { "" } else { section });
+            }).selected(expanded));
+        }
+        let options = (!label(&self.form[&scope]["open"]).is_empty()).then(|| {
+            let state = self.effect_draft(&scope, clip);
+            if state["open"] == "animation" { return (0, self.animation_keys(clip, &scope, sound, window, cx)); }
+            if !sound { return (1, self.effect_chain(clip, &scope, window, cx)); }
             let on = state["denoise"] == true;
-            body = body.child(self.prop_row(clip, &[("pan", "声像 -1 至 1"), ("bass", "低音 dB"), ("treble", "高音 dB")], window, cx))
+            let mix = div().flex().flex_col().gap_1()
+                .child(self.prop_row(clip, &[("pan", "声像 -1 至 1"), ("bass", "低音 dB"), ("treble", "高音 dB")], window, cx))
                 .child(style::actions().child(self.fx_action(format!("{scope}denoise"), if on { "✓ 降噪" } else { "降噪" }, window, cx,
                     move |this, _| this.form[&scope]["denoise"] = json!(!on)).selected(on)));
-        } else { body = body.child(self.effect_chain(clip, &scope, window, cx)); }
-        body
+            (1, mix)
+        });
+        div().flex().flex_col().gap_1().flex_none().child(tabs)
+            .children(motion::drawer("clip-effects", options, self.palette, window, cx))
     }
 
     fn animation_keys(&mut self, clip: &Value, scope: &str, sound: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -306,7 +336,7 @@ impl CreationPanel {
         for &(kind, title, value) in EFFECTS {
             let owner = scope.to_owned();
             bar = bar.child(self.fx_action(format!("{scope}add-{kind}"), &format!("＋{title}"), window, cx, move |this, _| {
-                list(&mut this.form[&owner], "effects").push(effect_slot(&json!({"kind":kind,"value":value})));
+                append_effect(&mut this.form[&owner], kind, value);
             }));
         }
         let mut body = div().flex().flex_col().gap_1().flex_none().child(bar);

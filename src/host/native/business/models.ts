@@ -61,7 +61,7 @@ function projectSubagentModels(source: readonly ModelPair[] | undefined): ModelP
 }
 
 /** Catalog rows precede already-materialized runtime rows; deduplicate exact pairs. */
-function subagentModelUnion(catalog: readonly ModelPair[] | undefined, materialized: readonly ModelPair[] | null): ModelPair[] {
+export function modelPairUnion(catalog: readonly ModelPair[] | undefined, materialized: readonly ModelPair[] | null): ModelPair[] {
   const models: ModelPair[] = []
   const seen = new Map<string, Set<string>>()
   for (const source of [catalog, materialized]) {
@@ -219,7 +219,7 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
       subagentModelsAvailability: catalog || subagentSnapshot !== null ? 'available' : 'unavailable',
       providers,
       models: runtimeModels.map(model => ({ ...model, visible: visibleKeys?.has(modelKey(model)) ?? false })),
-      subagentModels: subagentModelUnion(catalog?.models, subagentSnapshot),
+      subagentModels: modelPairUnion(catalog?.models, subagentSnapshot),
       thinkingLevels,
       selected: runtime?.selected ? cleanModel(runtime.selected) : null, thinking: runtime?.thinking ? nativeModelText(runtime.thinking) : null,
       // Global challenges never enter a session-scoped model snapshot.

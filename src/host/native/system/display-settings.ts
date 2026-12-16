@@ -6,37 +6,27 @@ import { dirname, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { ThemeId } from '../../../shared/theme'
 import { isDeepStrictEqual } from 'node:util'
-import { parseNativeDockEdit, parseNativeDisplayDocument, projectRendererDisplay, nativeDisplayResponse, type NativeDisplayResponse } from '../../../shared/native-display-settings'
+import { parseNativeDockEdit, parseNativeDisplayDocument, parseNativeDisplayPreferencesOverride,
+  projectRendererDisplay, nativeDisplayResponse, type NativeDisplayResponse } from '../../../shared/native-display-settings'
 import { isNativeDisplayPath, validateNativeDisplayReadParams, validateNativeDisplayCollectionsParams, validateNativeDisplayFavoriteSetParams,
   type NativeDisplayFavoriteTarget } from '../../../shared/desktop-protocol/native-display-settings'
 import type { NativeDisplayDocument, NativeDisplayPreferences } from '../../../shared/native-display-settings'
 
 function parseNativeDisplayPreferencesPatch(raw: unknown): NativeDisplayPreferences {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid display preferences')
-  const patch = { ...raw } as Record<string, unknown>
-  if (!Object.keys(patch).length) throw new Error('Empty display preferences patch')
-  for (const [key, value] of Object.entries(patch)) {
-    const valid = key === 'showDuration' || key === 'showCost' ? typeof value === 'boolean'
-      : key === 'historyNavGap' ? typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 16
-      : key === 'historyNavMaxVisible' ? typeof value === 'number' && Number.isInteger(value) && value >= 8 && value <= 120
-      : key === 'sessionPreviewDensity' && ['compact', 'comfortable', 'detailed'].includes(value as string)
-    if (!valid) throw new Error('Invalid display preference field')
-  }
-  return patch as NativeDisplayPreferences
+  const patch = { ...raw }
+  const keys = Object.keys(patch)
+  if (!keys.length) throw new Error('Empty display preferences patch')
+  const preferences = parseNativeDisplayPreferencesOverride(patch)
+  // Stored extensions are private; edits only accept the public fields.
+  if (keys.some(key => !Object.hasOwn(preferences, key))) throw new Error('Invalid display preference field')
+  return preferences
 }
-const preferenceKeys = ['showDuration', 'showCost', 'historyNavGap', 'historyNavMaxVisible', 'sessionPreviewDensity'] as const
 function storedPreferences(document: NativeDisplayDocument): Record<string, unknown> {
   if (!Object.hasOwn(document, 'nativePreferencesV1')) return {}
   const raw = document.nativePreferencesV1
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid native preferences')
   return raw as Record<string, unknown>
-}
-function preferenceResponse(response: NativeDisplayResponse, document?: NativeDisplayDocument): NativeDisplayResponse {
-  if (!document) return response
-  const stored = storedPreferences(document)
-  const known = Object.fromEntries(preferenceKeys.filter(key => Object.hasOwn(stored, key)).map(key => [key, stored[key]]))
-  return { ...response, preferences: { ...response.preferences,
-    ...(Object.keys(known).length ? parseNativeDisplayPreferencesPatch(known) : {}) } }
 }
 
 function assertDisplaySource(file: string, expected: string | undefined): void {
@@ -146,7 +136,7 @@ export class NativeDisplaySettingsStore {
       this.writable = false
       let document: NativeDisplayDocument | undefined
       const publish = async (response: NativeDisplayResponse, source?: string) => {
-        const display = await decorate(preferenceResponse(response, document))
+        const display = await decorate(response)
         await current()
         // An admitted read may settle during shutdown. Return its read-only result
         // to its original caller without reviving a retired snapshot or write lease.
@@ -238,7 +228,7 @@ export class NativeDisplaySettingsStore {
       }, snapshot!.source === undefined)
       // Keep the confirmed theme from the admitted read. A separate theme read
       // after publication could turn a committed display edit into a read error.
-      const display = preferenceResponse(nativeDisplayResponse(document), document)
+      const display = nativeDisplayResponse(document)
       const themeId = snapshot!.display.themeId
       snapshot!.document = document
       snapshot!.display = { ...display, ...(themeId === null ? {} : { state: 'ready' as const, themeId }) }

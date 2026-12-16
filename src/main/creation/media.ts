@@ -6,6 +6,7 @@ import { writeAtomicJson } from '../atomic-json-file'
 import { CommandRunner } from '../command-runner'
 import { activeLutId } from './assets'
 import { previewFile, projectView, readPreviews } from './library'
+import { localFrames } from './lanes'
 import { compose, trackClips } from './compositions'
 import { mapAnimation } from './effects'
 import { sliceFades } from './fades'
@@ -78,13 +79,40 @@ const HOVER_SECONDS = 2.5
 const HOVER_SIZE = 320
 
 // Start at the first visible picture, preserving clip in-points and the editor's bottom-to-top order.
-function excerpt(sequence: Sequence): Sequence | undefined {
+function opening(sequence: Sequence) {
   const layers = sequence.tracks.toReversed().flatMap<Clip>(track => {
     if (track.hidden || track.kind === 'audio' || track.kind === 'aiAudio') return []
-    return trackClips(track.kind === 'aiVideo' ? { ...track, frames: track.frames?.map(frame => ({ ...frame, submit: true })) } : track)
+    return trackClips(localFrames(track))
   })
   if (!layers.length) return
-  const first = layers.reduce((min, clip) => Math.min(min, clip.start), Infinity)
+  return { layers, shot: layers.reduce((a, b) => b.start <= a.start ? b : a) }
+}
+
+// The poster uses the saved edit, independent of the current playhead and of provider submissions.
+export async function videoPoster(open: OpenProject, sequence: Sequence): Promise<string | null> {
+  const cover = sequence.coverId && open.project.assets.find(a => a.id === sequence.coverId)
+  if (cover && cover.kind !== 'audio') {
+    const root = dirname(open.entry.file)
+    const source = resolve(root, cover.path)
+    const cached = cover.thumbnail && resolve(root, cover.thumbnail)
+    if (cached && cached !== source && (await stat(cached).catch(() => undefined))?.size) return cached
+    const file = await frame(root, cover.path, cover).catch(() => undefined)
+    if (file) return resolve(root, file)
+    if (cover.kind === 'image' && (await stat(source).catch(() => undefined))?.size) return source
+  }
+  const cut = compose(open.project, sequence)
+  const shot = opening(cut)?.shot
+  if (!shot) return null
+  // Skip leading gaps and sample inside the opening shot rather than its fade boundary.
+  const at = shot.start + Math.min(Math.floor(shot.duration / 2), secondsToFrames(cut, 0.5))
+  const { renderPoster } = await import('./render')
+  return renderPoster(open, cut, at)
+}
+
+function excerpt(sequence: Sequence): Sequence | undefined {
+  const picture = opening(sequence)
+  if (!picture) return
+  const { layers, shot: { start: first } } = picture
   const duration = Math.max(1, secondsToFrames(sequence, HOVER_SECONDS))
   const scale = Math.min(1, HOVER_SIZE / Math.max(sequence.width, sequence.height))
   const scaled = (n: number) => Math.max(1, Math.round(n * scale))

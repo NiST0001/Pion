@@ -75,7 +75,10 @@ fn chat_binding_keeps_the_source_draft_until_the_backend_adopts_a_route() {
         let (page, rail) = entities.unwrap();
         win.update(cx, |_, window, cx| {
             let dock = DockHandle::default();
-            sync_chat_page(&page, &rail, &dock, Some(A), window, cx);
+            let show = |route, window: &mut Window, cx: &mut App| {
+                sync_chat_page(&page, &rail, &dock, ChatPane::Conversation, Some(route), window, cx)
+            };
+            show(A, window, cx);
             let media = DraftMedia::parse(&json!([{"id":"attachment-0a0529ec-99dd-4049-a3ba-bba56991caa1",
                 "name":"image.png","mimeType":"image/png","width":1,"height":1,"byteLength":16}]), &json!([])).unwrap();
             let source = page.read(cx).backend_draft_entity(A, cx).unwrap();
@@ -86,18 +89,103 @@ fn chat_binding_keeps_the_source_draft_until_the_backend_adopts_a_route() {
             for highlight in [Some(B), None, Some(C)] {
                 rail.update(cx, |view, _| { view.select_backend_route(highlight); });
                 assert_eq!(rail.read(cx).active_session().as_deref(), highlight);
-                sync_chat_page(&page, &rail, &dock, Some(A), window, cx);
+                show(A, window, cx);
                 assert_eq!(page.read(cx).backend_draft_entity(A, cx), Some(source));
                 assert_eq!(page.read(cx).backend_draft_receipt(A, cx), Some(original.clone()));
                 assert!(page.read(cx).backend_draft_entity(B, cx).is_none());
                 assert!(page.read(cx).backend_draft_entity(C, cx).is_none());
             }
-            sync_chat_page(&page, &rail, &dock, Some(C), window, cx);
+            show(C, window, cx);
             assert_ne!(page.read(cx).backend_draft_entity(C, cx).unwrap(), source);
-            sync_chat_page(&page, &rail, &dock, Some(A), window, cx);
+            show(A, window, cx);
             assert_eq!(page.read(cx).backend_draft_entity(A, cx), Some(source));
             assert_eq!(page.read(cx).backend_draft_receipt(A, cx), Some(original));
             assert_eq!(page.read(cx).backend_media(A, cx), Some(media));
+        }).unwrap();
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}
+
+#[test]
+fn bot_directory_and_profile_retire_the_chat_frame_before_another_prepaint() {
+    use crate::{agent_wire::{AgentMethod, Response}, bots::BotPanel, chat_view::{BackendHistory, BackendRow, history_rail}};
+    use pion_native_dev::history_index::{HistoryIndex, Landmark};
+    use serde_json::{Value, json};
+
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let frame = ChatFrameState::default();
+        let shell = ComposerBounds::default();
+        let tickets = Rc::new(Cell::new(0));
+        let bots = cx.new(|_| BotPanel::new(tickets.clone(), false));
+        let respond = |payload: Value, cx: &mut App| bots.update(cx, |panel, cx| {
+            let ticket = tickets.get();
+            panel.receive(&Response { connection_epoch: 1, ticket, id: ticket, method: AgentMethod::BusinessRequest,
+                result: Ok(json!({"payload": payload})) }, cx);
+        });
+        bots.update(cx, |p, cx| p.set_scope(BusinessScope { epoch: 1, target: None, selection: 1, active: true }, cx));
+        respond(json!({"items":[{"botId":"echo","name":"Echo","status":"active"}]}), cx);
+        let mut entities = None;
+        let win = cx.open_window(WindowOptions::default(), |window, cx| {
+            let page = cx.new(|cx| {
+                let mut view = MainView::new(window, cx, shell.clone(), Default::default(), Picker::default(), false, frame.clone());
+                view.present_history_layout_for_test();
+                view.enable_backend_composer(window, cx);
+                view.set_oneiron(true, false, window, cx);
+                view
+            });
+            let rail = cx.new(|cx| SidebarView::new(window, cx, Default::default(), false));
+            entities = Some((page.clone(), rail));
+            cx.new(|cx| gpui_base::Root::new(page, window, cx))
+        }).unwrap();
+        let (page, rail) = entities.unwrap();
+        gpui::AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            let dock = DockHandle::default();
+            let draw = |window: &mut Window, cx: &mut App| {
+                // The rail measures its pane before laying out individual marks.
+                for _ in 0..2 { window.refresh(); window.draw(cx).clear(cx); }
+            };
+            let lamps = || frame.borrow().message_lights(usize::MAX, None, None).count();
+            for (selection, route, active) in [(1, "session:project", None), (2, "session:permanent", Some("echo"))] {
+                let bind = |pane, window: &mut Window, cx: &mut App| sync_chat_page(&page, &rail, &dock, pane, Some(route), window, cx);
+                let chat = if active.is_some() { ChatPane::bot(Some(bots.read(cx)), active) } else { ChatPane::Conversation };
+                bind(chat, window, cx);
+                page.update(cx, |view, cx| {
+                    view.set_history_input(Some(selection), false, cx);
+                    let rows = [true, false].into_iter().enumerate().map(|(i, user)| BackendRow {
+                        render_key: Some(i as u64 + 1), latest_page: true, sdk_id: Some(format!("id-{}", i + 1)), user,
+                        text: route.into(), message_time: None, turn_time: None, turn_files: None,
+                        user_images: None, tool_group: None, reasoning_summary: None,
+                    }).collect();
+                    view.set_backend_chat(route, rows, BackendHistory::Ready, String::new(), false, None);
+                    view.set_history_rail(Some(history_rail::Projection { selection, ticket: selection, display_ticket: selection,
+                        index: Arc::new(HistoryIndex { landmarks: (0..2).map(|i| Landmark {
+                            entry_id: format!("id-{i}"), entry_index: i, ordinal: i + 1, snippet: String::new(), message_timestamp: None,
+                        }).collect(), total: 3, leaf_id: Some("id-2".into()), source_revision: route.into() }),
+                        active: history_rail::ActiveEntry::Pending, busy: false, jump: Default::default() }));
+                });
+                draw(window, cx);
+                assert_eq!(lamps(), 2);
+                assert_eq!(frame.borrow().history_marks.len(), 2);
+                let editor = page.read(cx).backend_draft_entity(route, cx).unwrap();
+                if active.is_some() {
+                    bots.update(cx, |p, cx| p.configure("echo", cx));
+                    respond(json!({"bot":{"name":"Echo","settings":{"mode":"direct"}}}), cx);
+                }
+                bind(ChatPane::bot(Some(bots.read(cx)), active), window, cx);
+                // Dock still reports Chat, but MainView no longer gets a prepaint.
+                assert!(dock.pane_visible(TabId::Chat));
+                assert!(frame.borrow().glass.is_empty() && frame.borrow().history_marks.is_empty());
+                assert_eq!(lamps(), 0);
+                assert!(shell.borrow().is_none());
+                assert!(page.read(cx).active_backend_media_route(cx).is_none());
+                assert!(bind(ChatPane::Conversation, window, cx));
+                assert!(!bind(ChatPane::Conversation, window, cx));
+                draw(window, cx);
+                assert_eq!(lamps(), 2);
+                assert_eq!(frame.borrow().history_marks.len(), 2);
+                assert_eq!(page.read(cx).backend_draft_entity(route, cx), Some(editor));
+            }
         }).unwrap();
         cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
     });

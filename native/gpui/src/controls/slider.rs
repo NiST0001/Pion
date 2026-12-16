@@ -18,6 +18,10 @@ pub(crate) enum SliderInput {
 // Register before the press: down and up may arrive in the same frame. A
 // workspace hitbox can be occluded by the very control that receives the up.
 pub(crate) fn capture_slider(window: &mut Window, handle: impl Fn(SliderInput, &mut App) -> bool + Clone + 'static) {
+    capture_pointer(window, move |input, _, cx| handle(input, cx));
+}
+
+pub(crate) fn capture_pointer(window: &mut Window, handle: impl Fn(SliderInput, gpui::Point<Pixels>, &mut App) -> bool + Clone + 'static) {
     let motion = handle.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase != DispatchPhase::Capture {
@@ -28,7 +32,7 @@ pub(crate) fn capture_slider(window: &mut Window, handle: impl Fn(SliderInput, &
         } else {
             SliderInput::Cancel
         };
-        if motion(input, cx) {
+        if motion(input, event.position, cx) {
             window.refresh();
         }
     });
@@ -36,14 +40,14 @@ pub(crate) fn capture_slider(window: &mut Window, handle: impl Fn(SliderInput, &
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture
             && event.button == MouseButton::Left
-            && release(SliderInput::Release(event.position.x), cx)
+            && release(SliderInput::Release(event.position.x), event.position, cx)
         {
             cx.stop_propagation();
             window.refresh();
         }
     });
     window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
-        if phase == DispatchPhase::Capture && handle(SliderInput::Cancel, cx) {
+        if phase == DispatchPhase::Capture && handle(SliderInput::Cancel, window.mouse_position(), cx) {
             window.refresh();
         }
     });

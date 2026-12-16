@@ -11,7 +11,7 @@ const loudness = 'loudnorm=I=-16:TP=-1.5:LRA=11'
 
 // Playback and export share the same stereo bus. Round absolute edit boundaries
 // once so adjacent cuts meet on the same sample even at fractional frame rates.
-export function mixAudio(sequence: Sequence, clips: Clip[], length: number, input: (clip: Clip) => number): string {
+export function mixAudio(sequence: Pick<Sequence, 'sampleRate' | 'fps' | 'fpsDen' | 'bus'>, clips: Clip[], length: number, input: (clip: Clip) => number): string {
   const { fps, fpsDen, sampleRate } = sequence
   const sample = (frame: number) => Math.round(frame * sampleRate * fpsDen / fps)
   const graph = clips.map((clip, i) => {

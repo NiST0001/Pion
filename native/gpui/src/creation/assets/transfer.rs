@@ -117,7 +117,7 @@ impl CreationPanel {
             body = body.child(div().id(format!("transfer-list-{query}")).w_full().h(height).flex().flex_col()
                 .overflow_y_scroll().child(choices));
         }
-        gpui::deferred(gpui::anchored().position(anchor).snap_to_window().child(body)).into_any_element()
+        motion::popup(body, anchor, p, window, cx)
     }
 }
 

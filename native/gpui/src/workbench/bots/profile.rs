@@ -1,5 +1,9 @@
 use super::*;
 
+fn toggle_label(title: &str, enabled: bool) -> String {
+    if enabled { format!("✓ {title} · 已启用") } else { format!("{title} · 已关闭") }
+}
+
 impl BotPanel {
     pub(super) fn profile(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
@@ -28,8 +32,6 @@ impl BotPanel {
         identity = identity.child(self.field("/name", "名称", false, window, cx))
             .child(self.field("/description", "简介", false, window, cx))
             .child(self.pick("/model", "主模型", true, window, cx))
-            .child(self.action("scan-local", "读取 LM Studio 已加载模型", window, cx,
-                |p,cx| p.send("local", json!({"port":1234}), cx)))
             .child(self.field("/instructions", "指令", true, window, cx))
             .child(self.field("/rule", "RULE.md", true, window, cx));
         if !cognitive {
@@ -96,18 +98,27 @@ impl BotPanel {
         }
         if cognitive {
             let custom = self.form["settings"]["customStages"]["enabled"] == true;
-            let mut options = style::actions()
-                .child(self.action("custom", if custom { "使用默认阶段" } else { "自定义阶段" }, window, cx,
-                    move |p,_| p.form["settings"]["customStages"]["enabled"] = json!(!custom)).selected(custom));
+            let orange = gpui::rgb(palette.selection_ink());
+            let stages = self.action("custom", &toggle_label("自定义阶段", custom), window, cx,
+                move |p,_| p.form["settings"]["customStages"]["enabled"] = json!(!custom))
+                .selected(custom).when(custom, |b| b.text_color(orange));
+            let reflection = self.form["settings"]["reflection"].as_str().unwrap_or("off");
+            let mut options = style::actions();
             for (key, title) in [("off", "关闭反思"), ("quiet", "安静反思"), ("proactive", "允许主动发言")] {
-                let selected = self.form["settings"]["reflection"].as_str().unwrap_or("off") == key;
-                options = options.child(self.action(key, title, window, cx, move |p,_| {
+                let selected = reflection == key;
+                let text = if key == "off" {
+                    if selected { "✓ 反思已关闭".into() } else { title.into() }
+                } else { toggle_label(title, selected) };
+                options = options.child(self.action(key, &text, window, cx, move |p,_| {
                     let settings = p.form["settings"].as_object_mut().unwrap();
                     if key == "off" { settings.remove("reflection"); }
                     else { settings.insert("reflection".into(), json!(key)); }
-                }).selected(selected));
+                }).selected(selected).when(selected && key != "off", |b| b.text_color(orange)));
             }
-            body = body.child(style::settings_card("心智阶段", "理解、决策和行动分别调用模型。开启反思后，空闲时也会调用模型，可能产生费用。", palette, cx).child(options));
+            body = body.child(style::settings_card("心智阶段", "理解、决策和行动分别调用模型。", palette, cx)
+                .child(style::actions().child(stages))
+                .child(style::settings_row("空闲反思", "开启后，空闲时也会调用模型，可能产生费用。", palette))
+                .child(options));
             macro_rules! stage {
                 ($role:literal, $title:literal) => {{
                     let mut card = style::settings_card($title, "", palette, cx)
@@ -134,16 +145,13 @@ impl BotPanel {
         }
         let mut memory = style::settings_card("长期记忆", if cognitive { "pgvector · LM Studio" }
             else { "Hindsight · 选择摄取模型并保存后，每轮提取记忆会额外调用该模型，可能产生费用。" }, palette, cx)
-            .child(self.field("/port", "LM Studio 嵌入服务端口", false, window, cx))
-            .child(self.action("scan-embedding", "读取本机嵌入模型", window, cx, |p,cx| {
-                let Some(Field::Line(port)) = p.fields.get("/port") else { return; };
-                let Ok(port) = port.read(cx).value().trim().parse::<u16>() else { p.error = Some("请输入端口号。".into()); return; };
-                p.send("local", json!({"port":port}),cx);
-            }));
+            .child(div().w_full().flex().items_end().gap_2()
+                .child(div().flex_1().min_w_0().child(self.field("/port", "LM Studio 嵌入服务端口", false, window, cx)))
+                .child(self.refresh_button(true, window, cx)));
         if let Some(model) = self.form["embedding"]["identifier"].as_str() {
             memory = memory.child(style::settings_row("嵌入模型", model, palette));
         }
-        for (index, item) in self.embeddings.iter().enumerate() {
+        for (index, item) in self.models.embeddings.iter().enumerate() {
             let selection = item.clone();
             memory = memory.child(style::actions().child(self.action(("embedding", index), label(&item["identifier"]), window, cx,
                 move |p,_| p.form["embedding"] = selection.clone()).selected(self.form["embedding"] == *item)));

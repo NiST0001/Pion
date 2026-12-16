@@ -58,26 +58,17 @@ impl Section {
         let Some(body) = body.filter(|_| self.visible()) else {
             return group;
         };
-        let height = self.height.clone();
-        let amount = self.fold.amount;
-        group.child(
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .when(amount < 1., |d| d.h(height.get() * amount).overflow_hidden().opacity(amount))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .flex_none()
-                        .pt(px(10.))
-                        .on_prepaint(move |bounds, _, _| height.set(bounds.size.height))
-                        .child(body),
-                ),
-        )
+        group.child(reveal(self.height.clone(), self.fold.amount, Some(div().pt(px(10.)).child(body))))
     }
+}
+
+/// Keep the content at its natural size. Its measured space can also fold away
+/// after the owner has already retired the controls.
+pub(crate) fn reveal(height: Rc<Cell<Pixels>>, amount: f32, body: Option<Div>) -> Div {
+    div().w_full().min_w_0().flex().flex_col()
+        .when(amount < 1., |d| d.h(height.get() * amount).overflow_hidden().opacity(amount))
+        .children(body.map(|d| d.w_full().min_w_0().flex_none()
+            .on_prepaint(move |bounds, _, _| height.set(bounds.size.height))))
 }
 
 pub(crate) fn heading(

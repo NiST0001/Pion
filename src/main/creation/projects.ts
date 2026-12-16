@@ -6,7 +6,8 @@ import { PROJECT_EXT, type CreationGuard, type CreationProject, type OpenProject
 import { writeAtomicJson } from '../atomic-json-file'
 import { copyContents } from './assets'
 import { builtinTypes } from './entities'
-import { checkTrackLocks } from './timeline'
+import { lanes, subject } from './lanes'
+import { alignClips, checkTrackLocks } from './timeline'
 
 // A revision owns two linked stacks. Each edit (including a batch) adds one inverse
 // with its original actor. Undo and redo move one step and publish a new revision.
@@ -23,10 +24,11 @@ export interface VideoPosition { projectId: string; last: string; sequences: Rec
 function onTimeline(sequence: Sequence, { frame, trackId, zoom }: Position): Position {
   let end = 0
   for (const track of sequence.tracks) {
-    for (const item of track.clips.length ? track.clips : [track]) end = Math.max(end, item.start + item.duration)
+    const blocks = [...track.clips, ...track.generations ?? []]
+    for (const item of blocks.length ? blocks : [track]) end = Math.max(end, item.start + item.duration)
   }
   for (const part of sequence.compositions ?? []) end = Math.max(end, part.start + part.duration)
-  const track = sequence.tracks.find(t => t.id === trackId) ?? sequence.tracks[0]
+  const track = subject(sequence, trackId) ?? sequence.tracks[0]
   return { frame: Math.max(0, Math.min(frame, end - 1)), trackId: track?.id ?? '', zoom }
 }
 
@@ -69,6 +71,27 @@ function rebase(base: CreationProject, edited: CreationProject, latest: Creation
   function apply(path: string, old: unknown, next: unknown, live: unknown, collection?: string): unknown {
     if (equal(old, next) || equal(next, live)) return live
     if (equal(old, live)) return next
+    if (restoring && collection === 'sequences' && old && next && live) {
+      // A take delivered after a move belongs to the same ID on either lane.
+      // Merge membership independently of content, then align the new soundtrack.
+      const cuts = [old, next, live] as Sequence[]
+      if (cuts.some(s => s.tracks.some(t => t.generations?.length))) {
+        const [a, b, c] = cuts.map(s => {
+          const cut = lanes(s)
+          return {
+            cut: { ...cut, tracks: cut.tracks.map(t => t.generations
+              ? { ...t, generations: t.generations.map(({ id }) => ({ id })) } : t) },
+            takes: cut.tracks.flatMap(t => t.generations ?? [])
+          }
+        })
+        const merged = structuredClone(apply(path, a, b, c) as typeof a)
+        const takes = new Map(merged.takes.map(g => [g.id, g]))
+        const cut = { ...merged.cut, tracks: merged.cut.tracks.map(({ generations, ...t }) => generations
+          ? { ...t, generations: generations.map(g => takes.get(g.id)!) } : t) }
+        alignClips(cut)
+        return cut
+      }
+    }
     if (keyed(old) && keyed(next) && keyed(live)) {
       const lists = [old, next, live].map(rows => new Map(rows.map(row => [row.id, row])))
       const [original, requested, current] = lists.map(rows => [...rows.keys()].filter(id => lists.every(list => list.has(id))))

@@ -12,7 +12,7 @@ import { createNativeBusinessService } from '../../../../src/host/native/busines
 import { attachPolicyOwnerPipe, connectPermissionRuntimeChannel } from '../../../../src/host/policy-pipe'
 import { createCodexImageGenerator, type CodexImageGenerator } from '../../../../src/main/agent/codex-image-transport'
 import { createCreationTool } from '../../../../src/main/agent/creation-tool'
-import { runDreamina } from '../../../../src/main/creation/dreamina'
+import { runVisual } from '../../../../src/main/creation/providers'
 import { permissionExecutionCategories, ToolPermissionStore } from '../../../../src/main/tool-permissions'
 import { PACKAGE_EXT, type CreationActor, type CreationCommand, type CreationProject, type OpenProject } from '../../../../src/shared/creation'
 import { makeStaticPng } from '../../../fixtures/static-png'
@@ -20,8 +20,8 @@ import { makeStaticPng } from '../../../fixtures/static-png'
 vi.mock('../../../../src/main/agent/codex-image-transport', async original => ({
   ...await original<typeof import('../../../../src/main/agent/codex-image-transport')>(), createCodexImageGenerator: vi.fn()
 }))
-vi.mock('../../../../src/main/creation/dreamina', async original => ({
-  ...await original<typeof import('../../../../src/main/creation/dreamina')>(), runDreamina: vi.fn()
+vi.mock('../../../../src/main/creation/providers', async original => ({
+  ...await original<typeof import('../../../../src/main/creation/providers')>(), runVisual: vi.fn()
 }))
 
 const local = it.runIf(hasMediaTools)
@@ -133,23 +133,21 @@ local('会话和智能体接力生图：仅发送最终图到已有工程，关�
   expect(shared.jobs[0].outputId).toEqual(expect.any(String))
   expect(shared.jobs[0]).not.toHaveProperty('references')
   const second = await bot('generate.prepare', { ...target(shared), inputs: [
-    { provider: 'dreamina', kind: 'image', prompt: '按前图改为 @小满·冬装 手持 @提灯', assetIds: [shared.jobs[0].outputId!, winter.id, lamp.id] }
+    { provider: 'evolink', model: 'doubao-seedream-5.5', kind: 'image', prompt: '按前图改为 @小满·冬装 手持 @提灯', assetIds: [shared.jobs[0].outputId!, winter.id, lamp.id] }
   ] })
-  expect(runDreamina).not.toHaveBeenCalled()
+  expect(runVisual).not.toHaveBeenCalled()
   const ids = [second.jobs[1].id]
   const download = join(directory, '取回.png')
   await writeFile(download, png(96))
-  vi.mocked(runDreamina)
-    .mockImplementationOnce(async (_, job) => ({ status: 'quoted', quote: '7 积分', remote: { ...job.remote, ceiling: '7' } }))
-    .mockImplementationOnce(async (_, job) => ({ status: 'submitted', remote: job.remote }))
-    .mockImplementationOnce(async (_, job) => ({ status: 'submitted', remote: { ...job.remote, resourceId: 'image' } }))
-    .mockImplementationOnce(async (_, job) => ({ status: 'done', remote: job.remote, file: download }))
-  const { project: quoted } = await send('generate.confirm', { ...target(second), ids })
-  expect(quoted.jobs[1]).toMatchObject({ status: 'quoted', quote: '7 积分', origin: '智能体 · 画师', input: { prompt: expect.stringContaining('白裘') } })
-  const { project: submitted } = await send('generate.confirm', { ...target(quoted), ids })
+  vi.mocked(runVisual)
+    .mockResolvedValueOnce({ status: 'submitted', remote: { taskId: 'image' } })
+    .mockImplementationOnce(async (_, job) => ({ status: 'submitted', remote: { ...job.remote, ready: 'true' } }))
+    .mockImplementationOnce(async (_, job) => ({ status: 'submitted', remote: job.remote, file: download }))
+  const { project: submitted } = await send('generate.confirm', { ...target(second), ids })
+  expect(submitted.jobs[1]).toMatchObject({ status: 'submitted', origin: '智能体 · 画师', input: { prompt: expect.stringContaining('白裘') } })
   const ready = await bot('generate.status', { ...target(submitted), ids })
   const { project: done } = await send('generate.confirm', { ...target(ready), ids })
-  expect(done.jobs[1]).toMatchObject({ status: 'done', outputId: expect.any(String), remote: { resourceId: 'image' } })
+  expect(done.jobs[1]).toMatchObject({ status: 'done', outputId: expect.any(String), remote: { taskId: 'image' } })
   const { project: source } = await send('assets.relink', { ...target(done), id: lamp.id, path: paths[3] })
   const transfer = { ...target(source), targetId: b.id, assetIds: [done.jobs[1].outputId!] }
   await expect(session('transfer', transfer)).rejects.toThrow('授权')
@@ -195,7 +193,7 @@ local('会话和智能体接力生图：仅发送最终图到已有工程，关�
   const bytes = (path: string) => readFile(join(dirname(unpacked.entry.file), path))
   const byId = (id?: string) => assets.find(asset => asset.id === id)!
   expect(await bytes(byId(prop.coverId).path)).toEqual(png(43))
-  const base = jobs.find(job => job.input.provider === 'codex')!, final = jobs.find(job => job.input.provider === 'dreamina')!
+  const base = jobs.find(job => job.input.provider === 'codex')!, final = jobs.find(job => job.input.provider === 'evolink')!
   for (const [i, job] of [base, final].entries()) {
     const look = hero.variants[i], output = byId(job.outputId)
     expect(output).toMatchObject({ jobId: job.id, width: i ? 96 : 64, height: 32 })
@@ -210,5 +208,5 @@ local('会话和智能体接力生图：仅发送最终图到已有工程，关�
   }
   expect(final.references![0].jobId).toBe(base.id)
   expect(codex).toHaveBeenCalledOnce()
-  expect(vi.mocked(runDreamina).mock.calls.map(call => call[2])).toEqual(['confirm', 'confirm', 'status', 'confirm'])
+  expect(vi.mocked(runVisual).mock.calls.map(call => call[2])).toEqual(['confirm', 'status', 'confirm'])
 })

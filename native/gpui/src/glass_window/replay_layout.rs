@@ -301,7 +301,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn queue_action_glass_stays_above_composer_inside_replay_body() {
+    fn queue_rows_and_actions_stay_above_composer_in_back_to_front_order() {
         use crate::backend_interactions::{InteractionPanel, QueueButtons, QueueDetail, QueueDrawer, WorkspaceAction, WorkspaceControls};
         use gpui::{AnyWindowHandle, Context, Entity, Render, WindowOptions, div, point};
 
@@ -342,11 +342,12 @@ mod tests {
                 AnyWindowHandle::from(win).update(cx, |_, window, cx| {
                     window.draw(cx).clear(cx);
                     let snapshot = frame.borrow();
-                    let buttons: Vec<_> = snapshot.surfaces.iter().filter_map(|(face, level)|
-                        (face.surface.corner_radius == 8.).then_some((*level, face.surface))).collect();
-                    assert_eq!(buttons.len(), 4);
-                    assert!(buttons.iter().all(|(level, _)| *level == SurfaceLevel::Raised));
-                    assert_eq!(&buttons, original.get_or_insert_with(|| buttons.clone()));
+                    let faces = &snapshot.surfaces;
+                    assert!(faces.iter().all(|(_, level)| *level == SurfaceLevel::Raised));
+                    // Recovery, local plate with three inlays, then the read-only plate.
+                    assert_eq!(faces.iter().map(|(face, _)| face.surface.corner_radius).collect::<Vec<_>>(),
+                        [8., 12., 8., 8., 8., 12.]);
+                    assert_eq!(faces, original.get_or_insert_with(|| faces.clone()));
                 }).unwrap();
             }
             cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();

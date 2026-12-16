@@ -37,7 +37,7 @@ mod overlays;
 mod picker;
 
 #[test]
-fn run_indicator_click_opens_activity_from_either_style_and_drag_only_resizes() {
+fn run_indicator_click_toggles_activity_from_either_style_and_drag_only_resizes() {
     use crate::{backend_chat::RunPhase, chat_view::SessionControls};
     use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
     with_composer_options(WindowOptions {
@@ -74,7 +74,7 @@ fn run_indicator_click_opens_activity_from_either_style_and_drag_only_resizes() 
         press(&[1.], window, cx);
         assert!(main.read(cx).chat.backend_drawer_open());
         press(&[], window, cx);
-        assert!(main.read(cx).chat.backend_drawer_open());
+        assert!(!main.read(cx).chat.persistent_detail_requested());
         assert!(main.read(cx).sizing.editor.is_none());
         main.update(cx, |view, cx| {
             view.set_run_style(RunStyle::Pixels, cx);
@@ -85,7 +85,8 @@ fn run_indicator_click_opens_activity_from_either_style_and_drag_only_resizes() 
         assert!(main.read(cx).chat.queue_selected());
         press(&[], window, cx);
         assert!(main.read(cx).chat.backend_drawer_open() && !main.read(cx).chat.queue_selected());
-        main.update(cx, |view, cx| view.toggle_status_detail(window, cx));
+        press(&[], window, cx);
+        assert!(!main.read(cx).chat.persistent_detail_requested());
         press(&[48.], window, cx);
         assert!(!main.read(cx).chat.persistent_detail_requested());
         assert!(main.read(cx).sizing.editor.is_some_and(|height| height > COMPOSER_MIN_HEIGHT));

@@ -90,6 +90,24 @@ pub struct PanelGlass {
     pub menu: fn(&Window, &App, f32) -> Option<AnyElement>,
     pub menu_item: fn(f32, f32) -> AnyElement,
 }
+
+/// Context menus keep the plate fixed and lift only the hovered command.
+pub fn context_menu(id: &'static str, focus: &gpui::FocusHandle, palette: NativePalette,
+    window: &Window, cx: &App) -> gpui::Stateful<Div> {
+    let forced = palette == NativePalette::Contrast;
+    let face = cx.try_global::<PanelGlass>().filter(|_| !forced).and_then(|g| (g.menu)(window, cx, 16.));
+    div().id(id).relative().p_2().flex().flex_col().gap_1().occlude().track_focus(focus).rounded(px(16.))
+        .when(forced, |d| d.bg(rgb(0)).border_1().border_color(rgb(0xffffff)))
+        .children(face).on_scroll(|_, _, cx| cx.stop_propagation())
+}
+
+pub fn menu_feedback(button: gpui_base::Button, id: ElementId, generation: u64, enabled: bool,
+    palette: NativePalette, window: &mut Window, cx: &mut App) -> Projected<gpui_base::Button> {
+    let (button, lift) = feedback(button, id, generation, enabled, palette, window, cx);
+    let layer = cx.try_global::<PanelGlass>().filter(|_| palette != NativePalette::Contrast && lift > 0.);
+    Projected(button.relative().children(layer.map(|g| (g.menu_item)(12., lift))))
+}
+
 pub struct PanelLight(pub fn(&Window, gpui::Point<Pixels>, Option<gpui::Point<Pixels>>, f32, f32, [f32; 3]));
 impl Global for PanelLight {}
 impl Global for PanelGlass {}

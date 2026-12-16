@@ -1,0 +1,46 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { createBotsDomain } from '../../../../src/host/native/business/bots'
+import { modelPairUnion } from '../../../../src/host/native/business/models'
+import { BotCollection } from '../../../../src/main/bots/collection'
+import { localProvider } from '../../../../src/main/bots/local-models'
+import { ProviderVisibilityStore } from '../../../../src/main/provider-visibility'
+
+it('filters cold Bot choices and loaded LM Studio instances with the same provider settings', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'oneiron-bot-models-'))
+  const file = join(root, 'providers.json')
+  const visibility = new ProviderVisibilityStore(file)
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ models: [
+    { type: 'llm', key: 'downloaded', loaded_instances: [] },
+    { type: 'llm', key: 'local', max_context_length: 4096, loaded_instances: [
+      { id: 'live', config: { context_length: 2048 } }, { id: 'second', config: {} }
+    ] },
+    { type: 'embedding', key: 'BAAI/bge-m3' }
+  ] }))
+  try {
+    await writeFile(file, JSON.stringify({ version: 1, disabledProviderIds: ['hidden'] }))
+    const shown = { provider: 'shown', id: 'same' }, hidden = { provider: 'hidden', id: 'same' }
+    const runtime = { provider: 'runtime', id: 'other' }
+    const domain = createBotsDomain(new BotCollection(root, root), visibility, async () =>
+      modelPairUnion([shown, hidden], [shown, runtime, { provider: localProvider, id: 'stale' }]), async () => [], async () => [])
+    const read = (op: string, args = {}) => domain.execute(op, args,
+      { target: null, ownerId: 1, intentRevision: 1, assertCurrent() {} })
+    expect(await read('list')).toMatchObject({ models: [shown, runtime] })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await read('local', { port: 1234 })).toMatchObject({
+      models: [{ provider: localProvider, id: 'live' }, { provider: localProvider, id: 'second' }],
+      embeddings: [{ identifier: 'BAAI/bge-m3', port: 1234 }]
+    })
+    expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:1234/api/v1/models')
+    await visibility.setEnabledMany(new Map([['hidden', true], [localProvider, false]]))
+    expect(await read('list')).toMatchObject({ models: [shown, hidden, runtime] })
+    expect(await read('local')).toMatchObject({ chatHidden: true, models: [], embeddings: [{ identifier: 'BAAI/bge-m3' }] })
+    expect(await read('local', { port: 2345 })).toMatchObject({ embeddings: [{ port: 2345 }] })
+  } finally {
+    fetch.mockRestore()
+    await visibility.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})

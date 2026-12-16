@@ -1,5 +1,6 @@
 //! A short, rotating caption. Only a change of activity restarts the reading interval.
 use super::{Cycle, RunPhase, bump};
+use crate::{chat_view::MESSAGE_TEXT_SIZE, theme::SIGNAL_ORANGE};
 use gpui::{Div, FontWeight, HighlightStyle, SharedString, StyledText, div, prelude::*, px, rgb};
 use pion_ui::effects::motion::Pulse;
 
@@ -60,22 +61,23 @@ fn phrase(phase: &RunPhase, variant: usize) -> SharedString {
 }
 
 pub(super) fn render(text: SharedString, height: f32, seconds: f64, gain: f32, immediate: bool, forced: bool) -> Div {
-    let size = (height - 2.).clamp(11., 22.);
+    let size = (height - 2.).clamp(11., MESSAGE_TEXT_SIZE);
     let label = div().min_w_0().max_w_full().truncate().text_center().text_size(px(size))
         .font_weight(FontWeight::SEMIBOLD).line_height(px(height));
     if immediate || forced {
-        return label.text_color(rgb(if forced { 0xffffff } else { 0xffbf81 })).child(text);
+        return label.text_color(rgb(if forced { 0xffffff } else { SIGNAL_ORANGE })).child(text);
     }
     // Keep the glyph positions fixed. A warm crest crosses the line once per
     // cycle; the three dots breathe in sequence without changing its width.
     let full: SharedString = format!("{text}...").into();
     let length = text.chars().count() as f32;
     let crest = Cycle { period: 1.8, phase: 0. }.progress(seconds) * (length + 5.) - 3.;
-    let base = rgb(0xff9e54).blend(rgb(0xffdeb0).alpha(0.6 * gain));
+    let highlight = rgb(0xffa43d);
+    let base = rgb(SIGNAL_ORANGE).blend(highlight.alpha(0.4 * gain));
     let styles = full.char_indices().enumerate().map(|(i, (at, c))| {
         let offset = i as f32;
         let color = if at < text.len() {
-            base.blend(rgb(0xfff9e8).alpha(bump(offset - crest, 2.6)))
+            base.blend(highlight.alpha(bump(offset - crest, 2.6)))
         } else {
             let cycle = Cycle { period: 0.9, phase: -(offset - length) * 1.15 };
             base.opacity(Pulse { cycle, floor: 0.25, power: 2 }.sample(seconds))

@@ -70,6 +70,7 @@ fn confirmed_display_write(operation: &str, pending: Option<&BusinessRequest>, o
 #[derive(Clone, Copy, PartialEq)]
 enum Picker {
     Density,
+    NewSessionPosition,
     Steering,
     FollowUp,
 }
@@ -113,7 +114,7 @@ pub struct PreferencesPanel {
     error: Option<&'static str>,
     editors: Vec<Editor>,
     picker: PanelPicker<Picker>,
-    focus: [FocusHandle; 3],
+    focus: [FocusHandle; 4],
     emoji_license_open: bool,
     expanded_releases: Vec<String>,
     compact_confirmation: bool,

@@ -70,11 +70,11 @@ function clipSettings(source: Settings, extensions: Set<string>, ratio = 1, phas
   return out
 }
 
-const aiNote = (selected: boolean) => selected ? 'AI 结果转普通片段，生成设置和版本留在原工程' : 'AI 轨仅留空隙'
+const aiNote = (selected: boolean) => selected ? 'AI 结果转普通片段，生成设置和版本留在原工程' : 'AI 片段仅留空隙'
 
 function flatten(open: OpenProject, root: Movie, notes: Set<string>): Movie {
   if (!root.compositions?.length) return root
-  notes.add('嵌套短片已展平')
+  notes.add('嵌套视频已展平')
   const sources = new Map(open.project.sequences.map(s => [s.id, s]))
   const used = new Set<Sequence>([root])
   for (const source of used) for (const part of source.compositions ?? []) {
@@ -87,14 +87,15 @@ function flatten(open: OpenProject, root: Movie, notes: Set<string>): Movie {
   // The local render plan can include private storyboard frames. Exchange only selected AI media.
   const sequences = Array.from(used, s => {
     if (s === root) return s
-    if (s.bus) notes.add('省略子短片总线')
-    const tracks = s.tracks.map(t => {
+    if (s.bus) notes.add('省略子视频总线')
+    function selectedMedia(t: Track): Track {
+      if (t.generations?.length) return { ...t, generations: t.generations.map(selectedMedia) }
       if (t.kind !== 'aiVideo' && t.kind !== 'aiAudio') return t
       const selected = !!t.selectedId && !t.preview
       notes.add(aiNote(selected))
       return !selected && t.kind === 'aiVideo' ? { ...t, frames: [] } : t
-    })
-    return { ...s, tracks }
+    }
+    return { ...s, tracks: s.tracks.map(selectedMedia) }
   })
   return compose({ ...open.project, sequences }, root)
 }
@@ -121,7 +122,10 @@ function exportTimeline(open: OpenProject, root: Movie, { notes, extensions }: R
   const children = tracks.toReversed().map(track => {
     const audio = track.kind === 'audio' || track.kind === 'aiAudio'
     const ai = track.kind === 'aiVideo' || track.kind === 'aiAudio'
-    const clips: Cut[] = ai && (!track.selectedId || track.preview) ? [] : trackClips(track).toSorted((a, b) => a.start - b.start)
+    const takes = track.generations?.filter(g => g.selectedId && !g.preview && !g.hidden && !g.muted)
+    if (track.generations?.length) notes.add(aiNote(!!takes?.length))
+    const clips: Cut[] = ai && (!track.selectedId || track.preview) ? [] :
+      trackClips(takes ? { ...track, generations: takes } : track).toSorted((a, b) => a.start - b.start)
     if (ai) notes.add(aiNote(!!clips.length))
     if (clips.length) notes.add('含素材路径，原件需另附')
     if (track.locked) notes.add('省略轨道锁定')
@@ -157,7 +161,7 @@ function exportTimeline(open: OpenProject, root: Movie, { notes, extensions }: R
         media_references: { DEFAULT_MEDIA: reference }, active_media_reference_key: 'DEFAULT_MEDIA' })
       cursor = clip.start + clip.duration
     }
-    const end = Math.max(track.otioEnd ?? 0, clips.length ? cursor : track.start + track.duration)
+    const end = Math.max(track.otioEnd ?? 0, track.generations?.length ? track.start + track.duration : 0, clips.length ? cursor : track.start + track.duration)
     if (end > cursor) gap(end)
     return { ...item, OTIO_SCHEMA: 'Track.1', name: track.name, kind: audio ? 'Audio' : 'Video', children,
       metadata: { oneiron: { kind: track.kind } }, enabled: audio ? !track.muted && (!solo || !!track.solo) : !track.hidden }
@@ -238,7 +242,7 @@ function importTimeline(open: OpenProject, format: Sequence, file: string, input
     if (lane.OTIO_SCHEMA !== 'Track.1' || (lane.kind !== 'Video' && lane.kind !== 'Audio')) throw new Error('仅支持 OTIO 音频和视频轨道')
     const audio = lane.kind === 'Audio'
     const track: Lane = { id: randomUUID(), name: lane.name || (audio ? '音频' : '视频'), start: 0, duration: 0,
-      kind: audio ? 'audio' : lane.metadata?.oneiron?.kind === 'image' ? 'image' : 'video', clips: [] }
+      kind: audio ? 'audio' : 'video', clips: [] }
     if (lane.enabled === false || input.tracks.enabled === false) track[audio ? 'muted' : 'hidden'] = true
     // Keep a fractional cursor. Round each absolute boundary just once, including gaps and mixed-rate cuts.
     let cursor = 0
@@ -265,8 +269,7 @@ function importTimeline(open: OpenProject, format: Sequence, file: string, input
           throw new Error(`找不到对应音流：${asset.name}`)
         }
       } else {
-        if (asset.kind === 'audio' || (track.clips.length && track.kind !== asset.kind)) throw new Error(`请将图像、视频和音频分轨：${track.name}`)
-        track.kind = asset.kind
+        if (asset.kind === 'audio') throw new Error(`请将音频放到音频轨：${track.name}`)
       }
       const settings: Settings = item.metadata?.oneiron
         ? clipSettings(item.metadata.oneiron, extensions, ratio, phase, frames(source.duration, extra?.rate ?? rate)) : {}
@@ -311,7 +314,7 @@ function importTimeline(open: OpenProject, format: Sequence, file: string, input
 
 export async function exchange(open: OpenProject, op: 'exchange.import' | 'exchange.export', args: Record<string, unknown>): Promise<string> {
   const seq = open.project.sequences.find(item => item.id === args.sequenceId)
-  if (!seq) throw new Error('请选择短片')
+  if (!seq) throw new Error('请选择视频')
   const file = String(args.file ?? '')
   if (extname(file).toLowerCase() !== '.otio') throw new Error('请指定 .otio 时间线文件')
   const report: Report = { notes: new Set(), extensions: new Set() }
@@ -322,7 +325,7 @@ export async function exchange(open: OpenProject, op: 'exchange.import' | 'excha
   } else {
     const movie = importTimeline(open, seq, file, JSON.parse(await readFile(file, 'utf8')), report)
     open.project.sequences.push(movie)
-    result = `已导入新短片「${movie.name}」· ${movie.tracks.length} 轨`
+    result = `已导入新视频「${movie.name}」· ${movie.tracks.length} 轨`
   }
   const list = [...report.extensions].join('、')
   if (list) report.notes.add(op === 'exchange.export' ? `仅存于 Oneiron 扩展，其他软件可能忽略：${list}` : `从 Oneiron 扩展恢复：${list}`)

@@ -3,10 +3,10 @@ import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { BotModel, Embedding } from '../../shared/bots'
 
 export const localProvider = 'pion-lmstudio-local'
-const chatPort = 1234
+export const chatPort = 1234
 interface LocalModel {
   key: string; type: string; display_name?: string
-  loaded_instances: { id: string; config: { context_length: number } }[]
+  loaded_instances: { id: string; config?: { context_length?: number } }[]
   architecture?: string; quantization?: unknown; size_bytes?: number; format?: string
   params_string?: string; max_context_length?: number; embedding_length?: number; selected_variant?: string
 }
@@ -36,7 +36,7 @@ export async function localModels(port = chatPort) {
       if (selection) embeddings.push(selection)
     } else if (item.type === 'llm' && port === chatPort) {
       for (const instance of item.loaded_instances) {
-        const contextWindow = instance.config?.context_length
+        const contextWindow = instance.config?.context_length ?? item.max_context_length
         if (contextWindow) chat.push({ id: instance.id, name: item.display_name ?? instance.id, contextWindow })
       }
     }

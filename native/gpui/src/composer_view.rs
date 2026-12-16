@@ -1074,6 +1074,12 @@ impl MainView {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn present_history_layout_for_test(&mut self) {
+        self.headless_picker_input = Some(true);
+        self.chat.present_history_layout_for_test();
+    }
+
     pub(crate) fn history_preview_glass(&self) -> crate::chat_view::OverlayGlass { self.chat.history_preview_glass() }
 
     pub(crate) fn history_preview_allowed(&self) -> Rc<Cell<bool>> { self.chat.history_preview_allowed() }
@@ -1225,13 +1231,16 @@ impl MainView {
         self.pane_height.is_some_and(|height| height < COMPOSER_MIN_HEIGHT + 1.)
     }
 
-    pub fn set_chat_context(&mut self, bot_mode: bool, route: &str, tab: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Returns true when the Chat pane remounts and needs its current command and media bindings.
+    pub fn set_chat_context(&mut self, bot_mode: bool, route: &str, tab: &'static str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let changed_tab = self.chat_tab != tab;
         if !self.chat.on_route(bot_mode, route) || changed_tab {
             self.retire_corner_focus();
             self.dismiss_slash(window, cx);
             self.chat.retire_drawer_focus(true, window, cx);
-            self.chat.set_route(bot_mode, route);
+            if !self.chat.set_route(bot_mode, route) && self.chat_tab == CHAT_TAB {
+                self.chat.retire_history_placement();
+            }
             self.picker_completion = None;
             if !bot_mode && self.composer.read(cx).backend.is_some() { self.chat.use_backend(); }
             let rows = self.editor_rows;
@@ -1272,6 +1281,7 @@ impl MainView {
             self.update_composer(window, cx);
             cx.notify();
         }
+        changed_tab && tab == CHAT_TAB
     }
 
     pub(crate) fn project_child(&mut self, source: &crate::child_sessions::ChildSessions, window: &mut Window, cx: &mut Context<Self>) {

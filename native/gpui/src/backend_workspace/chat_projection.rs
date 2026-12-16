@@ -369,6 +369,9 @@ impl Workspace {
         (model.unwrap_or_default().into(), level.unwrap_or_default().into())
     }
 
+    // A tab switch disarms the editor even if the selected session stays unchanged.
+    pub(crate) fn resume_chat_projection(&mut self) { self.dirty = true; }
+
     pub fn project_chat(&mut self, content: &Entity<MainView>, route: &str, cx: &mut App) -> Option<Admit> {
         // Includes the original startup display.read adoption, without another read.
         self.show_cost = self.display_preferences.show_cost.unwrap_or(true);

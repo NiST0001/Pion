@@ -97,6 +97,7 @@ pub(super) fn local_draft_id(bot: bool, route: &str) -> Option<u64> {
 }
 pub const HEADER_HEIGHT: f32 = 52.;
 pub const COMPACT_HEADER_HEIGHT: f32 = 38.;
+pub(crate) const MESSAGE_TEXT_SIZE: f32 = 20.;
 const BUBBLE_RADIUS: f32 = 14.;
 const CAP_CLEARANCE: f32 = 6.;
 const CAP_SIDE_RATIO: f32 = 0.67;
@@ -1252,7 +1253,7 @@ fn message_body(index: usize, role: MessageBodyRole, body: impl IntoElement, fra
         // Leave the glyph outline and fractional-DPI ink inside the glass
         // content lane, including the first/last wrapped CJK line.
         .px(px(if oneiron { 24. } else { 18. })).py(px(if oneiron { 18. } else { 13. }))
-        .text_size(px(if oneiron { 20. } else { 19. })).line_height(px(if oneiron { 34. } else { 31. }))
+        .text_size(px(if oneiron { MESSAGE_TEXT_SIZE } else { 19. })).line_height(px(if oneiron { 34. } else { 31. }))
         .text_color(ink(forced, if oneiron { 0xf2e8dc } else { FOREGROUND }))
         .when(oneiron, |d| d.flex().flex_col())
         .when(forced, |d| d.bg(rgb(0x000000)).border_1().border_color(rgb(0xffffff)))

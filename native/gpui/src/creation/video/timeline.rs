@@ -1,10 +1,13 @@
 //! The ruler, lanes and pointer all share one measured, horizontally scrolling origin.
 use super::*;
-use crate::controls::{RowBand, RowGrid, slider::{SliderInput, capture_slider}};
-use gpui::{Bounds, DispatchPhase, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollEvent, canvas, point};
+use crate::controls::{RowBand, RowGrid, slider::{SliderInput, capture_pointer}};
+use gpui::{Bounds, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollEvent, canvas, point};
 use std::ops::Range;
 
 mod clips;
+mod menu;
+pub(super) use menu::Menu;
+mod ripple;
 mod ruler;
 mod shortcuts;
 mod timecode;
@@ -13,10 +16,41 @@ mod waveform;
 use clips::{Action as ClipAction, CLIPS};
 
 const RULER: f32 = 32.;
-const LANE: f32 = 64.;
+pub(super) const LANE: f32 = 64.;
+
+impl layout::Desk {
+    fn lane_height(&self) -> f32 { LANE + 8. * self.lane_zoom as f32 }
+
+    fn zoom_tracks(&mut self, step: i32, y: Pixels, window: &Window) {
+        let old = window.pixel_snap(px(self.lane_height()));
+        self.lane_zoom = (self.lane_zoom + step).clamp(-3, 12);
+        let height = window.pixel_snap(px(self.lane_height()));
+        // Preserve the fractional row under the pointer. The scroll range is
+        // recomputed at the new pitch on the next prepaint.
+        let port = self.tracks.bounds();
+        let anchor = (y - port.top()).clamp(px(0.), port.size.height);
+        let row = (anchor - self.tracks.offset().y) / old;
+        self.tracks.set_offset(point(px(0.), (anchor - height * row).min(px(0.))));
+    }
+
+    fn scroll_tracks(&self, delta: Pixels) {
+        let y = (self.tracks.offset().y + delta).clamp(-self.tracks.max_offset().y, px(0.));
+        self.tracks.set_offset(point(px(0.), y));
+    }
+}
+
+// Keep display and image-drop hit testing on the same AI row split.
+fn marker_top(height: f32) -> f32 { (height * 28. / LANE).round().max(24.) }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Controls { Tracks, Seek, Drag, Help }
+pub(super) enum Controls { Tracks, Generate, Seek, Drag }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Pointer {
+    #[default] Select,
+    Cut,
+    Ripple,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Edge { Head, Body, Tail }
@@ -55,9 +89,29 @@ pub(super) struct LaneViewport {
     clip: Bounds<Pixels>,
 }
 
+impl LaneViewport {
+    fn at(&self, position: Point<Pixels>) -> Option<usize> {
+        if !self.clip.contains(&position) { return None; }
+        self.visible.clone().find(|&i| self.grid.bounds(i).contains(&position))
+    }
+
+    // Hit-test the original grid even while the monitor shows the projected lane.
+    // A horizontal drag along a seam must not create a track.
+    fn insertion(&self, point: Point<Pixels>, origin_y: Pixels) -> Option<usize> {
+        if self.visible.is_empty() || (point.y - origin_y).abs() < px(8.)
+            || point.x < self.clip.left() || point.x >= self.clip.right() { return None; }
+        let height = self.grid.bounds(0).size.height;
+        if point.y < self.clip.top() - height || point.y > self.clip.bottom() + height { return None; }
+        if point.y <= self.clip.top() { return Some(self.visible.start); }
+        if point.y >= self.clip.bottom().min(self.grid.bounds(self.visible.end).top()) { return Some(self.visible.end); }
+        (self.visible.start..=self.visible.end).find(|&i| (self.grid.bounds(i).top() - point.y).abs() <= px(8.))
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Lane {
     clip: Bounds<Pixels>,
+    height: f32,
     rate: f64,
     scale: f64,
 }
@@ -77,11 +131,14 @@ enum Placement { Clip, Frame, CutFrame }
 
 fn placement(track: &Value, asset: &str, raw: i64, snapped: i64, upper: bool) -> Option<(i64, Placement)> {
     if track["locked"] == true || track["linkedTrackId"].is_string() { return None; }
+    if asset == "image" && let Some(g) = generation_at(track, raw) {
+        return placement(g, asset, raw, snapped, upper);
+    }
     if kind(track) == "aiVideo" && asset == "image" {
         let at = if contains(track, snapped) { snapped } else { raw };
         return contains(track, at).then_some((at, if upper { Placement::CutFrame } else { Placement::Frame }));
     }
-    (kind(track) == asset && !ai(track)).then_some((snapped, Placement::Clip))
+    (lane_kind(kind(track)) == lane_kind(asset) && !ai(track)).then_some((snapped, Placement::Clip))
 }
 
 fn marker_time(group: &str, m: &Value) -> i64 {
@@ -91,7 +148,7 @@ fn marker_time(group: &str, m: &Value) -> i64 {
 // Snapshot the visible cut positions once per gesture. Positions in the ruler are absolute.
 fn snap_points(seq: &Value) -> Vec<i64> {
     let mut points = vec![0];
-    for t in rows(&seq["tracks"]) {
+    for t in rows(&seq["tracks"]).iter().flat_map(|t| std::iter::once(t).chain(rows(&t["generations"]))) {
         for clip in rows(&t["clips"]) { points.extend([start(clip), end(clip)]); }
         if !ai(t) { continue; }
         points.extend([start(t), end(t)]);
@@ -111,10 +168,24 @@ fn snap_shift(points: &[i64], at: i64, px_per_frame: f64) -> Option<i64> {
         .min_by_key(|d| d.abs()).filter(|d| d.abs() as f64 * px_per_frame <= 8.)
 }
 
+enum Destination {
+    Lane(String),
+    Insert { index: usize, lane: Value },
+}
+
+impl Destination {
+    fn key(&self) -> &str {
+        match self { Self::Lane(key) => key, Self::Insert { lane, .. } => id(lane) }
+    }
+}
+
 pub(super) struct Drag {
     target: Target,
     anchor: i64,
+    origin_y: Pixels,
     delta: i64,
+    destination: Option<Destination>,
+    still: bool,
     snap: bool,
     scale_key: bool,
     points: Vec<i64>,
@@ -124,36 +195,66 @@ pub(super) struct Drag {
 }
 
 impl Drag {
+    fn land(&mut self, seq: &Value, ui: &VideoState, point: Point<Pixels>) -> bool {
+        let Some(view) = &ui.lanes else { return false };
+        let Some(source) = owner(seq, &ui.track) else { return false };
+        if let Some(index) = view.insertion(point, self.origin_y) {
+            match &mut self.destination {
+                Some(Destination::Insert { index: at, .. }) => *at = index,
+                _ => self.destination = Some(Destination::Insert {
+                    index, lane: new_track(lane_kind(kind(source)), 0, 0),
+                }),
+            }
+            return true;
+        }
+        let Some(row) = view.at(point).and_then(|i| rows(&seq["tracks"]).get(i)) else { return false };
+        if audio(source) != audio(row) || row["locked"] == true { return false; }
+        self.destination = (id(source) != id(row)).then(|| Destination::Lane(id(row).to_owned()));
+        true
+    }
+
     pub(super) fn preview(&self, original: &Value, ui: &VideoState) -> Option<Value> {
-        if self.delta == 0 || matches!(self.target, Target::Seek | Target::Asset(_)) { return None; }
+        if (self.delta == 0 && self.destination.is_none()) || matches!(self.target, Target::Seek | Target::Asset(_)) { return None; }
         self.project(original, ui).ok().map(|(seq, _, _)| seq)
     }
 
-    // Derive both the in-memory preview and the one committed operation from the same range.
-    fn project(&self, original: &Value, ui: &VideoState) -> Result<(Value, Value, i64), String> {
+    // Derive the preview and the single undo step from the same range.
+    fn project(&self, original: &Value, ui: &VideoState) -> Result<(Value, Vec<Value>, i64), String> {
         let mut seq = original.clone();
-        let track = list(&mut seq, "tracks").iter_mut().find(|t| id(t) == ui.track).ok_or("请选择轨道")?;
+        let track = subject_mut(&mut seq, &ui.track).ok_or("请选择轨道")?;
+        if let Target::Block { clip, edge: Edge::Body } = &self.target {
+            let block = match clip {
+                Some(key) => find(&track["clips"], key).ok_or("请选择片段")?,
+                None => track,
+            };
+            let at = start(block);
+            let delta = self.delta.max(-self.edges.iter().copied().min().unwrap_or(at));
+            let to = self.destination.as_ref().map(Destination::key);
+            let mut edits = Vec::new();
+            if let Some(Destination::Insert { index, lane }) = &self.destination {
+                list(&mut seq, "tracks").insert(*index, lane.clone());
+                edits.push(json!({"op":"track.add","args":{"id":id(lane),"kind":kind(lane),"index":index}}));
+            }
+            clips::move_preview(&mut seq, &self.ids, delta, to)?;
+            edits.push(clips::edit("clips.move", &self.ids, Some(delta), to));
+            return Ok((seq, edits, at + delta));
+        }
         let shift = |n: i64| (n + self.delta).max(0);
         let (op, args, cursor) = match &self.target {
             Target::Seek | Target::Asset(_) => unreachable!(),
             Target::Block { clip: Some(key), edge } => {
                 let c = find(&track["clips"], key).ok_or("请选择片段")?;
                 let (mut at, mut length) = (start(c), duration(c));
-                let image = kind(track) == "image";
+                let ripple = ui.desk.pointer == Pointer::Ripple;
+                let image = self.still || kind(track) == "image";
                 let retimed = c["speed"].is_number() || !rows(&c["speedKeys"]).is_empty();
                 let offset = c["offset"].as_f64().unwrap_or_default();
                 match edge {
-                    Edge::Body => {
-                        let first = self.edges.iter().copied().min().unwrap_or(at);
-                        let delta = self.delta.max(-first);
-                        for (source, clip) in clips::members(original, &self.ids) {
-                            set_range(&mut seq, id(source), Some(id(clip)), start(clip) + delta, duration(clip), None)?;
-                        }
-                        return Ok((seq, clips::edit("clips.move", &self.ids, Some(delta), None), at + delta));
-                    }
+                    Edge::Body => unreachable!(),
                     Edge::Tail => length = shift(length).max(1),
                     Edge::Head => {
-                        let room = if image || retimed { at } else { at.min(offset.floor() as i64) };
+                        let room = if ripple { self.delta.abs() } else { at };
+                        let room = if image || retimed { room } else { room.min(offset.floor() as i64) };
                         let delta = self.delta.clamp(-room, length - 1);
                         at += delta;
                         length -= delta;
@@ -166,15 +267,17 @@ impl Drag {
                     args["offset"] = json!(if image { 0 } else { n + delta });
                     Some(args["offset"].clone())
                 } else { Some(json!(if image { 0. } else { offset + delta as f64 })) };
+                if ripple { at = start(c); }
                 set_range(&mut seq, &ui.track, Some(key), at, length, preview_offset)?;
-                ("clip.trim", args, if *edge == Edge::Tail { at + length - 1 } else { at })
+                let cursor = if *edge == Edge::Tail { at + length - 1 } else { at };
+                if ripple {
+                    let edits = ripple::trim(original, &mut seq, &ui.track, key, *edge, args)?;
+                    return Ok((seq, edits, cursor));
+                }
+                ("clip.trim", args, cursor)
             }
             Target::Block { clip: None, edge } => {
-                let edit = if *edge == Edge::Body {
-                    let at = shift(start(track));
-                    track["start"] = json!(at);
-                    ("track.move", json!({"start":at}), at)
-                } else {
+                let edit = {
                     let head = *edge == Edge::Head;
                     let raw = if head { (duration(track) - self.delta).clamp(1, end(track)) }
                         else { shift(duration(track)).max(1) };
@@ -207,7 +310,7 @@ impl Drag {
                 (op, json!({"id":key,(pos):new}), start(track) + new)
             }
         };
-        Ok((seq, command(&ui.track, op, args), cursor))
+        Ok((seq, vec![command(&ui.track, op, args)], cursor))
     }
 }
 
@@ -217,9 +320,11 @@ enum Zoom { Step(i32), Fit, Frame }
 impl VideoState {
     fn pixels_per_second(&self) -> f64 { 48. * 2.0f64.powi(self.zoom) }
 
+    // Captured drags may cross frame zero: a ripple head can reveal earlier
+    // source frames while its timeline start stays at zero.
     fn time_at(&self, x: Pixels, rate: f64) -> i64 {
         let distance = x.as_f32() as f64 - self.timeline_origin().as_f32() as f64;
-        ((distance * rate / self.pixels_per_second()).round() as i64).max(0)
+        (distance * rate / self.pixels_per_second()).round() as i64
     }
 
     fn timeline_origin(&self) -> Pixels {
@@ -237,7 +342,7 @@ impl VideoState {
         let old = self.pixels_per_second();
         let offset = self.timeline.offset().x.as_f32() as f64;
         let cursor = offset + self.cursor as f64 * (old / rate);
-        let x = pointer.map(|p| (p - self.timeline.bounds().left()).as_f32() as f64)
+        let x = pointer.map(|p| (p - self.timeline.bounds().left()).as_f32().max(0.) as f64)
             .unwrap_or(if (0.0..viewport).contains(&cursor) { cursor } else { viewport * 0.5 });
         let frame_zoom = rate.log2().ceil() as i32; // At least 48 px per frame, also at high rates.
         self.zoom = match zoom {
@@ -274,22 +379,25 @@ impl CreationPanel {
     fn begin_drag(&mut self, t: &str, target: Target, event: &MouseDownEvent, cx: &mut Context<Self>) {
         if !self.ready() { return; }
         let Some(seq) = self.clip_sequence() else { return };
-        let anchor = self.video.time_at(event.position.x, fps(seq));
+        let anchor = self.video.time_at(event.position.x, fps(seq)).max(0);
         let mut cursor = anchor;
-        let track = find(&seq["tracks"], t);
-        let locked = track.is_some_and(|track| track["locked"] == true || track["linkedTrackId"].is_string());
-        let target = if locked { Target::Seek } else { target };
+        let track = subject(seq, t);
+        let locked = owner(seq, t).is_some_and(|track| track["locked"] == true || track["linkedTrackId"].is_string());
+        let mut target = if locked { Target::Seek } else { target };
         let snap = self.video.snap && !event.modifiers.alt;
         let scale_key = event.modifiers.control || event.modifiers.platform;
-        let points = if snap { snap_points(seq) } else { vec![] };
+        let cut = !t.is_empty() && (event.modifiers.shift || (!scale_key && self.video.desk.pointer == Pointer::Cut
+            && matches!(target, Target::Block { edge: Edge::Body, .. })));
+        let points = if snap && !cut { snap_points(seq) } else { vec![] };
         let mut edges = Vec::new();
         let mut ids = Vec::new();
         let mut toggle = false;
+        let mut still = false;
         if matches!(target, Target::Seek) {
             cursor += snap_shift(&points, anchor, self.video.pixels_per_second() / fps(seq)).unwrap_or(0);
         }
         if let Some(t) = track {
-            match &target {
+            match &mut target {
                 Target::Mark(group, key) => {
                     if let Some(mark) = find(&t[*group], key) {
                         cursor = start(t) + marker_time(group, mark);
@@ -299,15 +407,18 @@ impl CreationPanel {
                 Target::Block { clip, edge } => {
                     let block = clip.as_deref().and_then(|key| find(&t["clips"], key)).unwrap_or(t);
                     cursor = cursor.min(end(block) - 1).max(start(block));
-                    if let Some(key) = clip {
-                        toggle = !event.modifiers.shift && scale_key;
-                        ids = self.selected_clip_ids(seq);
-                        if toggle {
-                            if let Some(i) = ids.iter().position(|k| k == key) { ids.remove(i); }
-                            else { ids.push(key.clone()); }
-                        } else if *edge != Edge::Body || !ids.contains(key) {
-                            ids = vec![key.clone()];
-                        }
+                    still = self.is_still(t, block);
+                    let key = id(block);
+                    toggle = !event.modifiers.shift && scale_key;
+                    if !toggle && clip.is_some() && *edge == Edge::Body && self.video.desk.pointer == Pointer::Ripple && !self.generated_sound(block) {
+                        *edge = if cursor - start(block) < end(block) - cursor { Edge::Head } else { Edge::Tail };
+                    }
+                    ids = self.selected_clip_ids(seq);
+                    if toggle {
+                        if let Some(i) = ids.iter().position(|k| k == key) { ids.remove(i); }
+                        else { ids.push(key.to_owned()); }
+                    } else if *edge != Edge::Body || !ids.iter().any(|k| k == key) {
+                        ids = vec![key.to_owned()];
                     }
                     if !toggle && ids.len() > 1 && *edge == Edge::Body {
                         for (_, c) in clips::members(seq, &ids) { edges.extend([start(c), end(c)]); }
@@ -319,15 +430,15 @@ impl CreationPanel {
                 Target::Seek | Target::Asset(_) => ()
             }
             self.video.track = id(t).to_owned();
-            self.form[CLIPS]["ids"] = if event.modifiers.shift || !matches!(target, Target::Block { clip: Some(_), .. }) {
+            self.form[CLIPS]["ids"] = if cut || !matches!(target, Target::Block { .. }) {
                 Value::Null
             } else { json!(ids) };
         }
         if !matches!(target, Target::Asset(_)) { self.video.seek(cursor); }
-        if event.modifiers.shift && !t.is_empty() {
+        if cut {
             self.cut_at_cursor(None, true, cx);
         } else if !toggle {
-            self.video.drag = Some(Drag { target, anchor, delta: 0, snap, scale_key, points, edges, ids, revision: self.data["project"]["revision"].clone() });
+            self.video.drag = Some(Drag { target, anchor, origin_y: event.position.y, delta: 0, destination: None, still, snap, scale_key, points, edges, ids, revision: self.data["project"]["revision"].clone() });
         }
         cx.stop_propagation();
         cx.notify();
@@ -341,7 +452,7 @@ impl CreationPanel {
             if !this.ready() { return; }
             if let Some(owner) = asset.version_track.as_deref() {
                 if this.sequence().is_some_and(|s| rows(&s["tracks"]).iter().any(|t|
-                    t["linkedTrackId"] == owner && t["locked"] == true)) { return; }
+                    t["locked"] == true && rows(&t["clips"]).iter().any(|c| c["link"] == owner))) { return; }
             } else {
                 window.prevent_default();
                 this.video.asset = asset.key.clone();
@@ -354,15 +465,18 @@ impl CreationPanel {
         let drag = self.video.drag.as_ref()?;
         let Target::Asset(source) = &drag.target else { return None };
         let lanes = self.video.lanes.as_ref()?;
-        if !lanes.clip.contains(&position) { return None; }
-        let index = lanes.visible.clone().find(|&i| lanes.grid.bounds(i).contains(&position))?;
-        let upper = position.y - lanes.grid.bounds(index).top() < px(28.);
+        let index = lanes.at(position)?;
+        let row = lanes.grid.bounds(index);
+        let upper = position.y - row.top() < px(marker_top(row.size.height.as_f32()));
         let track = rows(&seq["tracks"]).get(index)?;
         let asset = find(&self.data["project"]["assets"], &source.key)?;
-        let raw = self.video.time_at(position.x, fps(seq));
+        let raw = self.video.time_at(position.x, fps(seq)).max(0);
         let scale = self.video.pixels_per_second() / fps(seq);
         let snapped = raw + snap_shift(&drag.points, raw, scale).unwrap_or(0);
-        let (at, action) = placement(track, kind(asset), raw, snapped, upper)?;
+        let (mut at, action) = placement(track, kind(asset), raw, snapped, upper)?;
+        if action == Placement::Clip && source.version_track.is_none() {
+            at = insertion_time(track, at, asset_length(seq, asset));
+        }
         Some((index, at, action))
     }
 
@@ -372,7 +486,9 @@ impl CreationPanel {
         let asset = asset.clone();
         let landing = self.sequence().and_then(|seq| {
             let (index, at, action) = self.asset_drop(seq, position)?;
-            Some((id(&seq["tracks"][index]).to_owned(), at, action))
+            let lane = &seq["tracks"][index];
+            let target = if action == Placement::Clip { lane } else { generation_at(lane, at)? };
+            Some((id(target).to_owned(), at, action))
         });
         let current = self.ready() && self.data["project"]["revision"] == drag.revision;
         // A release back on the version button still belongs to its normal selection click.
@@ -395,14 +511,14 @@ impl CreationPanel {
         !allow_click
     }
 
-    fn drag_input(&mut self, input: SliderInput, cx: &mut Context<Self>) -> bool {
+    fn drag_input(&mut self, input: SliderInput, pointer: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if matches!(input, SliderInput::Release(_)) && self.release_asset(pointer, cx) { return true; }
         let Some(mut drag) = self.video.drag.take() else { return false };
         if !self.ready() || self.page != CreationPage::Video || self.data["project"]["revision"] != drag.revision {
             return false;
         }
         if matches!(drag.target, Target::Asset(_)) && input != SliderInput::Cancel {
             self.video.drag = Some(drag);
-            if matches!(input, SliderInput::Release(_)) { return false; } // release_asset needs both coordinates.
             cx.notify();
             return true;
         }
@@ -411,6 +527,13 @@ impl CreationPanel {
             SliderInput::Preview(x) | SliderInput::Release(x) => x,
             SliderInput::Cancel => { cx.notify(); return true; }
         };
+        if matches!(drag.target, Target::Block { edge: Edge::Body, .. }) && !drag.land(seq, &self.video, pointer) {
+            drag.delta = 0;
+            drag.destination = None;
+            if matches!(input, SliderInput::Preview(_)) { self.video.drag = Some(drag); }
+            cx.notify();
+            return true;
+        }
         let position = self.video.time_at(x, fps(seq));
         let scale = self.video.pixels_per_second() / fps(seq);
         drag.delta = position - drag.anchor;
@@ -419,15 +542,19 @@ impl CreationPanel {
         } else {
             drag.delta += drag.edges.iter().filter_map(|at| snap_shift(&drag.points, at + drag.delta, scale))
                 .min_by_key(|d| d.abs()).unwrap_or(0);
-            if matches!(input, SliderInput::Release(_)) && drag.delta == 0 && drag.ids.len() > 1
-                && let Target::Block { clip: Some(key), .. } = &drag.target {
+            if matches!(input, SliderInput::Release(_)) && drag.delta == 0 && drag.destination.is_none() && drag.ids.len() > 1
+                && let Target::Block { clip, .. } = &drag.target {
                 // A press inside the group keeps it intact until we know this was just a click.
-                self.form[CLIPS]["ids"] = json!([key]);
-            } else if matches!(input, SliderInput::Release(_)) && drag.delta != 0 {
+                self.form[CLIPS]["ids"] = json!([clip.as_deref().unwrap_or(&self.video.track)]);
+            } else if matches!(input, SliderInput::Release(_)) && (drag.delta != 0 || drag.destination.is_some()) {
                 match drag.project(seq, &self.video) {
-                    Ok((preview, edit, cursor)) if preview != *seq => {
+                    Ok((preview, edits, cursor)) if preview != *seq => {
+                        // A generation owns its selection across lanes; media uses the destination lane.
+                        if let Some(to) = &drag.destination && matches!(drag.target, Target::Block { clip: Some(_), .. }) {
+                            self.video.track = to.key().to_owned();
+                        }
                         self.video.seek(cursor);
-                        self.timeline_batch(vec![edit], cx);
+                        self.timeline_batch(edits, cx);
                     }
                     Ok(_) => (),
                     Err(error) => self.error = Some(error),
@@ -447,18 +574,19 @@ impl CreationPanel {
         }))
     }
 
-    fn video_block(&self, track: &Value, clip: Option<&Value>, lane: Lane,
+    fn video_block(&self, row: &Value, block: &Value, lane: Lane,
         window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let block = clip.unwrap_or(track);
+        let track = if ai(block) { block } else { row };
+        let clip = (!ai(block)).then_some(block);
         let left = x_at(start(block), lane.scale);
         let width = x_at(duration(block), lane.scale).max(2.);
-        let height = if ai(track) { 23. } else { LANE - 7. };
-        let area_height = if ai(track) { LANE - 3. } else { height };
+        let height = if ai(track) { marker_top(lane.height) - 5. } else { lane.height - 7. };
+        let area_height = if ai(track) { lane.height - 3. } else { height };
         if !lane.intersects(left, 3., width, area_height) { return None; }
         let key = id(block);
         let target = |edge| Target::Block { clip: clip.map(|c| id(c).to_owned()), edge };
         let selection = &self.form[CLIPS]["ids"];
-        let selected = clip.is_some() && rows(selection).iter().any(|value| value == key);
+        let selected = rows(selection).iter().any(|value| value == key);
         let active = selected || (!selection.is_array() && self.video.track == id(track) && contains(block, self.video.cursor));
         let ink = self.palette.colors();
         let color = if active { ink.accent } else if audio(track) { ink.warm } else { ink.text };
@@ -468,22 +596,29 @@ impl CreationPanel {
             None => None,
         };
         let asset = source.and_then(|key| find(&self.data["project"]["assets"], key));
-        let wave = asset.and_then(|a| self.audio_waveform(track, clip, a, lane.rate, color));
+        let wave = asset.and_then(|a| self.audio_waveform(track, clip, a, lane.rate, height, color));
         let title_height = if ai(track) && wave.is_some() { 15. } else { 20. };
         let title_left = left.max(lane.clip.left().as_f32());
         let title_width = (left + width).min(lane.clip.right().as_f32()) - title_left;
-        let name = asset.map_or_else(|| track_name(kind(track)), |a| label(&a["name"]));
-        let link = if track["linkedTrackId"].is_string() { "AI 原声 · " } else if block["link"].is_string() { "联 · " } else { "" };
+        let name = asset.map_or_else(|| block["name"].as_str().unwrap_or_else(|| track_name(kind(track))), |a| label(&a["name"]));
+        let paired = audio(row) && self.generated_sound(block);
+        let link = if paired { "AI 原声 · " } else if block["link"].is_string() { "联 · " }
+            else if ai(block) && asset.is_some() { "AI · " } else { "" };
         let timing = format!("{:.3} s · {} 帧", duration(block) as f64 / lane.rate, duration(block));
-        let two_lines = !ai(track) && wave.is_none();
+        let two_lines = height >= 40. && !ai(track) && wave.is_none();
         let mut title = format!("{link}{name}");
         if !two_lines { title.push_str(&format!(" · {timing}")); }
         let text = |size| div().ml(px(title_left - left)).w(px(title_width)).truncate().px(px(12.))
             .text_size(px(size)).line_height(px(title_height));
         let face = ElementId::from(format!("video-block-{}-{key}", id(track)));
-        let enabled = self.ready() && track["locked"] != true && !track["linkedTrackId"].is_string();
+        let enabled = self.ready() && row["locked"] != true && !row["linkedTrackId"].is_string();
         let body = self.time_grab(div().w_full().h(px(height)).flex().flex_col().justify_center().overflow_hidden(),
-            id(track), target(Edge::Body), cx).id(face.clone()).cursor_pointer().rounded(px(7.))
+            id(track), target(Edge::Body), cx).id(face.clone()).rounded(px(7.))
+            .cursor(match self.video.desk.pointer {
+                Pointer::Cut if enabled => gpui::CursorStyle::Crosshair,
+                Pointer::Ripple if enabled && clip.is_some() => gpui::CursorStyle::ResizeLeftRight,
+                _ => gpui::CursorStyle::PointingHand,
+            })
             .when(self.palette == NativePalette::Contrast, |d| d.border_1().border_color(rgb(color)))
             .when(active, |d| d.child(div().absolute().top_0().left_0().w_full().h(px(2.)).bg(rgb(color))))
             .child(text(14.).text_color(rgb(color)).when(selected, |d| d.child("✓ ")).child(title))
@@ -492,8 +627,8 @@ impl CreationPanel {
         let mut element = div().absolute().left(px(left)).top(px(3.)).w(px(width)).h(px(area_height))
             .child(style::selection_feedback(body, face, self.wire.scope().epoch, enabled, 7., self.palette, window, cx));
         // Keep both grips above the opening cut and any marks close to the edges.
-        if ai(track) { element = self.video_marks(element, track, lane, window, cx); }
-        if !enabled { return Some(element); }
+        if ai(track) { element = self.video_marks(element, track, lane, enabled, window, cx); }
+        if !enabled || paired { return Some(element); }
         for (edge, side) in [(Edge::Head, "head"), (Edge::Tail, "tail")] {
             let grip_id = ElementId::from(format!("video-{side}-{}-{key}", id(track)));
             let grip = self.time_grab(div().absolute().top_0().h(px(height)).w(px((width * 0.25).min(12.)))
@@ -507,14 +642,15 @@ impl CreationPanel {
         Some(element)
     }
 
-    fn video_marks(&self, mut lane: Div, t: &Value, view: Lane, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn video_marks(&self, mut lane: Div, t: &Value, view: Lane, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let scale = view.scale;
         for group in ["shots", "frames", "cues"] {
             let marks = rows(&t[group]);
             let cut = group == "shots";
             let pos = if cut { "start" } else { "at" };
-            let (top, height, max_width) = if cut { (3., 23., 8.) } else { (28., 34., 55.) };
+            let split = marker_top(view.height);
+            let (top, height, max_width) = if cut { (3., split - 5., 8.) } else { (split, view.height - split - 2., 55.) };
             let x = |m: &Value| x_at(start(t) + frame(&m[pos]), scale);
             let first = marks.partition_point(|m| x(m) + max_width <= view.clip.left().as_f32());
             for (i, mark) in marks.iter().enumerate().skip(first) {
@@ -524,7 +660,7 @@ impl CreationPanel {
                 let next = marks.get(i + 1).map_or(duration(t), |m| frame(&m[pos])).min(duration(t));
                 let width = x_at(next - at, scale).clamp(2., max_width);
                 if !view.intersects(left, top, width, height) { continue; }
-                let lock = t["locked"] == true || (cut && at == 0);
+                let lock = !enabled || (cut && at == 0);
                 let target = if lock { Target::Seek } else { Target::Mark(group, id(mark).to_owned()) };
                 let element_id = ElementId::from(format!("video-mark-{}", id(mark)));
                 let base = div().absolute().left(px(x_at(at, scale))).top(px(top - 3.)).h(px(height)).w(px(width)).overflow_hidden();
@@ -537,7 +673,7 @@ impl CreationPanel {
                         .bg(ink.opacity(if p == NativePalette::Contrast { 1. } else { 0.66 + 0.34 * gain })));
                 if group == "frames" {
                     if let Some(asset) = find(&self.data["project"]["assets"], label(&mark["assetId"])) {
-                        mark_area = mark_area.child(self.thumb(label(&asset["thumbnail"]), 47., 32.)
+                        mark_area = mark_area.child(self.thumb(label(&asset["thumbnail"]), 47., (height - 2.).min(32.))
                             .when(mark["submit"] == false, |d| d.opacity(0.5)));
                     }
                 } else if group == "cues" {
@@ -562,21 +698,31 @@ impl CreationPanel {
     }
 
     fn timeline_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ready() || self.video.drag.is_some() { return; }
-        let d = event.delta.pixel_delta(window.line_height());
-        if event.modifiers.control && d.y != px(0.) {
-            self.timeline_zoom(Zoom::Step(if d.y > px(0.) { 1 } else { -1 }), Some(event.position.x));
-        } else if event.modifiers.shift {
-            self.video.pan((self.video.timeline.offset().x + d.x + d.y).as_f32());
-        } else { return; }
         window.prevent_default();
         cx.stop_propagation();
+        if !self.ready() || self.video.drag.is_some() { return; }
+        let d = event.delta.pixel_delta(window.line_height());
+        // Some platforms already rotate Shift+wheel onto X.
+        let delta = if d.x.abs() > d.y.abs() { d.x } else { d.y };
+        if delta == px(0.) { return; }
+        let step = if delta > px(0.) { 1 } else { -1 };
+        let mods = event.modifiers;
+        if mods.control && mods.shift {
+            self.video.desk.scroll_tracks(delta);
+        } else if mods.control {
+            self.video.desk.zoom_tracks(step, event.position.y, window);
+        } else if mods.alt {
+            self.timeline_zoom(Zoom::Step(step), Some(event.position.x));
+        } else {
+            self.video.pan((self.video.timeline.offset().x + delta).as_f32());
+        }
         cx.notify();
     }
 
     fn video_track_name(&self, track: &Value, number: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let key = id(track).to_owned();
-        let active = self.video.track == key;
+        let active = self.video.drag.as_ref().and_then(|d| d.destination.as_ref().map(Destination::key))
+            .map_or_else(|| owns(track, &self.video.track), |to| key == to);
         let at = start(track);
         let ink = self.palette.colors();
         let color = if active { ink.accent } else if audio(track) { ink.warm } else { ink.text };
@@ -585,18 +731,16 @@ impl CreationPanel {
         let mut detail = [("locked", "锁定"), ("hidden", "隐藏"), ("muted", "静音"), ("solo", "独奏")]
             .into_iter().filter_map(|(flag, title)| (track[flag] == true).then_some(title)).collect::<Vec<_>>().join(" · ");
         if detail.is_empty() {
-            detail = match kind(track) {
-                "aiVideo" => format!("{} 镜", rows(&track["shots"]).len()),
-                "aiAudio" => format!("{} 个提示点", rows(&track["cues"]).len()),
-                _ => format!("{} 段", rows(&track["clips"]).len()),
-            };
+            detail = format!("{} 段", blocks(track).count());
         }
         let title: gpui::SharedString = format!("{code} · {name} · {detail}").into();
         let contrast = self.palette == NativePalette::Contrast;
+        let height = self.video.desk.lane_height();
+        let manage = key.clone();
         let button = self.action(format!("video-track-{key}"), "", window, cx, move |this, _| {
             this.video.track = key.clone();
             this.timeline_seek(at);
-        }).w_full().h(px(52.)).min_w_0().overflow_hidden().px_2().gap_2().selected(active)
+        }).w_full().h(px((height - 12.).clamp(32., 56.))).min_w_0().overflow_hidden().px_2().gap_2().selected(active)
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .accessibility_label(title.clone())
             .tooltip(move |_, cx| cx.new(|_| crate::controls::StatusHint(title.clone(), contrast)).into())
@@ -604,8 +748,18 @@ impl CreationPanel {
                 .font_weight(gpui::FontWeight::SEMIBOLD).when(active, |d| d.underline()).child(code)))
             .child(div().flex_1().min_w_0().text_left().line_height(px(19.))
                 .child(div().text_size(px(15.)).truncate().text_color(rgb(if active { color } else { ink.text })).child(name.to_owned()))
-                .child(div().text_size(px(13.)).truncate().text_color(rgb(ink.muted)).child(detail)));
+                .when(height >= 56., |d| d.child(div().text_size(px(13.)).truncate().text_color(rgb(ink.muted)).child(detail))));
         div().size_full().min_w_0().flex().items_center().child(button)
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                if !this.ready() || this.video.drag.is_some() { return; }
+                this.video.stop();
+                this.video.track = manage.clone();
+                this.clear_clip_selection();
+                this.video.desk.timeline = Some(Controls::Tracks);
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }))
     }
 
     fn video_lane(&self, track: &Value, view: Lane, landing: Option<(i64, Placement)>,
@@ -613,13 +767,12 @@ impl CreationPanel {
         let colors = self.palette.colors();
         let mut lane = self.time_grab(div().relative().size_full().cursor(gpui::CursorStyle::Crosshair)
             .child(div().absolute().bottom_0().w_full().h(px(1.)).bg(rgb(colors.border))), id(track), Target::Seek, cx);
-        if ai(track) {
-            lane = lane.children(self.video_block(track, None, view, window, cx));
-        } else {
-            // Starts are sorted. An earlier, long clip can still cross the left edge.
-            let clips = rows(&track["clips"]);
-            let stop = clips.partition_point(|c| x_at(start(c), view.scale) < view.clip.right().as_f32());
-            lane = lane.children(clips[..stop].iter().filter_map(|c| self.video_block(track, Some(c), view, window, cx)));
+        // Both sorted lists use the same row, time origin and visible bounds.
+        for group in ["clips", "generations"] {
+            let items = rows(&track[group]);
+            let stop = items.partition_point(|c| x_at(start(c), view.scale) < view.clip.right().as_f32());
+            lane = lane.children(items[..stop].iter().filter_map(|c|
+                self.video_block(track, c, view, window, cx)));
         }
         if let Some((at, action)) = landing {
             let title = match action { Placement::Clip => "插入片段", Placement::Frame => "放入本镜头", Placement::CutFrame => "切镜放图" };
@@ -629,9 +782,8 @@ impl CreationPanel {
         lane
     }
 
-    fn video_lanes(&self, seq: Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn video_lanes(&self, mut seq: Value, focus: gpui::FocusHandle, track_space: f32, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let count = rows(&seq["tracks"]).len();
         let rate = fps(&seq);
         let pps = self.video.pixels_per_second();
         let scale = pps / rate;
@@ -640,10 +792,16 @@ impl CreationPanel {
         let length = extent(&seq);
         let width = self.video.width(length, rate);
         let ruler = self.video_ruler(&seq, length, scale, cx);
+        // Project the new lane as an insertion line, keeping all hit rows stationary.
+        let insertion = self.video.drag.as_ref().and_then(|drag| {
+            let Destination::Insert { index, lane } = drag.destination.as_ref()? else { return None };
+            (id(&seq["tracks"][*index]) == id(lane)).then(|| (*index, list(&mut seq, "tracks").remove(*index)))
+        });
+        let count = rows(&seq["tracks"]).len();
         let mut counts = [0; 2];
         let mut active = None;
         let numbers: Vec<_> = rows(&seq["tracks"]).iter().enumerate().map(|(i, t)| {
-            if id(t) == self.video.track { active = Some(i); }
+            if owns(t, &self.video.track) { active = Some(i); }
             let n = &mut counts[audio(t) as usize];
             *n += 1;
             *n
@@ -652,13 +810,14 @@ impl CreationPanel {
         let labels = seq.clone();
         let owner = cx.weak_entity();
         let gutter = || div().flex().flex_col().w(px(146.)).max_w(gpui::relative(0.35)).min_w_0().flex_none();
+        let height = self.video.desk.lane_height();
         let names = gutter()
-            .child(RowBand::new(count, LANE, 0., move |visible, _, window, cx| {
+            .child(RowBand::new(count, height, 0., move |visible, _, window, cx| {
                 owner.update(cx, |view, cx| visible.map(|i| view.video_track_name(&labels["tracks"][i], numbers[i], window, cx)
                     .into_any_element()).collect()).unwrap_or_default()
             }));
         let owner = cx.weak_entity();
-        let tracks = RowBand::new(count, LANE, 0., move |visible, grid, window, cx| {
+        let tracks = RowBand::new(count, height, 0., move |visible, grid, window, cx| {
             let clip = window.content_mask().bounds;
             owner.update(cx, |view, cx| {
                 // Reveal a newly selected off-screen track once, then let manual scrolling win.
@@ -673,65 +832,72 @@ impl CreationPanel {
                 }
                 view.video.lanes = Some(LaneViewport { visible: visible.clone(), grid, clip });
                 let landing = view.asset_drop(&seq, window.mouse_position());
+                let last = visible.end;
                 visible.map(|i| {
-                    let clip = Bounds::new(clip.origin - grid.bounds(i).origin, clip.size);
-                    let lane = Lane { clip, rate, scale };
+                    let row = grid.bounds(i);
+                    let clip = Bounds::new(clip.origin - row.origin, clip.size);
+                    let lane = Lane { clip, height: row.size.height.as_f32(), rate, scale };
                     let drop = landing.filter(|&(row, _, _)| row == i).map(|(_, at, action)| (at, action));
-                    view.video_lane(&seq["tracks"][i], lane, drop, window, cx).into_any_element()
+                    let mut body = view.video_lane(&seq["tracks"][i], lane, drop, window, cx);
+                    if let Some((at, track)) = &insertion && (*at == i || (*at == last && i + 1 == last)) {
+                        let top = if *at == i { clip.top().max(px(0.)) }
+                            else { row.size.height.min(clip.bottom()) - px(24.) };
+                        let left = px(x_at(start(track), scale));
+                        let color = rgb(p.colors().accent);
+                        body = body.child(div().absolute().top(top).w_full().h(px(24.)).text_color(color)
+                            .child(div().absolute().w_full().h(px(2.)).bg(color).when(*at != i, |d| d.bottom_0()))
+                            .child(div().absolute().left(left).w(px(x_at(duration(track), scale))).h_full().bg(color.opacity(0.22)))
+                            .child(div().ml(left.max(clip.left()).min(clip.right() - px(170.))).px_1().text_size(px(15.))
+                                .child(format!("＋ {}轨 · 第 {} 帧", track_name(kind(track)), start(track)))));
+                    }
+                    body.into_any_element()
                 }).collect()
             }).unwrap_or_default()
         });
+        let timeline = focus.clone();
         let lanes = div().relative().w(px(width)).min_w(gpui::relative(1.)).min_h(gpui::relative(1.))
             .flex_none().flex().flex_col().child(tracks)
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                this.open_lane_menu(&timeline, event.position, window, cx);
+            }))
             .on_scroll(cx.listener(Self::timeline_wheel));
         let needle = div().absolute().left(px(x_at(self.video.cursor, scale))).top_0().bottom_0()
             .w(px(2.)).bg(rgb(p.colors().accent));
-        let focus = window.use_keyed_state("video-timeline-keys", cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let key_focus = focus.clone();
         let lines = div().id("video-scroll-x").min_w_0().flex_1().overflow_x_scroll()
             .restrict_scroll_to_axis().track_scroll(&self.video.timeline)
             .child(lanes.child(needle));
         let tracks = div().id("video-scroll-y").w_full().flex_1().min_h_0().flex().flex_col()
             .overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&self.video.desk.tracks)
-            .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
-                if this.video.desk.tracks.max_offset().y > px(0.) || e.delta.pixel_delta(window.line_height()).x != px(0.) {
-                    cx.stop_propagation();
-                }
-            }))
-            .child(div().w_full().min_h(gpui::relative(1.)).flex_shrink_0().flex().gap_2().child(names).child(lines));
+            .child(div().w_full().min_h(gpui::relative(1.)).flex_shrink_0().flex().gap_2()
+                .on_scroll(cx.listener(Self::timeline_wheel)).child(names).child(lines));
         // Prepaint the lanes first. The fixed ruler reads this frame's snapped
         // horizontal origin after GPUI has clamped the scroll range.
         let fixed = div().absolute().top_0().left_0().h(px(RULER)).w_full().flex().gap_2()
+            .on_scroll(cx.listener(Self::timeline_wheel))
             .child(gutter().justify_center().truncate().text_size(px(14.)).child(rate_label))
             .child(div().flex_1().min_w_0().overflow_hidden().child(ruler));
         let surface = div().id("video-timeline-surface").relative().size_full().flex().flex_col().pt(px(RULER))
             .role(gpui::Role::Group).aria_label(shortcuts::FINE_HINT)
-            .track_focus(&focus).focus_visible(move |d| d.border_1().border_color(rgb(p.colors().accent)))
+            .track_focus(&focus)
             .capture_any_mouse_down(move |e, window, cx| {
                 if e.button == MouseButton::Left { window.focus(&focus, cx); }
             })
             .on_key_down(cx.listener(move |this, event, window, cx| {
                 if key_focus.is_focused(window) { this.timeline_key(event, window, cx); }
             })).child(tracks).child(fixed);
-        div().w_full().min_w_0().h(px(128.)).flex_grow(1.).flex_shrink_0().child(surface)
+        div().w_full().min_w_0().h(px(RULER + track_space)).flex_grow(1.).flex_shrink_0().child(surface)
     }
 
     pub(super) fn video_gestures(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let weak = cx.weak_entity();
         canvas(|_, _, _| (), move |_, _, window, _| {
-            let asset = weak.clone();
-            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && event.button == MouseButton::Left
-                    && asset.update(cx, |view, cx| view.release_asset(event.position, cx)).unwrap_or(false) {
-                    cx.stop_propagation();
-                }
-            });
-            capture_slider(window, move |input, cx| {
+            capture_pointer(window, move |input, pointer, cx| {
                 weak.update(cx, |view, cx| {
-                    if view.video.desk.resize(input) || view.scrub_program(input) {
+                    if view.video.desk.resize(input, pointer.y) || view.scrub_program(input) {
                         cx.notify();
                         true
-                    } else { view.drag_input(input, cx) }
+                    } else { view.drag_input(input, pointer, cx) }
                 }).unwrap_or(false)
             });
         }).absolute().inset_0()
@@ -739,30 +905,52 @@ impl CreationPanel {
 
     fn track_choices(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut add = style::actions().gap_1();
-        for k in ["video", "image", "audio", "aiVideo"] {
+        for k in ["video", "audio"] {
             add = add.child(self.action(format!("video-add-{k}"), &format!("＋ {}", track_name(k)), window, cx,
                 move |this, cx| this.add_track(k, cx)).px_2().text_size(px(15.)));
-        }
-        for &(mode, name) in inspector::AUDIO_MODES {
-            add = add.child(self.action(format!("video-add-{mode}"), &format!("＋ AI {name}"), window, cx,
-                move |this, cx| this.add_track(mode, cx)).px_2().text_size(px(15.)));
         }
         add
     }
 
-    pub(super) fn video_timeline(&mut self, seq: Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn generation_choices(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let mut add = style::actions().gap_1();
+        for &(mode, name) in [("aiVideo", "视频分镜")].iter().chain(inspector::AUDIO_MODES) {
+            add = add.child(self.action(format!("video-add-{mode}"), &format!("＋ {name}"), window, cx,
+                move |this, cx| this.add_generation(mode, cx)).px_2().text_size(px(15.)));
+        }
+        add
+    }
+
+    pub(super) fn video_timeline(&mut self, seq: Value, heights: layout::Heights, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let empty = rows(&seq["tracks"]).is_empty();
         let current = self.video.desk.timeline;
+        let focus = window.use_keyed_state("video-timeline-keys", cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let mut edit = style::actions().gap_1().child(studio::heading("时间线").mr_2());
-        for (tool, title) in [(Controls::Tracks, "＋ 轨道"), (Controls::Seek, "时间码定位"),
-            (Controls::Drag, "拖动选项"), (Controls::Help, "快捷键")] {
+        for (tool, label, hint) in [
+            (Pointer::Select, "V 选择", "左右移时，上下换轨，拖到轨道边缘新建同类轨，拖两端裁减；Ctrl+单击加选"),
+            (Pointer::Cut, "C 裁减", "单击片段切分或切镜，拖两端裁减"),
+            (Pointer::Ripple, "X 波纹", "拖动普通片段的前半或后半，波纹裁减对应一端，后续片段同步移动"),
+        ] {
+            let focus = focus.clone();
+            let button = self.action(("video-pointer", tool as usize), label, window, cx,
+                move |this, _| this.video.desk.pointer = tool)
+                .px_2().text_size(px(15.)).accessibility_label(format!("{label} · {hint}"))
+                .tooltip(move |_, cx| cx.new(|_| crate::controls::StatusHint(hint.into(), p == NativePalette::Contrast)).into())
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    window.focus(&focus, cx);
+                    window.prevent_default();
+                });
+            edit = edit.child(studio::active(button, self.video.desk.pointer == tool, p, window, cx));
+        }
+        for (tool, title) in [(Controls::Tracks, "＋ 轨道"), (Controls::Generate, "＋ 生成片段"), (Controls::Seek, "时间码定位"),
+            (Controls::Drag, "拖动选项")] {
             if tool == Controls::Tracks && empty { continue; }
             let open = current == Some(tool);
             let button = self.action(("timeline-tools", tool as usize), title, window, cx, move |this, _| {
                 this.video.desk.timeline = (!open).then_some(tool);
             }).px_2().on_any_mouse_down(|_, window, _| window.prevent_default());
-            edit = edit.child(studio::active(button, open, p));
+            edit = edit.child(studio::active(button, open, p, window, cx));
         }
         let mut tools = style::actions().gap_1();
         for (key, title, zoom) in [("-1", "缩小", Zoom::Step(-1)), ("1", "放大", Zoom::Step(1)),
@@ -780,31 +968,35 @@ impl CreationPanel {
                 this.video.pan(x);
             }).px_2());
         }
-        let mut panel = pane(p, cx).flex_grow(1.).flex_shrink_0()
+        let mut panel = pane(p, cx).flex_grow(1. - heights.monitor_share).flex_shrink_0()
             .child(style::actions().justify_between().child(edit).child(tools));
-        if empty || current == Some(Controls::Tracks) {
-            panel = panel.child(self.track_choices(window, cx));
-        }
-        match current {
-            Some(Controls::Seek) => panel = panel.child(self.timecode_controls(&seq, window, cx)),
-            Some(Controls::Drag) => {
-                panel = panel.child(style::actions()
-                    .child(self.action("video-scale", if self.video.scale { "AI 时长 · 等比缩放" } else { "AI 时长 · 保留时点" }, window, cx,
-                        |this, _| this.video.scale = !this.video.scale).selected(self.video.scale))
-                    .child(self.action("video-snap", if self.video.snap { "✓ 吸附切点 · AI 时长" } else { "逐帧拖动" }, window, cx,
-                        |this, _| this.video.snap = !this.video.snap).selected(self.video.snap)));
+        if empty { panel = panel.child(self.track_choices(window, cx)); }
+        let options = match current {
+            Some(Controls::Tracks) if !empty => {
+                let mut actions = self.track_choices(window, cx);
+                if let Some(lane) = owner(&seq, &self.video.track) {
+                    if lane["locked"] != true {
+                        actions = actions.child(self.prop(lane, "name", "轨道名称", window, cx).w(px(144.)));
+                    }
+                    actions = actions.child(self.track_actions(lane, window, cx));
+                }
+                Some(actions)
             }
-            Some(Controls::Help) => {
-                panel = panel.child(studio::caption("Ctrl+单击加选或取消，拖动所选片段一起移动。Ctrl+C 复制，Ctrl+V 按原轨粘贴，Delete 删除。点轨名选择目标轨，点标尺定位。", p))
-                    .child(studio::caption("← → 逐帧，Shift+← → 跳约 1 秒，↑ ↓ 跳切点或标记，空格播放／暂停，I / O 设入点／出点，S 或 Shift+单击切分／切镜。Ctrl+滚轮缩放，Shift+滚轮平移。拖 AI 轨两端调整时长，按住 Ctrl 等比缩放，Alt 暂停吸附。", p))
-                    .child(self.fine_hint(&seq));
-            }
-            _ => {}
-        }
+            Some(Controls::Generate) => Some(self.generation_choices(window, cx)),
+            Some(Controls::Seek) => Some(self.timecode_controls(&seq, window, cx)),
+            Some(Controls::Drag) => Some(style::actions()
+                .child(self.action("video-scale", if self.video.scale { "AI 时长 · 等比缩放" } else { "AI 时长 · 保留时点" }, window, cx,
+                    |this, _| this.video.scale = !this.video.scale).selected(self.video.scale))
+                .child(self.action("video-snap", if self.video.snap { "✓ 吸附切点 · AI 时长" } else { "逐帧拖动" }, window, cx,
+                    |this, _| this.video.snap = !this.video.snap).selected(self.video.snap))),
+            _ => None,
+        };
+        let options = current.zip(options).map(|(tool, row)| (tool as usize, row));
+        panel = panel.children(motion::drawer("timeline-options", options, p, window, cx));
         if let Some(asset) = find(&self.data["project"]["assets"], &self.video.asset) {
             let key = ElementId::from(format!("video-drag-{}", id(asset)));
             let title = match kind(asset) {
-                "image" => "拖至图像轨或 AI 视频：上栏切镜放图，下栏仅放图",
+                "image" => "拖到视频轨插图；拖到分镜上方切镜放图，下方仅放图",
                 "audio" => "拖至音频轨", _ => "拖至视频轨",
             };
             let cover = label(&asset["thumbnail"]);
@@ -818,7 +1010,8 @@ impl CreationPanel {
         }
         // Selection changes on pointer-down. Keep the grabbed lane under the pointer.
         let selection = self.clip_actions(&seq, window, cx);
-        panel.child(self.video_lanes(seq, window, cx)).child(selection)
+        let menu = self.lane_menu(&seq, window, cx);
+        panel.child(self.video_lanes(seq, focus, heights.tracks, cx)).child(selection).children(menu)
     }
 }
 
@@ -870,7 +1063,7 @@ fn frame_zoom_keeps_adjacent_ticks_addressable_at_fractional_and_high_rates() {
 #[test]
 fn lane_clip_keeps_crossing_blocks_and_skips_invisible_marker_rows() {
     let clip = Bounds::new(point(px(400.), px(28.)), gpui::size(px(200.), px(20.)));
-    let lane = Lane { clip, rate: 30., scale: 1. };
+    let lane = Lane { clip, height: LANE, rate: 30., scale: 1. };
     assert!(lane.intersects(0., 3., 800., 57.));
     assert!(lane.intersects(599., 28., 2., 34.));
     assert!(!lane.intersects(0., 28., 400., 34.));
@@ -880,7 +1073,7 @@ fn lane_clip_keeps_crossing_blocks_and_skips_invisible_marker_rows() {
 
 #[cfg(test)]
 fn edge_drag(clip: Option<&str>, edge: Edge, delta: i64) -> Drag {
-    Drag { target: Target::Block { clip: clip.map(str::to_owned), edge }, anchor: 0, delta,
+    Drag { target: Target::Block { clip: clip.map(str::to_owned), edge }, anchor: 0, origin_y: px(0.), delta, destination: None, still: false,
         snap: true, scale_key: false, points: vec![], edges: vec![], ids: vec![], revision: json!(1) }
 }
 
@@ -896,7 +1089,7 @@ fn ai_head_fixes_the_end_and_restores_marks_and_the_edited_opening() {
     ]});
     let ui = VideoState { track: "v".into(), ..Default::default() };
     let (mut preview, edit, cursor) = edge_drag(None, Edge::Head, 130).project(&seq, &ui).unwrap();
-    assert_eq!(edit, command("v", "track.resize", json!({"head":true,"duration":320,"snap":true,"scale":false})));
+    assert_eq!(edit, [command("v", "track.resize", json!({"head":true,"duration":320,"snap":true,"scale":false}))]);
     assert_eq!(cursor, 240);
     for t in rows(&preview["tracks"]) { assert_eq!((start(t), end(t)), (240, 540)); }
     let v = &mut preview["tracks"][0];
@@ -921,7 +1114,7 @@ fn ai_scale_applies_to_both_edges_and_hidden_cues() {
         drag.scale_key = edge == Edge::Head;
         let ui = VideoState { track: "a".into(), scale: edge == Edge::Tail, ..Default::default() };
         let (mut preview, edit, _) = drag.project(&seq, &ui).unwrap();
-        assert_eq!(edit["args"]["scale"], true);
+        assert_eq!(edit[0]["args"]["scale"], true);
         let t = &mut preview["tracks"][0];
         assert_eq!((start(t), duration(t)), (at, 50));
         assert_eq!(t["headTrim"]["cues"], json!([{"at":-7,"duration":4}]));
@@ -956,7 +1149,7 @@ fn source_phase_and_retimed_cuts_stay_with_the_timeline_service() {
         let seq = json!({"tracks":[{"kind":"video","id":"v","clips":[c]}]});
         for edge in [Edge::Head, Edge::Tail] {
             let (preview, edit, _) = edge_drag(Some("c"), edge, 4).project(&seq, &ui).unwrap();
-            assert!(edit["args"].get("offset").is_none());
+            assert!(edit[0]["args"].get("offset").is_none());
             if c["offset"] == 2.5 && edge == Edge::Head { assert_eq!(preview["tracks"][0]["clips"][0]["offset"], 6.5); }
         }
     }
@@ -975,7 +1168,7 @@ fn drag_preview_and_command_share_trim_points_on_all_streams() {
     assert_eq!(snap_shift(&drag.points, 137, 4.), None);
     let (preview, edit, cursor) = drag.project(&seq, &ui).unwrap();
     assert_eq!(cursor, 28);
-    assert_eq!(edit, json!({"op":"clip.trim","args":{"trackId":"sound","id":"a","start":28,"duration":112,"offset":18}}));
+    assert_eq!(edit, [json!({"op":"clip.trim","args":{"trackId":"sound","id":"a","start":28,"duration":112,"offset":18}})]);
     for t in rows(&preview["tracks"]) {
         let c = &t["clips"][0];
         assert_eq!((start(c), end(c), frame(&c["offset"])), (28, 140, 18));

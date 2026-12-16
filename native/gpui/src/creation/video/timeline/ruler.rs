@@ -46,7 +46,7 @@ impl CreationPanel {
                         .children([12., 8., 4.].map(|w| div().w(px(w)).h(px(3.)).bg(rgb(ink.accent))));
                     bar = bar.child(cap);
                 }
-                vec![view.time_grab(bar, "", Target::Seek, cx).on_scroll(cx.listener(Self::timeline_wheel)).into_any_element()]
+                vec![view.time_grab(bar, "", Target::Seek, cx).into_any_element()]
             }).unwrap_or_default()
         })
     }

@@ -3,8 +3,9 @@ import { constants } from 'node:fs'
 import { copyFile, mkdir, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import type { Asset, Clip, CreationEntity, CreationProject, Director, EntityRef, EntityType, GenerationJob, OpenProject, Sequence } from '../../shared/creation'
+import type { Asset, Clip, CreationEntity, CreationProject, Director, EntityRef, EntityType, GenerationJob, OpenProject, Sequence, Track } from '../../shared/creation'
 import { mentions } from './entities'
+import { sources, subject } from './lanes'
 import { trackMarks } from './timeline'
 
 function strings(value: unknown): string[] {
@@ -98,8 +99,9 @@ function entityMedia(entity: CreationEntity, type: EntityType | undefined, ref: 
 
 function sequenceMedia(sequence: Sequence, ref: (id: string) => string, keepTakes = false) {
   if (sequence.coverId) sequence.coverId = ref(sequence.coverId)
-  const pictures = keepTakes && new Set(sequence.tracks.filter(t => t.kind === 'aiVideo').map(t => t.id))
-  for (const track of sequence.tracks) {
+  const all = sources(sequence)
+  const pictures = keepTakes && new Set(all.filter(t => t.kind === 'aiVideo').map(t => t.id))
+  for (const track of all) {
     if (!keepTakes) {
       if (track.versions) track.versions = track.versions.map(ref)
       if (track.selectedId) track.selectedId = ref(track.selectedId)
@@ -127,10 +129,10 @@ async function relink(open: OpenProject, index: number, file: string) {
     return false
   })
   const [replacement] = await stageMedia(open, [file], previous)
-  const producer = jobs.find(job => job.status === 'done' && (job.outputId === id || (!job.outputId && job.id === previous.jobId)))
+  const producer = jobs.find(job => job.status === 'done' && (job.outputId === id || job.outputIds?.includes(id) || (!job.outputId && job.id === previous.jobId)))
   if (!online) {
     // An explicit repair restores this original, not other snapshots sharing its logical ID.
-    if (producer) producer.outputId = id
+    if (producer && !producer.outputId) producer.outputId = id
     if (producer || previous.jobId) replacement.jobId = producer?.id ?? previous.jobId
     assets[index] = replacement
     const restored = (ref: Asset) => ref.id === id && ref.path === path
@@ -141,7 +143,7 @@ async function relink(open: OpenProject, index: number, file: string) {
     }
     return
   }
-  const take = previous.jobId || producer || sequences.some(seq => seq.tracks.some(t => t.selectedId === id || t.versions?.includes(id)))
+  const take = previous.jobId || producer || sequences.some(seq => sources(seq).some(t => t.selectedId === id || t.versions?.includes(id)))
   if (take) {
     // Keep the original ID with the receipt, prepared inputs, versions and their paired sound.
     // The replacement is an independent library item used by the editable references only.
@@ -211,9 +213,11 @@ export function copyContents(project: CreationProject, renewJobIds = true): Crea
     })
     const sequence = input.sequenceId && sequences.get(input.sequenceId)
     if (!sequence) delete input.sequenceId
-    if (!sequence || !sequence.tracks.some(track => track.id === input.trackId)) delete input.trackId
+    if (!sequence || !subject(sequence, input.trackId)) delete input.trackId
     // Providers consume originals in input order, by ID, even if the snapshot rows were reordered.
     const copy: GenerationJob = { id: renewJobIds ? randomUUID() : id, createdAt, status, outputId, input }
+    if (job.nodeId) copy.nodeId = job.nodeId
+    if (job.outputIds) copy.outputIds = [...job.outputIds]
     if (job.draft) copy.draft = structuredClone(job.draft)
     if (references?.length) copy.references = input.assetIds.map(byId(references).get).map(original)
     receipts.set(id, copy)
@@ -227,7 +231,7 @@ export function copyContents(project: CreationProject, renewJobIds = true): Crea
     receipt.outputId ??= ref.id
     if (!current) assets.set(ref.id, { ...ref })
   }
-  const producers = new Map(jobs.map(job => [job.outputId, job.id]))
+  const producers = new Map(jobs.flatMap(job => (job.outputIds ?? [job.outputId]).map(id => [id, job.id] as const)))
   function producer(asset: Asset) {
     const current = assets.get(asset.id)
     const id = current && current.path !== asset.path ? asset.jobId && receipts.get(asset.jobId)?.id : producers.get(asset.id)
@@ -293,18 +297,18 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
   // Uncompiled directions can mention a look by name only. Keep the original text and use the same
   // resolver as generation to bind the copied IDs, including when the destination already has a namesake.
   type Cast = Director['entities']
-  function references(text: string, fields: Director['fields'], refs?: Cast, ...parents: Cast[]) {
+  function references(text: string, fields: Director['fields'], refs?: Cast, parents: Cast[] = [], materialTags = false) {
     const prompt = [text, ...Object.values(fields ?? {})].join('\n')
     const local = [...refs ?? []]
-    mentions(project, { prompt, entities: refs, parents }, (ref, inherited) => {
+    mentions(project, { prompt, entities: refs, parents, materialTags }, (ref, inherited) => {
       // Bare names follow later casting changes. Explicit variants stay pinned.
       if (!inherited && !local.some(r => r.entityId === ref.entityId && r.variantId === ref.variantId)) local.push(ref)
     })
     return local.length || refs ? local.map(entityRef) : undefined
   }
-  function director(item?: Director, ...parents: Cast[]) {
+  function director(track: Track, item?: Director, ...parents: Cast[]) {
     if (!item) return
-    const refs = references(item.prompt, item.fields, item.entities, ...parents)
+    const refs = references(item.prompt, item.fields, item.entities, parents, track.provider === 'evolink')
     if (refs) item.entities = refs
   }
   const sequences = collect(project.sequences, sequence => {
@@ -320,7 +324,7 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
       if (composition.audioId) composition.audioId = child(composition.id, composition.audioId)
     }
     for (const template of sequence.directorTemplates ?? []) references('', template.fields)
-    for (const track of sequence.tracks) {
+    for (const track of sources(sequence)) {
       track.id = child(sequence.id, track.id)
       if (track.linkedTrackId) track.linkedTrackId = child(sequence.id, track.linkedTrackId)
       for (const clip of track.clips) {
@@ -341,23 +345,26 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
           next++
         }
         frame.id = randomUUID()
-        director(frame, shotCast, cast)
+        director(track, frame, shotCast, cast)
       }
       for (const shot of shots) {
         shot.id = randomUUID()
-        director(shot, cast)
+        director(track, shot, cast)
       }
       for (const cue of cues) {
         cue.id = randomUUID()
-        const refs = references(cue.text, cue.fields, cue.entity ? [cue.entity] : undefined, cast?.length === 1 ? cast : undefined)
+        const refs = references(cue.text, cue.fields, cue.entity ? [cue.entity] : undefined, [cast?.length === 1 ? cast : undefined])
         if (refs && (cue.entity || refs.length === 1)) cue.entity = refs[0]
       }
-      director(track.director)
+      director(track, track.director)
     }
   })
   const jobs = collect(project.jobs, job => {
+    // An individual result transfer carries no canvas from the source project.
+    delete job.nodeId
     const { input } = job
     if (job.outputId) job.outputId = assets.ref(job.outputId)
+    if (job.outputIds) job.outputIds = job.outputIds.map(assets.ref)
     input.assetIds = input.assetIds.map(assets.ref)
     if (job.draft) job.draft.assetIds = job.draft.assetIds.map(assets.ref)
     for (const ref of job.references ?? []) {

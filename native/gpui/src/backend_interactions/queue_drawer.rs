@@ -1,19 +1,9 @@
 //! Named queue slot in the ordinary Composer status drawer. The interaction
 //! panel still owns every action and its current projection.
 use super::*;
-use gpui::{Div, RenderOnce};
-
-struct QueuePreview(String, NativePalette);
-impl Render for QueuePreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let c = self.1.colors();
-        div().relative().p_2().rounded(px(12.)).text_color(rgb(c.text))
-            .when(self.1 == NativePalette::Contrast, |d| d.bg(rgb(c.panel)))
-            .when(self.1 != NativePalette::Contrast, |d| d.child(crate::controls::content_glass::surface(
-                crate::controls::content_glass::SurfaceLevel::Raised, 12.)))
-            .child(self.0.clone())
-    }
-}
+use crate::controls::{content_glass::floating, slider::{SliderInput, capture_pointer}};
+use gpui::{Div, RenderOnce, canvas};
+use std::cell::RefCell;
 
 #[derive(IntoElement)]
 pub(crate) struct QueueDrawer {
@@ -78,42 +68,97 @@ impl QueueOperation {
     }
 }
 
-#[derive(Clone)]
-struct QueueDrag { revision: u64, token: u64 }
+// GPUI's global drag suspends workspace input and retires the queue tokens.
+// Keep just the pressed token across frames; each draw supplies fresh clipped targets.
+#[derive(Default)]
+struct QueueDrag {
+    held: Cell<Option<u64>>,
+    targets: RefCell<Vec<(u64, Bounds<Pixels>)>>,
+}
+
+impl QueueDrag {
+    fn capture(drag: Entity<Self>, panel: Entity<InteractionPanel>, revision: u64) -> impl IntoElement {
+        canvas(|_, _, _| (), move |_, _, window, _| {
+            capture_pointer(window, move |input, pointer, cx| {
+                let state = drag.read(cx);
+                let Some(from) = state.held.get() else { return false; };
+                if matches!(input, SliderInput::Preview(_)) { return true; }
+                state.held.set(None);
+                if matches!(input, SliderInput::Release(_)) {
+                    let to = state.targets.borrow().iter().find_map(|&(token, bounds)| bounds.contains(&pointer).then_some(token));
+                    if let Some(to) = to.filter(|&to| to != from) {
+                        panel.update(cx, |_, cx| cx.emit(WorkspaceRequest { revision, action: WorkspaceAction::QueueMove(from, to) }));
+                    }
+                }
+                true
+            });
+        }).absolute().inset_0()
+    }
+
+    fn target(drag: Entity<Self>, token: u64, index: usize, source: Option<usize>, ink: u32) -> impl IntoElement {
+        canvas(move |bounds, window, cx| {
+            let visible = bounds.intersect(&window.content_mask().bounds);
+            if !visible.is_empty() { drag.read(cx).targets.borrow_mut().push((token, visible)); }
+            visible
+        }, move |_, mut visible, window, _| {
+            // queue.move inserts at the destination's slot: before it going up, after it going down.
+            if let Some(from) = source && from != index && visible.contains(&window.mouse_position()) {
+                let height = px(2.).min(visible.size.height);
+                if from < index { visible.origin.y = visible.bottom() - height; }
+                visible.size.height = height;
+                window.paint_quad(gpui::fill(visible, rgb(ink)));
+            }
+        }).absolute().inset_0()
+    }
+}
 
 pub(super) fn body(controls: &WorkspaceControls, actions: Option<gpui::Stateful<Div>>,
-    palette: NativePalette, interactive: bool, cx: &mut Context<InteractionPanel>,
-    mut button: impl FnMut(usize, QueueOperation, Option<u64>, SharedString, &mut Context<InteractionPanel>) -> AnyElement,
+    palette: NativePalette, interactive: bool, window: &mut Window, cx: &mut Context<InteractionPanel>,
+    mut button: impl FnMut(usize, QueueOperation, Option<u64>, SharedString, &mut Window, &mut Context<InteractionPanel>) -> AnyElement,
 ) -> Div {
     let revision = controls.revision;
     let detail = controls.queue_detail.as_ref();
     let mut slot = div().w_full().flex().flex_col().gap_2();
     if let Some(detail) = detail {
         let c = palette.colors();
-        slot = slot.p_2().text_size(px(16.)).text_color(rgb(c.text))
+        let drag = window.use_keyed_state(("queue-reorder", revision), cx, |_, _| QueueDrag::default());
+        let state = drag.read(cx);
+        state.targets.borrow_mut().clear();
+        let source = state.held.get().filter(|_| interactive).and_then(|token|
+            detail.rows.iter().position(|(_, slots)| slots.is_some_and(|s| s.remove == Some(token))));
+        if source.is_none() { state.held.set(None); }
+        slot = slot.relative().p_2().text_size(px(16.)).text_color(rgb(c.text))
+            .when(interactive, |slot| slot.child(QueueDrag::capture(drag.clone(), cx.entity(), revision)))
             .children(detail.status.as_ref().map(|status| div().text_color(rgb(c.muted)).child(status.clone())))
             .children(detail.notice.map(|notice| div().child(notice)))
             .children(actions)
             .children(detail.rows.iter().enumerate().map(|(i, (line, slots))| {
                 let label = div().flex_1().min_w_0().child(format!("{}. {}", i + 1, line));
-                let mut row = div().w_full().flex_none().flex().flex_wrap().items_center().gap_2().p_2();
+                // Register the Composer-local plate first so its coplanar buttons win at their own pixels.
+                let mut row = div().relative().rounded(px(12.)).w_full().flex_none().flex().flex_wrap().items_center().gap_2().p_2();
+                row = if palette == NativePalette::Contrast { row.bg(rgb(c.surface)) }
+                    else { row.child(floating(12., 0., true)) };
                 if let Some(slots) = slots {
                     let mut grip = div().id(("queue-drag", i)).w(px(26.)).h(px(32.)).text_size(px(20.)).child("⠿");
                     if let Some(token) = slots.remove.filter(|_| interactive) {
-                        row = row.on_drop(cx.listener(move |_, drag: &QueueDrag, _, cx| {
-                            if drag.revision == revision && drag.token != token {
-                                cx.emit(WorkspaceRequest { revision, action: WorkspaceAction::QueueMove(drag.token, token) });
-                            }
-                        }));
-                        grip = grip.cursor_pointer().on_drag(QueueDrag { revision, token }, move |_, _, _, cx|
-                            cx.new(|_| QueuePreview(format!("排队消息 {}", i + 1), palette)));
+                        row = row.child(QueueDrag::target(drag.clone(), token, i, source, c.accent))
+                            .when(source.is_some(), |row| row.cursor_grabbing());
+                        let drag = drag.clone();
+                        grip = grip.cursor(gpui::CursorStyle::OpenHand)
+                            .when(source == Some(i), |g| g.cursor_grabbing().text_color(rgb(c.accent)))
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                window.prevent_default();
+                                drag.read(cx).held.set(Some(token));
+                                window.refresh();
+                                cx.stop_propagation();
+                            });
                     } else { grip = grip.text_color(rgb(c.muted)); }
                     row = row.child(grip).child(label)
-                        .child(button(i, QueueOperation::Send, slots.send, "发送此条".into(), cx))
-                        .child(button(i, QueueOperation::Edit, slots.edit, "取回编辑".into(), cx))
-                        .child(button(i, QueueOperation::Remove, slots.remove, format!("移除第 {} 条", i + 1).into(), cx));
+                        .child(button(i, QueueOperation::Send, slots.send, "发送此条".into(), window, cx))
+                        .child(button(i, QueueOperation::Edit, slots.edit, "取回编辑".into(), window, cx))
+                        .child(button(i, QueueOperation::Remove, slots.remove, format!("移除第 {} 条", i + 1).into(), window, cx));
                 } else { row = row.child(label); }
-                crate::p4_models::panel_style::raised(row, palette, c.surface, 12., cx)
+                row
             }));
     }
     slot
@@ -122,6 +167,88 @@ pub(super) fn body(controls: &WorkspaceControls, actions: Option<gpui::Stateful<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn queue_drag_stays_local_across_redraw_and_moves_only_live_rows() {
+        use crate::controls::content_glass;
+        use gpui::{AnyWindowHandle, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, WindowOptions, point};
+
+        struct Drawer(Entity<InteractionPanel>, content_glass::Frame, Rc<Cell<Option<Pixels>>>);
+        impl Render for Drawer {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let viewport = div().size_full().overflow_hidden().when_some(self.2.get(), |d, height| d.h(height))
+                    .child(QueueDrawer { panel: self.0.clone(), interactive: true });
+                content_glass::collect(viewport, self.1.clone(), true)
+            }
+        }
+
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            content_glass::install(cx);
+            let frame = content_glass::Frame::default();
+            let clip = Rc::new(Cell::new(None));
+            let win = cx.open_window(WindowOptions::default(), |window, cx| {
+                let panel = cx.new(|cx| InteractionPanel::new(window, cx));
+                cx.new(|_| Drawer(panel, frame.clone(), clip.clone()))
+            }).unwrap();
+            let panel = win.read(cx).unwrap().0.clone();
+            let requests = Rc::new(RefCell::new(Vec::new()));
+            let output = requests.clone();
+            cx.subscribe(&panel, move |_, request: &WorkspaceRequest, _| {
+                output.borrow_mut().push((request.revision, request.action));
+            }).detach();
+            let project = |first, cx: &mut App| panel.update(cx, |panel, cx| {
+                panel.headless_input = true;
+                let local = |token| Some(QueueButtons { remove: Some(token), ..Default::default() });
+                panel.set_controls(Some(WorkspaceControls {
+                    revision: 7, auth_revision: 0, history_pending: false,
+                    model_label: None, model_actions_enabled: false, model_choices_enabled: false,
+                    resume_label: None, auth_label: None, auth_text: None,
+                    queue_detail: Some(QueueDetail { status: status(Some(3)), notice: None, rows: vec![
+                        ("同文".into(), local(first)), ("只读".into(), None), ("同文".into(), local(23)),
+                    ] }), actions: vec![],
+                }), cx);
+            });
+            project(17, cx);
+            let win = AnyWindowHandle::from(win);
+            let draw = |cx: &mut App| win.update(cx, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            }).unwrap();
+            draw(cx);
+            let rows: Vec<_> = frame.borrow().surfaces.iter().filter_map(|(face, _)| {
+                let s = face.surface;
+                (s.corner_radius == 12.).then(|| point(px(s.x + 20.), px(s.y + s.height * 0.5)))
+            }).collect();
+            assert_eq!(rows.len(), 3);
+            let drag = |from: usize, to: usize, refresh: bool, cx: &mut App| {
+                win.update(cx, |_, window, cx| {
+                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left,
+                        position: rows[from], click_count: 1, ..Default::default() }), cx);
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { pressed_button: Some(MouseButton::Left),
+                        position: rows[to], ..Default::default() }), cx);
+                    assert!(!cx.has_active_drag(), "global drags retire queue action tokens on the next poll");
+                }).unwrap();
+                if refresh { project(31, cx); }
+                draw(cx);
+                win.update(cx, |_, window, cx| {
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left,
+                        position: rows[to], click_count: 1, ..Default::default() }), cx);
+                }).unwrap();
+            };
+            drag(0, 2, false, cx);
+            drag(2, 0, false, cx);
+            drag(0, 0, false, cx);
+            drag(0, 1, false, cx);
+            drag(0, 2, true, cx);
+            clip.set(Some(rows[2].y - px(1.)));
+            draw(cx);
+            drag(0, 2, false, cx);
+            assert_eq!(requests.take(), [(7, WorkspaceAction::QueueMove(17, 23)), (7, WorkspaceAction::QueueMove(23, 17))]);
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
 
     #[test]
     fn recovery_detail_stays_present_without_an_unknown_or_empty_summary() {

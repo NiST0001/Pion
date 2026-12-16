@@ -13,7 +13,7 @@ const microphone = (rate: number) => ['-f', 'pulse', '-sample_rate', String(rate
 export async function recordTake({ entry, project }: OpenProject, args: Record<string, unknown>, guard: CreationGuard,
   input = microphone): Promise<void> {
   const sequence = project.sequences.find(item => item.id === args.sequenceId)
-  if (!sequence) throw new Error('请选择短片')
+  if (!sequence) throw new Error('请选择视频')
   const start = args.start as number, duration = args.duration as number
   if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(duration) || duration < 1) {
     throw new Error('录音起点须为非负整数帧，时长须为正整数帧')

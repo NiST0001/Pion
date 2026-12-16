@@ -753,6 +753,17 @@ fn terminal_has_workspace_focus(workspace: &FocusHandle, window: &Window, cx: &A
         && window.context_stack().iter().any(|context| context.contains(dock_view::TERMINAL_PANE_KEYS))
 }
 
+// The Dock keeps one Chat leaf even when the Bot directory replaces MainView.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChatPane { Conversation, BotDirectory, DemoBot }
+
+impl ChatPane {
+    fn bot(panel: Option<&crate::bots::BotPanel>, active: Option<&str>) -> Self {
+        let Some(panel) = panel else { return Self::DemoBot; };
+        if active.and_then(|id| panel.chat_name(id)).is_some() { Self::Conversation } else { Self::BotDirectory }
+    }
+}
+
 impl RootView {
     fn save_sidebar_layout(&self, layout: &crate::sidebar::SidebarLayout) {
         if let Err(error) = self.graphics.borrow_mut().ui_store.save_sidebar_layout(layout) {
@@ -768,22 +779,23 @@ impl RootView {
         }
     }
 
-    fn sync_chat_page(&self, window: &mut Window, cx: &mut App) {
-        // Only diagnostic Bots use the local sample editor. A permanent Bot
-        // shares the selected SDK route and the existing backend editor pool.
-        let bots = self.sidebar.read(cx).bot_target();
-        let backend_route = self.backend.as_ref().filter(|b| !bots || b.workbench().is_some())
-            .map(|backend| backend.chat_route().unwrap_or_default());
-        sync_chat_page(&self.content, &self.sidebar, &self.dock, backend_route, window, cx);
+    fn sync_chat_page(&mut self, window: &mut Window, cx: &mut App) -> ChatPane {
+        let pane = self.chat_pane(cx);
+        let backend_route = self.backend.as_ref().map(|backend| backend.chat_route().unwrap_or_default());
+        if sync_chat_page(&self.content, &self.sidebar, &self.dock, pane, backend_route, window, cx)
+            && let Some(backend) = &mut self.backend {
+            backend.resume_chat_projection();
+        }
+        pane
     }
 }
 
 fn sync_chat_page(content: &Entity<MainView>, sidebar: &Entity<SidebarView>, dock: &DockHandle,
-    backend_route: Option<&str>, window: &mut Window, cx: &mut App) {
+    pane: ChatPane, backend_route: Option<&str>, window: &mut Window, cx: &mut App) -> bool {
     let sidebar = sidebar.read(cx);
     // A catalog Select can reserve the next revision while the source route
     // still owns the editor. Only the backend's adopted route may replace it.
-    let (bot, route) = match backend_route {
+    let (bot, route) = match backend_route.filter(|_| pane != ChatPane::DemoBot) {
         Some(route) => (false, std::borrow::Cow::Borrowed(route)),
         _ => {
             let (bot, route) = sidebar.preview_chat_route();
@@ -791,10 +803,13 @@ fn sync_chat_page(content: &Entity<MainView>, sidebar: &Entity<SidebarView>, doc
         }
     };
     let (tab, height) = dock.chat_context();
+    // Park the same SDK editor, but retire the transcript before prepaint:
+    // a mounted BotPanel will never publish an empty ChatGlassFrame for it.
+    let tab = if pane == ChatPane::BotDirectory && tab == TabId::Chat.title() { "智能体" } else { tab };
     content.update(cx, |view, cx| {
         view.set_pane_height(height, cx);
-        view.set_chat_context(bot, &route, tab, window, cx);
-    });
+        view.set_chat_context(bot, &route, tab, window, cx)
+    })
 }
 
 fn ms(duration: std::time::Duration) -> f64 { duration.as_secs_f64() * 1000. }

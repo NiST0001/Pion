@@ -22,9 +22,7 @@ pub(crate) struct BotPanel {
     scroll: ScrollHandle,
     page: Page,
     bots: Rc<[Value]>,
-    models: Rc<[PickerChoice<Value>]>,
-    explicit_models: Rc<[PickerChoice<Value>]>,
-    embeddings: Vec<Value>,
+    models: models::ModelDirectory,
     plugins: Vec<Value>,
     projects: Vec<Value>,
     saved_projects: Value,
@@ -44,13 +42,12 @@ impl EventEmitter<BotOpen> for BotPanel {}
 impl EventEmitter<ShowBotPage> for BotPanel {}
 
 fn label(v: &Value) -> &str { v.as_str().unwrap_or_default() }
-fn model_name(v: &Value) -> String { format!("{} / {}", label(&v["provider"]), label(&v["id"])) }
 fn rows(v: &Value) -> &[Value] { v.as_array().map(Vec::as_slice).unwrap_or_default() }
 
 impl BotPanel {
     pub fn new(tickets: Rc<Cell<u64>>, memory: bool) -> Self {
-        Self { wire: BusinessPanelState::new("bots", tickets), memory, enabled: true, palette: NativePalette::default(),
-            scroll: ScrollHandle::new(), page: Page::List, bots: Rc::from([]), models: Rc::from([]), explicit_models: Rc::from([]), embeddings: vec![], plugins: vec![], projects: vec![],
+        Self { wire: BusinessPanelState::new("bots", tickets.clone()), memory, enabled: true, palette: NativePalette::default(),
+            scroll: ScrollHandle::new(), page: Page::List, bots: Rc::from([]), models: models::ModelDirectory::new(tickets), plugins: vec![], projects: vec![],
             saved_projects: Value::Null, template: Value::Null, selected: Value::Null, form: Value::Null, facts: Value::Null, fields: Default::default(),
             picker: Default::default(), focus: Default::default(), error: None, debug: false, refresh: false }
     }
@@ -62,11 +59,18 @@ impl BotPanel {
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         if self.wire.scope() == &scope { return; }
-        self.refresh = scope.active && matches!(self.page, Page::List | Page::Memories);
+        self.refresh = scope.active && self.page != Page::Fact;
         self.picker.retire();
         self.wire.set_scope(scope);
         self.refresh_pending(cx);
+        self.sync_local_models(cx);
         cx.notify();
+    }
+    pub(crate) fn provider_visibility_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.wire.scope().active { return; }
+        self.refresh = true;
+        self.refresh_pending(cx);
+        self.sync_local_models(cx);
     }
     fn refresh_pending(&mut self, cx: &mut Context<Self>) {
         if self.refresh && !self.wire.busy() {
@@ -88,9 +92,9 @@ impl BotPanel {
         self.plugins.clear();
         self.projects.clear();
         self.saved_projects = form["projects"].clone();
-        self.embeddings.clear();
+        self.models.close_profile();
         self.form = if page == Page::Memories { json!({"query": self.facts["query"]}) } else { form };
-        if page == Page::Profile { self.form["port"] = json!(self.form["embedding"]["port"].as_u64().unwrap_or(1234)); }
+        if page == Page::Profile { self.form["port"] = json!(self.form["embedding"]["port"].as_u64().unwrap_or(u64::from(models::CHAT_PORT))); }
         self.page = page;
         self.error = None;
         self.scroll.set_offset(Default::default());
@@ -108,28 +112,30 @@ impl BotPanel {
     }
     fn edit_profile(&mut self, form: Value, cx: &mut Context<Self>) {
         self.show(Page::Profile, form);
+        self.sync_local_models(cx);
         cx.emit(ShowBotPage);
     }
-    pub fn can_dispatch(&self, request: &BusinessRequest) -> bool { self.wire.can_dispatch(request) }
-    pub fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) { self.wire.owner_closed(epoch); cx.notify(); }
+    pub fn can_dispatch(&self, request: &BusinessRequest) -> bool {
+        self.wire.can_dispatch(request) || self.models.wire.can_dispatch(request)
+    }
+    pub fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        self.wire.owner_closed(epoch);
+        self.models.owner_closed(epoch);
+        cx.notify();
+    }
     pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) {
+        if self.models.rejected(ticket, cx) { return; }
         self.wire.rejected(ticket);
         self.error = Some("操作未提交，请重试。".into());
         self.refresh_pending(cx);
         cx.notify();
     }
-    fn set_models(&mut self, models: Vec<PickerChoice<Value>>) {
-        let inherit = PickerChoice { label: "沿用主模型".into(), value: Value::Null };
-        self.models = std::iter::once(inherit).chain(models.iter().map(|m|
-            PickerChoice { label: m.label.clone(), value: m.value.clone() })).collect();
-        self.explicit_models = models.into();
-        self.picker.retire();
-    }
     pub fn receive(&mut self, response: &Response, cx: &mut Context<Self>) {
+        if self.receive_local(response, cx) { return; }
         let Some(reply) = self.wire.receive(response) else { return; };
         let mut data = reply.payload;
-        if !reply.current { self.refresh_pending(cx); }
-        else if reply.error || data["error"].is_string() {
+        if !reply.current { self.refresh_pending(cx); cx.notify(); return; }
+        if reply.error || data["error"].is_string() {
             self.error = Some(data["error"].as_str().unwrap_or("智能体操作失败").to_owned());
         } else {
             match reply.operation.as_str() {
@@ -148,17 +154,6 @@ impl BotPanel {
                     self.plugins = rows(&data["items"]).to_vec();
                     self.form["pluginIds"] = data["pluginIds"].take();
                 }
-                "local" => {
-                    self.embeddings = rows(&data["embeddings"]).to_vec();
-                    let mut models: Vec<_> = self.explicit_models.iter()
-                        .filter(|m| data["chatProvider"].is_null() || m.value["provider"] != data["chatProvider"])
-                        .map(|m| PickerChoice { label: m.label.clone(), value: m.value.clone() }).collect();
-                    for v in rows(&data["models"]) {
-                        if !models.iter().any(|item| item.value == *v) { models.push(PickerChoice { label: model_name(v), value: v.clone() }); }
-                    }
-                    self.set_models(models);
-                    if self.embeddings.is_empty() && rows(&data["models"]).is_empty() { self.error = Some("未发现已加载的聊天模型或支持的嵌入模型。".into()); }
-                }
                 "read" => self.edit_profile(data["bot"].take(), cx),
                 "memory" | "update" | "remember" | "forget" => {
                     self.facts = data;
@@ -169,8 +164,9 @@ impl BotPanel {
                     self.bots = rows(&data["items"]).into();
                     if reply.operation == "list" {
                         self.template = data["draft"].take();
-                        self.set_models(rows(&data["models"]).iter()
-                            .map(|v| PickerChoice { label: model_name(v), value: v.clone() }).collect());
+                        self.models.catalog_error = data["modelError"].as_str().map(str::to_owned);
+                        self.models.sdk = rows(&data["models"]).to_vec();
+                        self.rebuild_choices();
                     }
                     if reply.operation != "list" || self.page != Page::Profile {
                         self.show(Page::List, Value::Null);
@@ -178,6 +174,7 @@ impl BotPanel {
                 }
             }
         }
+        self.refresh_pending(cx);
         cx.notify();
     }
     fn ready(&self) -> bool { self.enabled && self.wire.scope().active && !self.wire.busy() }
@@ -228,25 +225,6 @@ impl BotPanel {
             }
             self.send(op, json!({"botId":data["botId"], "draft":data}), cx);
         }
-    }
-    fn pick(&mut self, path: &'static str, title: &str, model: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let v = self.form.pointer(path).unwrap_or(&Value::Null);
-        let required = path == "/model" || (path == "/settings/memoryProfile/model" && self.form["settings"]["mode"] == "direct");
-        let text = if v.is_object() { model_name(v) } else if v.is_string() { label(v).into() }
-            else if required { "选择模型".into() } else if model { "沿用主模型".into() } else { "默认".into() };
-        let choices = if model {
-            if required { self.explicit_models.clone() } else { self.models.clone() }
-        } else {
-            let mut levels = vec![PickerChoice { label: "默认".into(), value: Value::Null }];
-            levels.extend(["off", "minimal", "low", "medium", "high", "xhigh", "max"].map(|s| PickerChoice { label: s.into(), value: json!(s) }));
-            levels.into()
-        };
-        let enabled = self.ready();
-        let focus = self.focus.entry(path).or_insert_with(|| cx.focus_handle());
-        let trigger = self.picker.render(PickerView { kind: path, id: path, title: text, choices, enabled, focus, palette: self.palette,
-            group: |v| v["provider"].as_str() }, |p: &mut Self| p.ready().then_some(&mut p.picker), |_| {},
-            move |p, value, cx| { *p.form.pointer_mut(path).unwrap() = value; cx.notify(); }, window, cx);
-        style::settings_row(title, "", self.palette).child(trigger)
     }
     fn list(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if !self.memory {
@@ -342,6 +320,8 @@ impl BotPanel {
     }
 }
 
+#[path = "bots/models.rs"]
+mod models;
 #[path = "bots/profile.rs"]
 mod profile;
 #[path = "bots/sidebar.rs"]

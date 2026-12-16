@@ -49,7 +49,7 @@ impl Envelope {
 
 impl CreationPanel {
     pub(super) fn audio_waveform(&self, track: &Value, clip: Option<&Value>, asset: &Value,
-        rate: f64, color: u32) -> Option<impl IntoElement + use<>> {
+        rate: f64, height: f32, color: u32) -> Option<impl IntoElement + use<>> {
         if !audio(track) { return None; }
         let block = clip.unwrap_or(track);
         let (timing, length, offset) = if let Some(c) = clip {
@@ -61,13 +61,17 @@ impl CreationPanel {
                 let lane = find(&self.sequence()?["tracks"], id(track))?;
                 find(&lane["clips"], id(c))?
             } else { c };
-            (source, duration(source), start(c) - start(source))
+            // A ripple head stays put, and downstream clips only change position.
+            let head = matches!(self.video.drag.as_ref().map(|d| &d.target),
+                Some(Target::Block { edge: Edge::Head, .. }));
+            (source, duration(source), if head { duration(source) - duration(c) } else { 0 })
         } else {
             (&track["resultTiming"], duration(track), 0)
         };
         let envelope = Envelope::new(asset, timing, length, rate)?;
         let length = duration(block) as f64;
-        Some(waveform_canvas(color, if clip.is_some() { 27. } else { 8. }, None, move |i, count| {
+        let wave_height = if clip.is_some() { height - 30. } else { height - 15. };
+        Some(waveform_canvas(color, wave_height, None, move |i, count| {
             let at = |n: usize| offset as f64 + n as f64 * length / count as f64;
             envelope.peak(at(i), at(i + 1))
         }))

@@ -524,6 +524,35 @@ fn wallpaper_gallery_matches_the_five_live_shaders() {
 
 #[test]
 #[ignore = "offscreen Vulkan readback; run explicitly"]
+fn landscape_fades_inside_the_plate_without_stretching_the_margins() {
+    let (device, queue) = vulkan_device();
+    let dots = DotMatrix::new_landscape(&device, &queue, crate::landscape::Landscape::Watch);
+    // At height 518 the view stops zooming at 1:1, so widening only adds margins.
+    let draw = |width| offscreen_draw(&device, &queue, (width, 518))(&dots, 0.0);
+    let original = draw(1100);
+    let contrast = |frame: &[u8], width, x| frame_pixels(frame, width, (x..x + 1, 0..518))
+        .map(|pixel| (luma_code(pixel) - 12.0).abs()).sum::<f32>();
+    for pad in [1, 24, 128] {
+        let width = 1100 + 2 * pad;
+        let wide = draw(width as u32);
+        let graphite = &wide[..PIXEL_BYTES];
+        assert!((luma_code(graphite) - 12.0).abs() < 0.1);
+        for side in [0..pad, width - pad..width] {
+            assert!(frame_pixels(&wide, width, (side, 0..518)).all(|pixel| pixel == graphite),
+                "stretched artwork in {pad}px margin");
+        }
+        let center = frame_pixels(&original, 1100, (110..990, 0..518));
+        assert!(center.eq(frame_pixels(&wide, width, (pad + 110..pad + 990, 0..518))));
+        for x in [24, 1075] {
+            let gain = contrast(&wide, width, pad + x) / contrast(&original, 1100, x);
+            let expected = match pad { 1 => 0.99..1.01, 24 => 0.3..0.7, _ => 0.0..0.25 };
+            assert!(expected.contains(&gain), "{pad}px margin, column {x}: {gain}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "offscreen Vulkan readback; run explicitly"]
 fn four_landscapes_animate_and_loop() {
     use crate::landscape::Landscape;
     let dir = capture_dir("PION_LANDSCAPE_TEST_DIR");

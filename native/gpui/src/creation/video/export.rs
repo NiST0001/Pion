@@ -10,24 +10,24 @@ impl CreationPanel {
         let range = monitor::Interval::read(self.monitor_marks(), extent(seq));
         let selected = format!("入点至出点 · {}–{} 帧", range.first, range.last);
         let mut span = style::actions().child(studio::caption("范围", self.palette));
-        for (only, title) in [(false, "整条短片"), (true, selected.as_str())] {
+        for (only, title) in [(false, "完整视频"), (true, selected.as_str())] {
             let owner = key.clone();
             span = span.child(studio::active(self.action(format!("video-range-{only}"), title, window, cx,
-                move |this, _| this.form[&owner]["portion"] = json!(only)), only == portion, self.palette));
+                move |this, _| this.form[&owner]["portion"] = json!(only)), only == portion, self.palette, window, cx));
         }
         let mut codecs = style::actions().child(studio::caption("编码", self.palette));
         let codec = self.form[&key]["codec"].as_str().unwrap_or("libx264");
         for (value, title) in [("libx264", "H.264"), ("libx265", "H.265"), ("mpeg4", "MPEG-4"), ("prores_ks", "ProRes · MOV")] {
             let owner = key.clone();
             codecs = codecs.child(studio::active(self.action(format!("video-encode-{value}"), title, window, cx,
-                move |this, _| this.form[&owner]["codec"] = json!(value)), codec == value, self.palette));
+                move |this, _| this.form[&owner]["codec"] = json!(value)), codec == value, self.palette, window, cx));
         }
         let mut colors = style::actions().child(studio::caption("色彩", self.palette));
         let bt709 = self.form[&key]["colorSpace"] == "bt709";
         for (value, label) in [("default", "默认色彩"), ("bt709", "SDR · BT.709")] {
             let owner = key.clone();
             colors = colors.child(studio::active(self.action(format!("video-output-{value}"), label, window, cx,
-                move |this, _| this.form[&owner]["colorSpace"] = json!(value)), bt709 == (value == "bt709"), self.palette));
+                move |this, _| this.form[&owner]["colorSpace"] = json!(value)), bt709 == (value == "bt709"), self.palette, window, cx));
         }
         let mut format = style::actions().items_end();
         for (field, title) in OUTPUT {

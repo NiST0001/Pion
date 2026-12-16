@@ -66,7 +66,7 @@ it.runIf(hasFFmpeg)('精确合成帧统计 256 档亮度和 RGB；从片段内�
 
 it('画面只按工程短片 ID 和有效框选区定位', async () => {
   const open = project('')
-  await expect(analyzeFrames(open, { sequenceId: '运动.mkv', frame: 0 })).rejects.toThrow('短片')
+  await expect(analyzeFrames(open, { sequenceId: '运动.mkv', frame: 0 })).rejects.toThrow('视频')
   const args = { sequenceId: 's', frame: 6, end: 10, region }
   await expect(analyzeFrames(open, { sequenceId: 's' })).rejects.toThrow('帧')
   await expect(analyzeFrames(open, { ...args, end: 7 })).rejects.toThrow('出点')

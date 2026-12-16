@@ -3,7 +3,7 @@ use super::{section_title, settings_navigation};
 use pion_raytrace_lab::{appearance::visible_targets, panel, panel_layout::{CATEGORIES, sections}};
 
 const ITEMS: [&str; 15] = [
-    "统计显示|显示用时|显示估算费用|会话预览程度|历史导航条间距|历史导航最大条数",
+    "统计显示|显示用时|显示估算费用|新会话位置 · 自动排列到最上面或最下面 置顶 置底|会话预览程度|历史导航条间距|历史导航最大条数",
     "启动动画 · 百合 聚拢 驻留 消散 方向 速度 持续时间 预览|背景 · 黎明海面 预览|像素动态背景|SVG 背景路径|页面字体 · 界面字体 · 字体名称或文件路径|代码字体 · Maple Mono 字体名称或文件路径|Emoji 字体 · Noto Color Emoji 表情 字体名称或文件路径|输入框 · 自动增高 最大可见行数|输入框 · 状态栏运行提示 动态文字 像素动画|画面参数 F12",
     "编译包信息|项目许可证|OFL-1.1 字体许可|版本与本机路径|Oneiron 配置目录|Pi Agent 根目录|更新日志",
     "主会话模型|模型目录|显示模型|隐藏模型|推理支持",
@@ -61,6 +61,7 @@ fn settings_search_respects_navigation_and_indexes_renderer_fields() {
     assert!(results(false, "自动压缩").is_empty());
     assert!(results(false, "创作").is_empty());
     assert_eq!(super::section_destination(results(true, "创作 视频")[0].0), Some(super::Destination::Creation));
+    assert_eq!(results(true, "新会话 最下")[0].0, 0);
     assert_eq!(results(true, "子代理 并发")[0].0, 9);
     assert_eq!(results(true, "base url")[0].0, 7);
     assert_eq!(results(true, "守望者")[0].0, 1);

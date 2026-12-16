@@ -2,7 +2,7 @@
 use super::*;
 
 fn at(point: &Value) -> i64 { frame(&point["at"]) }
-fn points(clip: &Value) -> Vec<Value> {
+pub(super) fn points(clip: &Value) -> Vec<Value> {
     speed_points(clip).into_iter().map(|(at, speed)| json!({"at":at,"speed":speed})).collect()
 }
 
@@ -80,7 +80,7 @@ impl CreationPanel {
         }
         body = body.child(self.field(&field, &format!("从片段第 {first} 帧起 · 倍速（负值倒放）"), &initial, window, cx));
         if first != local {
-            bar = bar.child(self.action(format!("{scope}add-{local}"), "＋ 在播放头变速", window, cx, move |this, cx| {
+            bar = bar.child(self.property_action(format!("{scope}add-{local}"), "＋ 在播放头变速", window, cx, move |this, cx| {
                 match rate(&this.value(&field, cx)) {
                     Ok(speed) => {
                         this.timeline_seek(cursor);
@@ -90,7 +90,7 @@ impl CreationPanel {
                 }
             }).px_2().text_size(px(15.)));
         } else if i > 0 {
-            bar = bar.child(self.action(format!("{scope}remove-{local}"), "删除变速点", window, cx, move |this, _| {
+            bar = bar.child(self.property_action(format!("{scope}remove-{local}"), "删除变速点", window, cx, move |this, _| {
                 this.fields.remove(&field);
                 list(&mut this.form[&scope], "draft").remove(i);
             }).px_2().text_size(px(15.)));

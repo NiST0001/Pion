@@ -1,10 +1,13 @@
 //! Keep edits tied to the actual track, clip, shot, frame or cue, even when
-//! scrubbing changes the selection. One Save applies all its edited fields.
+//! scrubbing changes the selection. Continuous edits share one revision.
 use super::*;
 use crate::controls::StatusHint;
 
+mod autosave;
+pub(super) use autosave::Autosave;
 mod director;
 mod effects;
+pub(super) use effects::{EFFECTS, EffectAction};
 mod color;
 mod retime;
 mod transitions;
@@ -24,7 +27,7 @@ fn hint(text: &str, p: NativePalette) -> Div {
 
 fn linked_tracks(seq: &Value, track: &Value, link: &str) -> String {
     rows(&seq["tracks"]).iter().filter(|t| id(t) != id(track) &&
-        ((kind(t) == "aiVideo" && id(t) == link) || rows(&t["clips"]).iter().any(|c| c["link"] == link)))
+        (owns(t, link) || rows(&t["clips"]).iter().any(|c| c["link"] == link)))
         .map(|t| format!("{}{}", label(&t["name"]), if t["locked"] == true { "（已锁定）" } else { "" }))
         .collect::<Vec<_>>().join("、")
 }
@@ -45,7 +48,8 @@ impl CreationPanel {
     pub(super) fn prop_prefix(&self, subject: &Value) -> String {
         let group = if subject["kind"].is_string() { "track" } else if subject["text"].is_string() { "cue" }
             else if subject["at"].is_number() { "frame" } else if subject["prompt"].is_string() { "shot" } else { "clip" };
-        format!("video:{}/", json!([self.video.project, self.video.sequence, self.video.track, group, id(subject)]))
+        let owner = if group == "track" { id(subject) } else { &self.video.track };
+        format!("video:{}/", json!([self.video.project, self.video.sequence, owner, group, id(subject)]))
     }
 
     // The monitor renders before the inspector rebinds its fields after a save.
@@ -68,7 +72,7 @@ impl CreationPanel {
         }
     }
 
-    fn prop(&mut self, subject: &Value, path: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn prop(&mut self, subject: &Value, path: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let key = format!("{}{path}", self.prop_prefix(subject));
         let initial = Self::prop_text(subject, path);
         if self.video.originals.get(&key) != Some(&initial) {
@@ -107,9 +111,23 @@ impl CreationPanel {
     fn prop_row(&mut self, v: &Value, params: &[(&str, &str)], window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut row = style::actions().flex_none();
         for &(path, title) in params {
-            row = row.child(self.prop(v, path, title, window, cx).w(px(105.)).flex_grow(1.));
+            row = row.child(self.prop(v, path, title, window, cx).w(px(82.)).flex_grow(1.)
+                .text_size(px(14.)).line_height(px(18.)));
         }
         row
+    }
+
+    fn clip_time(&mut self, clip: &Value, rate: f64, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let fields = self.prop_row(clip, &[("start", "起帧"), ("duration", "时长 / 帧")], window, cx);
+        let read = |key: &str| self.value(&format!("{}{key}", self.prop_prefix(clip)), cx).trim().parse::<i64>().ok();
+        let summary = match (read("start"), read("duration")) {
+            (Some(a), Some(n)) if a >= 0 && n > 0 => format!("{}\n{:.2} s", a.saturating_add(n - 1), n as f64 / rate),
+            _ => "—".to_owned(),
+        };
+        div().flex().items_center().gap_2().min_w_0().flex_none()
+            .child(fields.flex_1().min_w_0().gap_1())
+            .child(div().flex_none().flex().flex_col().min_w(px(58.)).text_right().line_height(px(18.))
+                .child(studio::caption("末帧", self.palette)).child(style::CodeText(div().child(summary))))
     }
 
     fn collect_props(&self, subject: &mut Value, cx: &App) -> Result<(), String> {
@@ -118,8 +136,8 @@ impl CreationPanel {
         for (key, original) in self.video.originals.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)) {
             if !self.fields.contains_key(key) && !self.bodies.contains_key(key) { continue; }
             let value = self.value(key, cx);
-            if value == *original { continue; }
             let path = &key[prefix.len()..];
+            if value == *original || *original != Self::prop_text(subject, path) { continue; }
             if path == "duration" && subject["text"].is_string() && value.trim().is_empty() {
                 subject.as_object_mut().unwrap().remove("duration");
                 continue;
@@ -139,6 +157,7 @@ impl CreationPanel {
                     if parent[field].as_f64() == Some(n) { continue; }
                     json!(n)
                 }
+                "seed" => json!(value.trim().parse::<i64>().map_err(|_| "随机种子请填写整数")?),
                 "at" | "start" | "duration" | "fadeIn" | "fadeOut" => {
                     let n = value.trim().parse::<i64>().map_err(|_| "请填写整数帧数")?;
                     if n < 0 || (field == "duration" && n == 0) { return Err("起点至少为 0，时长至少为 1 帧".into()); }
@@ -154,11 +173,14 @@ impl CreationPanel {
     }
 
     fn edited_sequence(&self, cx: &App) -> Result<(Value, Vec<Value>), String> {
-        let source = self.sequence().ok_or("请选择短片")?;
-        let index = rows(&source["tracks"]).iter().position(|t| id(t) == self.video.track).ok_or("请选择轨道")?;
-        let original = &source["tracks"][index];
+        let source = self.sequence().ok_or("请选择视频")?;
+        let key = &self.video.track;
+        let original = subject(source, key).ok_or("请选择片段或轨道")?;
         let mut seq = source.clone();
-        let track = &mut seq["tracks"][index];
+        if ai(original) && let Some(lane) = list(&mut seq, "tracks").iter_mut().find(|t| owns(t, key)) {
+            self.collect_props(lane, cx)?;
+        }
+        let track = subject_mut(&mut seq, key).ok_or("请选择片段或轨道")?;
         self.collect_props(track, cx)?;
         let mut edits = Vec::new();
         for group in ["shots", "frames", "cues", "clips"] {
@@ -175,6 +197,12 @@ impl CreationPanel {
             }
         }
         if ai(track) {
+            if kind(track) == "aiVideo" && track["model"] != original["model"] && original["model"].is_string() {
+                for key in ["modelSpec", "options", "resolution", "ratio", "seed", "generateAudio"] {
+                    if track[key] == original[key] { track.as_object_mut().unwrap().remove(key); }
+                }
+            }
+            self.collect_effects(track, cx)?;
             ai_duration(source, track, duration(original), &self.video)?;
             if kind(track) == "aiVideo" && (start(track), duration(track)) != (start(original), duration(original)) {
                 let (at, length) = (start(track), duration(track));
@@ -184,36 +212,7 @@ impl CreationPanel {
         Ok((seq, edits))
     }
 
-    fn apply_props(&mut self, prepare: bool, cx: &mut Context<Self>) {
-        let (seq, edits) = match self.edited_sequence(cx) {
-            Ok(result) => result,
-            Err(error) => { self.error = Some(error); return; }
-        };
-        if !prepare && edits.is_empty() { self.video_save(seq, cx); return; }
-        let changed = self.sequence() != Some(&seq);
-        if !prepare {
-            if !changed { self.timeline_batch(edits, cx); }
-            else {
-                // One project revision: save non-timing fields, then trim the original source ranges.
-                self.video.stop();
-                self.send("batch", json!({"edits":[
-                    {"op":"sequences.save","args":{"sequence":seq}},
-                    {"op":"timeline.edit","args":{"sequenceId":id(&seq),"edits":edits}}
-                ]}), cx);
-            }
-            return;
-        }
-        if changed || !edits.is_empty() {
-            self.error = Some("请先保存属性，再按新版本创建生成草案".into());
-            return;
-        }
-        let Some(track) = find(&seq["tracks"], &self.video.track) else { return };
-        let kind = if audio(track) { "audio" } else { "video" };
-        self.send("generate.prepare", json!({"inputs":[{"kind":kind,"provider":"dreamina","trackId":id(track),
-            "sequenceId":id(&seq),"prompt":"","assetIds":[]}]}), cx);
-    }
-
-    fn track_actions(&self, track: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn track_actions(&self, track: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut actions = style::actions().gap_1().flex_none();
         for (prop, title, inverse) in [("locked", "锁定", "解锁"), ("hidden", "隐藏", "显示"),
             ("muted", "静音", "取消静音"), ("solo", "独奏", "取消独奏")] {
@@ -225,8 +224,8 @@ impl CreationPanel {
         }
         if track["locked"] == true { return actions; }
         for (step, title) in [(-1isize, "上移"), (1, "下移")] {
+            let key = id(track).to_owned();
             actions = actions.child(self.action(format!("video-order-{step}"), title, window, cx, move |this, cx| {
-                let key = this.video.track.clone();
                 this.video_edit(cx, |seq| {
                     let tracks = list(seq, "tracks");
                     let i = tracks.iter().position(|t| id(t) == key).ok_or("请选择轨道")?;
@@ -242,14 +241,14 @@ impl CreationPanel {
 
     fn versions(&self, t: &Value, rate: f64, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut bar = style::actions().flex_none();
-        let locked = t["locked"] == true;
+        let locked = self.sequence().and_then(|s| owner(s, id(t))).is_some_and(|lane| lane["locked"] == true);
         if !locked && t["selectedId"].is_string() {
             let preview = t["preview"] == true;
             if !audio(t) {
                 bar = bar.child(self.action("video-preview", if preview { "使用生成结果" } else { "使用分镜" }, window, cx,
                     move |this, cx| this.track_edit(cx, |t| { t["preview"] = json!(!preview); Ok(()) })));
             }
-            bar = bar.child(self.action("video-convert", "转普通轨道", window, cx,
+            bar = bar.child(self.action("video-convert", "转为素材片段", window, cx,
                 |this, cx| this.timeline_command("version.convert", json!({}), cx)));
         }
         let versions = rows(&t["versions"]);
@@ -271,7 +270,7 @@ impl CreationPanel {
             let mut button = self.action(format!("video-version-{i}"), &label, window, cx,
                 move |this, cx| this.timeline_command("version.select", json!({"assetId":key}), cx)).selected(chosen);
             if chosen {
-                let detail = if audio(t) { "拖至普通音频轨" } else { "拖至普通视频轨，关联原声同步移动" };
+                let detail = if audio(t) { "拖至音频轨" } else { "拖至视频轨，关联原声同步移动" };
                 let forced = self.palette == NativePalette::Contrast;
                 button = self.video_asset_source(button, t, cx).accessibility_label(format!("{label} · {detail}"))
                     .tooltip(move |_, cx| cx.new(|_| StatusHint(detail.into(), forced)).into());
@@ -313,9 +312,9 @@ impl CreationPanel {
             let add = match label(&t["mode"]) { "tts" => "＋ 台词", "sfx" => "＋ 音效", _ => "＋ 音乐" };
             navigation = navigation.child(self.action("video-add-cue", add, window, cx, |this, cx| {
                 // An explicit ID lets two cues begin on the same frame.
-                let Some(t) = this.sequence().and_then(|seq| find(&seq["tracks"], &this.video.track)) else { return };
+                let Some(t) = this.sequence().and_then(|seq| subject(seq, &this.video.track)) else { return };
                 let at = this.video.cursor - start(t);
-                if !(0..duration(t)).contains(&at) { this.error = Some("请把播放头移到选中轨道内".into()); return; }
+                if !(0..duration(t)).contains(&at) { this.error = Some("请把播放头移到选中片段内".into()); return; }
                 this.timeline_command("cue.set", json!({"id":uid(), "at":at, "text":""}), cx);
             }));
         } else {
@@ -327,7 +326,7 @@ impl CreationPanel {
                 let at = frame(&mark[if group == "shots" { "start" } else { "at" }]);
                 let time = start(t) + at;
                 let current = at == local;
-                let text = format!("{prefix}{} · {:.2}s{}", i + 1, at as f64 / rate, if at >= duration(t) { " 轨外" } else { "" });
+                let text = format!("{prefix}{} · {:.2}s{}", i + 1, at as f64 / rate, if at >= duration(t) { " 段外" } else { "" });
                 navigation = navigation.child(self.action(format!("video-jump-{group}-{i}"), &text, window, cx,
                     move |this, _| this.timeline_seek(time)).px_1().text_size(px(14.)).selected(current)
                     .when(current, |b| b.underline()));
@@ -341,7 +340,7 @@ impl CreationPanel {
             let kind = match mode { "tts" => "台词", "sfx" => "音效", _ => "音乐" };
             let voice = if mode == "tts" { "指定音色 · 留空沿用实体" } else { "音色提示 · 留空沿用实体" };
             body = body.child(self.prop(cue, "text", &format!("{kind} {} · @名称·变体", i + 1), window, cx))
-                .child(self.prop_row(cue, &[("at", "轨内起帧"), ("duration", "时长（帧，可空）")], window, cx))
+                .child(self.prop_row(cue, &[("at", "段内起帧"), ("duration", "时长（帧，可空）")], window, cx))
                 .child(self.direction(cue, false, window, cx))
                 .child(self.cue_presets(t, cue, window, cx))
                 .child(self.prop(cue, "voice", voice, window, cx))
@@ -350,7 +349,7 @@ impl CreationPanel {
         let materials = mode != "animatic";
         if let Some(shot) = shot_at(t, local) {
             body = body.child(self.prop(shot, "prompt", "本镜头 · 画面、动作和 @变体", window, cx));
-            if start(shot) != 0 { body = body.child(self.prop(shot, "start", "切镜位置（轨内帧）", window, cx)); }
+            if start(shot) != 0 { body = body.child(self.prop(shot, "start", "切镜位置（段内帧）", window, cx)); }
             body = body.child(self.direction(shot, materials, window, cx))
                 .child(self.mark_actions("shots", shot, window, cx));
             let next = rows(&t["shots"]).iter().map(start).filter(|&s| s > local).min().unwrap_or(duration(t));
@@ -366,7 +365,7 @@ impl CreationPanel {
         if let Some(f) = rows(&t["frames"]).iter().find(|f| frame(&f["at"]) == local) {
             let title = if f["submit"] == true { "关键帧 · 已加入参考" } else { "关键帧 · 主图仅本机预演" };
             body = body.child(self.prop(f, "prompt", title, window, cx))
-                .child(self.prop(f, "at", "关键帧位置（轨内帧）", window, cx))
+                .child(self.prop(f, "at", "关键帧位置（段内帧）", window, cx))
                 .child(self.direction(f, materials, window, cx))
                 .child(self.mark_actions("frames", f, window, cx));
         }
@@ -378,48 +377,59 @@ impl CreationPanel {
         let mode = t["mode"].as_str().unwrap_or(if audio(t) { "music" } else { "references" });
         for &(value, name) in if audio(t) { AUDIO_MODES } else { VIDEO_MODES } {
             let active = mode == value;
-            let t_model = t["model"].clone();
+            let clear = (value == "animatic" && t["modelSpec"].is_object() && !providers::accepts_video(&t["modelSpec"]))
+                .then(|| self.prop_prefix(t));
             let title = if active { format!("✓ {name}") } else { name.to_owned() };
             modes = modes.child(self.action(format!("video-mode-{value}"), &title, window, cx,
                 move |this, cx| {
-                    let spec = rows(&this.data["modelCatalog"]["models"]).iter()
-                        .find(|s| s["model"] == t_model && s["mode"] == "m2v").cloned();
+                    if let Some(prefix) = &clear {
+                        for key in ["model", "resolution", "seed"] { this.fields.remove(&format!("{prefix}{key}")); }
+                    }
                     this.track_edit(cx, |t| {
                         t["mode"] = json!(value);
-                        if value == "animatic" && t["modelSpec"]["mode"] == "t2v" {
-                            t.as_object_mut().unwrap().remove("modelSpec");
-                            if let Some(spec) = spec { t["modelSpec"] = spec; }
+                        if clear.is_some() {
+                            providers::reset_video_model(t);
                         }
                         Ok(())
                     });
                 }).selected(active).px_2());
         }
-        let hint = match mode {
-            "tts" => "即梦单次配音用一种音色，按起帧顺序朗读台词。时间、表演字段仅作记录，实际时长由即梦决定。",
-            "music" => "即梦配乐按模型请求整轨时长。各段时间和音色仅作文字提示。",
-            "sfx" => "当前即梦终端未提供独立音效生成。可编排音效并保存本地草案。",
-            "animatic" => "默认只上传一段无声分镜视频。可从素材栏另附角色图、原图、声音等原件，按模型限制提交。切镜时间为引导。",
-            _ => "整轨只生成一项，切镜时间为引导。手选素材与已勾选的帧合并去重，留空时沿用实体图片。",
+        let note = match mode {
+            "tts" | "music" | "sfx" => "本地编排，可关联录音或音频文件。",
+            "animatic" => "将提交无声分镜视频及另附的原件。",
+            _ => "手选素材优先，默认引用实体图。",
         };
         let title = match mode {
             "tts" if rows(&t["cues"]).is_empty() => "台词 · @名称 或 @名称·变体",
-            "tts" => "整轨说明与默认角色 · 仅朗读分条台词",
-            _ => "整轨描述 · @名称 或 @名称·变体",
+            "tts" => "片段说明与默认角色 · 仅朗读分条台词",
+            _ => "片段描述 · @名称 或 @名称·变体",
         };
-        let mut body = div().flex().flex_col().gap_2().flex_none().child(modes)
-            .child(style::settings_hint(hint, self.palette).text_size(px(14.)).line_height(px(20.)))
-            .child(self.prop_row(t, &[("start", "起点（帧）"), ("duration", "时长（帧）")], window, cx))
-            .child(self.prop(t, "director/prompt", title, window, cx))
+        let mut body = div().flex().flex_col().gap_2().min_w_0().flex_none()
+            .child(self.clip_time(t, rate, window, cx))
+            .child(modes);
+        if !audio(t) { body = body.child(self.model_controls(t, window, cx)); }
+        body = body.child(self.prop(t, "director/prompt", title, window, cx))
             .child(self.direction(t, mode == "references", window, cx))
+            .child(studio::caption(note, self.palette))
             .child(self.storyboard(t, rate, window, cx));
-        if !matches!(mode, "tts" | "sfx") {
-            body = body.child(self.prop(t, "model", "即梦模型", window, cx)).child(self.model_controls(t, window, cx));
-        }
-        if !audio(t) { body = body.child(self.prop(t, "resolution", "分辨率", window, cx)); }
         if t["selectedId"].is_string() || !rows(&t["versions"]).is_empty() {
             body = body.child(self.versions(t, rate, window, cx));
         }
         body
+    }
+
+    pub(super) fn audio_switch(&self, t: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let mut sound = style::actions().gap_1().child("同步音频");
+        for (value, name) in [(None, "默认"), (Some(true), "开"), (Some(false), "关")] {
+            sound = sound.child(self.action(format!("video-sound-{name}"), name, window, cx, move |this, cx| {
+                this.track_edit(cx, |track| {
+                    if let Some(value) = value { track["generateAudio"] = json!(value); }
+                    else { track.as_object_mut().unwrap().remove("generateAudio"); }
+                    Ok(())
+                });
+            }).selected(t["generateAudio"].as_bool() == value).px_2());
+        }
+        sound
     }
 
     fn fine_controls(&mut self, t: &Value, clip: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -434,7 +444,7 @@ impl CreationPanel {
         }
         let mut edits = style::actions().gap_1().flex_none();
         for &(op, title, detail) in FINE_EDITS {
-            if op == "clip.slip" && kind(t) == "image" { continue; }
+            if op == "clip.slip" && self.is_still(t, clip) { continue; }
             let (track, key) = (id(t).to_owned(), id(clip).to_owned());
             let forced = self.palette == NativePalette::Contrast;
             edits = edits.child(self.action(format!("video-{op}-{track}-{key}"), title, window, cx, move |this, cx| {
@@ -464,7 +474,7 @@ impl CreationPanel {
             let scope = scope.clone();
             let asset = clip["assetId"].clone();
             let title = format!("{}音流 {}", if current == n { "✓ " } else { "" }, n + 1);
-            bar = bar.child(self.action(format!("{scope}{n}"), &title, window, cx, move |this, _| {
+            bar = bar.child(self.property_action(format!("{scope}{n}"), &title, window, cx, move |this, _| {
                 this.form[&scope] = json!({"assetId":asset,"source":source,"choice":n});
             }).selected(current == n).px_2());
         }
@@ -473,16 +483,17 @@ impl CreationPanel {
 
     fn clip_props(&mut self, t: &Value, clip: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut actions = style::actions().gap_1().flex_none();
-        let mut body = div().flex().flex_col().gap_3().flex_none();
+        let mut body = div().flex().flex_col().gap_2().flex_none();
         let linked = clip["link"].is_string();
-        if !t["linkedTrackId"].is_string() {
+        let paired = self.generated_sound(clip);
+        if !paired {
             let key = id(clip).to_owned();
             actions = actions.child(self.action(format!("video-clip.split-{key}"), "切分", window, cx,
                 |this, cx| this.cut_at_cursor(None, true, cx)).px_2())
                 .child(self.action(format!("video-clip.remove-{key}"), if linked { "移除关联片段" } else { "移除片段" }, window, cx,
                     move |this, cx| this.timeline_command("clip.remove", json!({"id":key}), cx)).px_2());
-            let timing = [("start", "起点（帧）"), ("duration", "时长（帧）"), ("offset", "源入点（帧）")];
-            body = body.child(self.prop_row(clip, &timing[..if kind(t) == "image" { 2 } else { 3 }], window, cx));
+            let timing = [("start", "起帧"), ("duration", "时长 / 帧"), ("offset", "源入帧")];
+            body = body.child(self.prop_row(clip, &timing[..if self.is_still(t, clip) { 2 } else { 3 }], window, cx));
         }
         if linked {
             let key = id(clip).to_owned();
@@ -492,11 +503,10 @@ impl CreationPanel {
         body = body.child(actions).child(self.prop_row(clip, &[("fadeIn", "淡入（帧）"), ("fadeOut", "淡出（帧）")], window, cx));
         body = if audio(t) { body.child(self.prop(clip, "volume", "音量倍数", window, cx)) }
             else { body.child(self.prop_row(clip, &[("scale", "缩放"), ("opacity", "不透明度"), ("rotation", "旋转角度"), ("x", "水平偏移"), ("y", "垂直偏移")], window, cx)) };
-        if !t["linkedTrackId"].is_string() {
+        if !paired {
             body = body.child(self.fine_controls(t, clip, window, cx));
-            if kind(t) != "image" { body = body.child(self.clip_retime(clip, window, cx)); }
+            if !self.is_still(t, clip) { body = body.child(self.clip_retime(clip, window, cx)); }
         }
-        body = body.child(self.clip_effects(clip, audio(t), window, cx));
         if !audio(t) {
             body = body.child(self.clip_transition(clip, window, cx)).child(self.clip_color(clip, window, cx));
         }
@@ -504,30 +514,30 @@ impl CreationPanel {
     }
 
     pub(super) fn video_inspector(&mut self, seq: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let heading = studio::heading("属性").flex_none();
-        let Some(t) = find(&seq["tracks"], &self.video.track) else {
+        let heading = studio::heading("属性").text_size(px(17.)).flex_none();
+        let Some(lane) = owner(seq, &self.video.track) else {
             return pane(self.palette, cx).child(heading)
                 .child(hint("添加轨道或插入片段后，在这里调整属性。", self.palette));
         };
+        let t = find(&lane["generations"], &self.video.track).unwrap_or(lane);
         let mut panel = pane(self.palette, cx).child(div().min_w_0().flex().flex_none().items_center().gap_2()
-            .child(heading).child(studio::caption(label(&t["name"]), self.palette).truncate()));
-        let mut buttons = style::actions().gap_1().flex_none();
-        if t["locked"] != true {
-            buttons = buttons.child(self.action("video-save", "保存属性", window, cx,
-                |this, cx| this.apply_props(false, cx)).px_2().text_color(rgb(self.palette.selection_ink())));
-            if ai(t) {
-                buttons = buttons.child(self.action("video-prepare", "创建生成草案", window, cx,
-                    |this, cx| this.apply_props(true, cx)).px_2());
-            }
-            panel = panel.child(buttons);
+            .child(heading).child(studio::caption(label(&t["name"]), self.palette).flex_1().min_w_0().truncate())
+            .when(kind(t) == "aiVideo" && lane["locked"] != true, |d| d.child(self.preview_button(window, cx))));
+        if kind(t) == "aiAudio" && lane["locked"] != true {
+            panel = panel.child(self.action("video-audio-prepare", "创建本地编排", window, cx, Self::prepare_audio));
         }
-        let mut props = pane_scroll(format!("video-props-{}", id(t))).gap_2().text_size(px(15.));
-        let clip = clip_at(t, self.video.cursor);
+        let clip = self.picked_block(lane).filter(|c| !ai(c)).or_else(|| clip_at(t, self.video.cursor));
+        let block = clip.or_else(|| ai(t).then_some(t)).filter(|_| lane["locked"] != true);
+        let front = block.filter(|c| self.form["videoEffectFocus"] == format!("fx:{}", self.prop_prefix(c)));
+        let mut props = pane_scroll(format!("video-props-{}-{}", id(t), front.map(id).unwrap_or_default())).gap_2().text_size(px(15.));
+        if let Some(c) = front {
+            props = props.child(self.clip_effects(c, audio(t), window, cx));
+        }
         let source = clip.map(|c| &c["assetId"]).unwrap_or(&t["selectedId"]);
         if let Some(asset) = source.as_str().and_then(|key| find(&self.data["project"]["assets"], key)) {
             if let Some(seconds) = asset["duration"].as_f64() {
                 let length = seconds_to_frames(seq, seconds).max(1);
-                props = props.child(hint(&format!("原始时长 {seconds:.3} 秒 · 按短片帧率计 {length} 帧"), self.palette));
+                props = props.child(hint(&format!("原始时长 {seconds:.3} 秒 · 按视频帧率计 {length} 帧"), self.palette));
             }
             let block = clip.unwrap_or(t);
             if kind(asset) != "image" && t["preview"] != true && contains(block, self.video.cursor) {
@@ -537,13 +547,13 @@ impl CreationPanel {
                     let source = if audio(t) { format!("源音频 {:.3} 秒", span.source_at(local as f64) / fps(seq)) }
                         else {
                             let n = span.picture(local);
-                            format!("源画面第 {n} 帧（{:.3} 秒，按短片帧率）", n as f64 / fps(seq))
+                            format!("源画面第 {n} 帧（{:.3} 秒，按视频帧率）", n as f64 / fps(seq))
                         };
                     props = props.child(hint(&format!("第 {} 帧 → {source} · ×{}", self.video.cursor, span.speed), self.palette));
                 }
             }
             let count = frame(&asset["audioStreams"]);
-            if count > 1 && audio(t) && t["locked"] != true && let Some(c) = clip {
+            if count > 1 && audio(t) && lane["locked"] != true && let Some(c) = clip {
                 props = props.child(self.stream_choices(c, count, window, cx));
             }
         }
@@ -551,23 +561,24 @@ impl CreationPanel {
         if let Some(link) = link {
             let names = linked_tracks(seq, t, link);
             if !names.is_empty() {
-                let text = if t["linkedTrackId"].is_string() { "AI 原声随画面同步，解除关联后可单独剪辑" }
-                    else if ai(t) { "原声跟随整轨时长和位置" } else { "音画同步剪辑；解除关联将拆开整组" };
+                let text = if clip.is_some_and(|c| self.generated_sound(c)) { "AI 原声随画面同步，解除关联后可单独剪辑" }
+                    else if ai(t) { "原声跟随该片段的时长和位置" } else { "音画同步剪辑；解除关联将拆开整组" };
                 props = props.child(hint(&format!("{text}：{names}"), self.palette));
             }
         }
-        if t["locked"] == true {
+        if lane["locked"] == true {
             props = props.child(hint("轨道已锁定，解锁后可编辑。", self.palette));
             if ai(t) { props = props.child(self.versions(t, fps(seq), window, cx)); }
         } else {
             if ai(t) { props = props.child(self.ai_props(t, fps(seq), window, cx)); }
             else if let Some(c) = clip { props = props.child(self.clip_props(t, c, window, cx)); }
-            props = props.child(self.prop(t, "name", "轨道名称", window, cx));
+            if let Some(c) = block.filter(|_| front.is_none()) {
+                props = props.child(self.clip_effects(c, audio(t), window, cx));
+            }
         }
-        props = props.child(self.track_actions(t, window, cx));
         if ai(t) {
             let args = json!({"sequenceId":id(seq), "trackId":id(t)});
-            props = props.child(style::actions().flex_none().child("仅当前轨道").child(self.transfer_row(args, window, cx)));
+            props = props.child(style::actions().flex_none().child("仅当前生成片段").child(self.transfer_row(args, window, cx)));
         }
         panel.child(props)
     }

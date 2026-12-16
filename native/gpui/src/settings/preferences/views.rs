@@ -47,6 +47,7 @@ impl PreferencesPanel {
     ) -> AnyElement {
         let (index, id, key) = match kind {
             Picker::Density => (0, "preferences-density", "sessionPreviewDensity"),
+            Picker::NewSessionPosition => (3, "preferences-new-session-position", "newSessionPosition"),
             Picker::Steering => (1, "preferences-steering", "steeringMode"),
             Picker::FollowUp => (2, "preferences-followup", "followUpMode"),
         };
@@ -73,7 +74,7 @@ impl PreferencesPanel {
             },
             |_| {},
             move |panel, value, cx| {
-                if kind == Picker::Density {
+                if matches!(kind, Picker::Density | Picker::NewSessionPosition) {
                     panel.submit("display.set", json!({"patch":{key:value}}), cx);
                 } else {
                     panel.session_patch(key, json!(value), cx);
@@ -131,7 +132,25 @@ impl PreferencesPanel {
                 _ => "详细",
             }
         };
+        let position = self.display.as_ref().map(|d| d.preferences.new_session_position).unwrap_or_default();
+        let position_label = if self.preview_about.is_some() {
+            "仅供预览"
+        } else {
+            match position {
+                crate::p7_display::NewSessionPosition::Top => "最上面",
+                crate::p7_display::NewSessionPosition::Bottom => "最下面",
+            }
+        };
         let mut history = card("会话列表与历史", "", p, cx).child(
+            row("新会话位置", "", p).child(self.choice(
+                Picker::NewSessionPosition,
+                position_label.into(),
+                &[("top", "最上面"), ("bottom", "最下面")],
+                enabled,
+                window,
+                cx,
+            )),
+        ).child(
             row("会话预览程度", "", p).child(self.choice(
                 Picker::Density,
                 density_label.into(),

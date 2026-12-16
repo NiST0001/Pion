@@ -1,6 +1,7 @@
 import { link, mkdir } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
 import type { OpenProject, Sequence, Track } from '../../shared/creation'
+import { sources } from './lanes'
 import { renderPreview } from './render'
 
 type Item = { id: string; name: string; file?: string; error?: string }
@@ -9,14 +10,14 @@ export async function compareFrames(open: OpenProject, args: Record<string, unkn
   const { project } = open
   const { frame, trackId, compositionId } = args
   const sequence = project.sequences.find(s => s.id === args.sequenceId)
-  if (!sequence) throw new Error('请选择短片')
-  if ((trackId === undefined) === (compositionId === undefined)) throw new Error('请选择一个 AI 视频轨或嵌套段进行对比')
+  if (!sequence) throw new Error('请选择视频')
+  if ((trackId === undefined) === (compositionId === undefined)) throw new Error('请选择一个视频生成片段或嵌套段进行对比')
   if (typeof frame !== 'number' || !Number.isSafeInteger(frame) || frame < 0) throw new Error('对比位置须为非负整数帧')
-  const track = sequence.tracks.find(t => t.id === trackId && t.kind === 'aiVideo')
+  const track = sources(sequence).find(t => t.id === trackId && t.kind === 'aiVideo')
   const part = sequence.compositions?.find(c => c.id === compositionId)
   const target = track ?? part
   if (!target || frame < target.start || frame >= target.start + target.duration) {
-    throw new Error('请选择播放头所在的 AI 视频轨或嵌套段')
+    throw new Error('请选择播放头所在的视频生成片段或嵌套段')
   }
 
   const items: Item[] = []

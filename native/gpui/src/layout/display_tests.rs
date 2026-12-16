@@ -62,6 +62,19 @@ fn read_retry_requires_explicit_intent_and_actual_slot_completion() {
     assert!(read.should_read(r.epoch + 1, false));
 }
 #[test]
+fn new_session_position_defaults_to_top_and_accepts_both_settings() {
+    let mut value = metadata("ready");
+    let position = |v: &Value| Metadata::parse(v).unwrap().preferences.new_session_position;
+    assert_eq!(position(&value), NewSessionPosition::Top);
+    for (wire, expected) in [("bottom", NewSessionPosition::Bottom), ("top", NewSessionPosition::Top)] {
+        value["preferences"]["newSessionPosition"] = json!(wire);
+        assert_eq!(position(&value), expected);
+    }
+    value["preferences"]["newSessionPosition"] = json!("middle");
+    assert!(Metadata::parse(&value).is_err());
+}
+
+#[test]
 fn preview_density_uses_only_existing_metadata() {
     assert_eq!(preview_with_details("标题\n原预览", Some("compact"), Some("真实元数据")), "标题");
     assert_eq!(preview_with_details("标题\n原预览", Some("comfortable"), Some("真实元数据")), "标题\n真实元数据");

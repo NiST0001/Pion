@@ -5,9 +5,9 @@ use crate::creation::CreationPage;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OneironNav { Home, Bot, Creation(CreationPage), Tab(TabId), Settings }
 
-pub(super) const CREATION_LINKS: [(CreationPage, &str); 4] = [
-    (CreationPage::Home, "创作"), (CreationPage::Entities, "实体"),
-    (CreationPage::Images, "图像"), (CreationPage::Video, "视频"),
+pub(super) const CREATION_LINKS: [(CreationPage, &str); 6] = [
+    (CreationPage::Home, "创作"), (CreationPage::Assets, "素材库"), (CreationPage::Entities, "实体"),
+    (CreationPage::Images, "图像"), (CreationPage::Video, "视频"), (CreationPage::Nodes, "节点"),
 ];
 // Keep the existing Home, Agent, Settings and workspace light IDs stable.
 const CREATION_START: usize = 4 + PROFILE_TABS.len();
@@ -228,10 +228,12 @@ impl TopbarView {
             if children.is_empty() { self.oneiron.retire_creation(false); }
         }
         let mut branch = None;
-        for &(page, _) in children {
+        let compact = window.viewport_size().width < px(1000.);
+        let mut width = pitch;
+        for &(page, title) in children {
+            width += child_width(title, compact, shown);
             links.push(self.oneiron_link(OneironNav::Creation(page), &mut branch, now, window, cx));
         }
-        let width = pitch + links.len() as f32 * child_width(window.viewport_size().width < px(1000.), shown);
         let parent = self.oneiron_link(OneironNav::Creation(CreationPage::Home), &mut branch, now, window, cx);
         links.insert(0, parent.flex_none().w(px(pitch)));
         (width, links)
@@ -307,7 +309,7 @@ impl TopbarView {
             .border_0().rounded(px(0.)).bg(gpui::transparent_black())
             .text_size(px(if compact { 20. } else { 24. }))
             .text_color(title_ink)
-            .when(child, |b| child_button(b, compact, amount))
+            .when(child, |b| child_button(b, title, compact, amount))
             .track_focus(self.navigation_focus(nav)).tab_stop(enabled)
             .disabled(!available).accessibility_label(title).aria_selected(selected)
             .focus_visible(|s| s.font_weight(gpui::FontWeight::BOLD))
@@ -342,7 +344,7 @@ impl TopbarView {
             .when_some(expanded, |b, open| b.aria_expanded(open)
                 .accessibility_label(if nav == OneironNav::Bot {
                     if open { "智能体，右键收起记忆" } else { "智能体，右键展开记忆" }
-                } else if open { "创作，右键收起实体、图像、视频" } else { "创作，右键展开实体、图像、视频" })
+                } else if open { "创作，右键收起素材库、实体、图像、视频" } else { "创作，右键展开素材库、实体、图像、视频" })
                 .child(div().relative().child(title).children(branch.take())))
             .when_some(child_label, |b, label| b.accessibility_label(format!("创作，{title}")).child(label))
             .child(indicator)
@@ -392,14 +394,14 @@ impl TopbarView {
 
 pub(super) const MEMORY_INSET: f32 = 12.;
 
-pub(super) fn child_width(compact: bool, amount: f32) -> f32 {
-    2. * (child_font(compact) + MEMORY_INSET) * amount
+pub(super) fn child_width(title: &str, compact: bool, amount: f32) -> f32 {
+    (title.chars().count() as f32 * child_font(compact) + 2. * MEMORY_INSET) * amount
 }
 
 fn child_font(compact: bool) -> f32 { if compact { 16. } else { 18. } }
 
-pub(super) fn child_button(button: Button, compact: bool, amount: f32) -> Button {
-    button.flex_none().w(px(child_width(compact, amount))).min_w_0().overflow_hidden()
+pub(super) fn child_button(button: Button, title: &str, compact: bool, amount: f32) -> Button {
+    button.flex_none().w(px(child_width(title, compact, amount))).min_w_0().overflow_hidden()
         .flex().items_center().justify_start().px_0().opacity(amount).text_size(px(child_font(compact))).whitespace_nowrap()
 }
 
@@ -448,7 +450,7 @@ pub(super) fn selected_title_ink(base: gpui::Rgba, selection: f32) -> gpui::Rgba
 #[cfg(test)]
 #[test]
 fn creation_branch_tracks_the_active_page_and_respects_manual_collapse() {
-    use CreationPage::{Assets, Entities, Home, Images, Permissions, Video};
+    use CreationPage::{Assets, Entities, Home, Images, Nodes, Permissions, Video};
     let mut links = CreationLinks::default();
     assert!(links.sync(true, Some(Home), 0.));
     assert!(!links.open);
@@ -462,9 +464,13 @@ fn creation_branch_tracks_the_active_page_and_respects_manual_collapse() {
     assert_eq!(links.selected(), Some(Home));
     assert_eq!(links.links(false), &CREATION_LINKS[..1]);
     assert_eq!(links.links(true), &CREATION_LINKS[..]);
-    for page in [Entities, Images, Video, Assets, Permissions] {
+    for page in [Assets, Entities, Images, Video, Nodes, Permissions] {
         links.sync(true, Some(page), 2.);
-        assert_eq!(links.selected(), Some(if matches!(page, Assets | Permissions) { Home } else { page }));
+        assert_eq!(links.selected(), Some(if page == Permissions { Home } else { page }));
+    }
+    assert_eq!(links.links(false).iter().map(|&(page, _)| page).collect::<Vec<_>>(), [Home, Assets, Entities, Images, Video, Nodes]);
+    for compact in [false, true] {
+        assert_eq!(child_width("素材库", compact, 1.) - child_width("实体", compact, 1.), child_font(compact));
     }
     links.sync(false, Some(Video), 3.);
     assert!(links.links(true).is_empty() && !links.open && links.shown == 0.);

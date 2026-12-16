@@ -39,6 +39,7 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
   const file = join(options.userData, 'creation', 'settings.json')
   let workspace: CreationWorkspace | undefined
   let retired = false, tail = Promise.resolve()
+  const reads = new Set<Promise<void>>()
   // Other windows have their own Node host. Observe the profile's atomic publication
   // both at SDK registration and when an admitted command reaches the queue head.
   function readSettings() {
@@ -53,7 +54,7 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
   const active = () => { if (retired) throw new Error('创作连接已关闭') }
   const tools: readonly string[] = CREATION_TOOL_OPERATIONS
   const operations = ['settings', 'configure', 'people', 'grants.set', 'create', 'import', 'copy', 'unpack', 'relocate',
-    'forgetRecent', 'generate.confirm', 'generate.cancel', 'generate.attach', 'preview', 'hover', 'playback', 'playback.live', 'recording.take', 'save', ...tools]
+    'forgetRecent', 'nodes.edit', 'nodes.audio', 'generate.preview', 'generate.confirm', 'generate.cancel', 'generate.attach', 'preview', 'hover', 'playback', 'playback.live', 'recording.take', 'save', ...tools]
 
   async function execute({ op, args }: CreationCommand, guard: CreationGuard, actor?: CreationActor, ticket?: number) {
     guard()
@@ -74,7 +75,7 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
       if (!workspace) {
         const { CreationWorkspace } = await import('../../../main/creation/workspace')
         guard()
-        workspace = new CreationWorkspace(options.userData, options.agentDir)
+        workspace ??= new CreationWorkspace(options.userData, options.agentDir)
       }
       const result = await workspace.run({ op, args }, guard, actor, op === 'render' && ticket !== undefined && options.progress
         ? (frame, total) => { if (!retired) options.progress?.({ ticket, frame, total }) } : undefined)
@@ -86,12 +87,17 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
     throw new Error(creationInstalled ? '创作已关闭' : '请先安装创作组件')
   }
 
-  // Serialize window and FD3 operations together. A switch-off drains admitted work,
-  // drops the workspace and takes effect before the next queued project lookup.
+  // The video inspector reads immutable snapshots. A slow account catalog must
+  // not queue playback or saves behind it. Settings changes still drain all reads.
   function enqueue(command: CreationCommand, guard: CreationGuard, actor?: CreationActor, ticket?: number) {
     active()
-    const operation = tail.then(() => execute(command, guard, actor, ticket))
-    tail = settleJsonQueue(operation)
+    const before = command.op === 'configure' ? Promise.all([tail, ...reads]) : tail
+    const operation = before.then(() => execute(command, guard, actor, ticket))
+    const done = settleJsonQueue(operation)
+    if (!actor && (command.op === 'generate.preview' || command.op === 'providers.models' && (command.args.kind === 'video' || command.args.nodeId !== undefined))) {
+      reads.add(done)
+      void done.then(() => reads.delete(done))
+    } else tail = done
     return operation.catch(error => ({ error: error instanceof Error ? error.message : '创作操作失败' }))
   }
   return {
@@ -104,6 +110,6 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
       return enqueue(command, active, options.actor(source))
     },
     retire() { retired = true },
-    async shutdown() { retired = true; await tail; workspace = undefined }
+    async shutdown() { retired = true; await Promise.all([tail, ...reads]); workspace = undefined }
   }
 }

@@ -187,8 +187,8 @@ it('prepares image, video and audio drafts without exposing service handles or p
   try {
     const draft: JsonObject = { op: 'generate.prepare', args: { projectId: 'p', revision: 5, inputs: [
       { kind: 'image', provider: 'codex', prompt: '@旅人', entities: [{ entityId: 'a' }], assetIds: ['sky'] },
-      { kind: 'video', provider: 'dreamina', sequenceId: 's', trackId: 't', prompt: '', assetIds: [] },
-      { kind: 'audio', provider: 'dreamina', sequenceId: 's', trackId: 'a', prompt: '', assetIds: [] }
+      { kind: 'video', provider: 'jimeng-novel', sequenceId: 's', trackId: 't', prompt: '', assetIds: [] },
+      { kind: 'audio', provider: 'local', sequenceId: 's', trackId: 'a', prompt: '', assetIds: [] }
     ] } }
     const result = await h.run(draft)
     expect(h.call).toHaveBeenLastCalledWith(draft)

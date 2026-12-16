@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { sources, subject } from './lanes'
 import { trackMarks } from './timeline'
 import type {
   Asset, CreationEntity, CreationProject, EntityField, EntityLook, EntityRef, EntityType, GenerationInput, MediaKind
@@ -97,7 +98,7 @@ function readLook(source: Partial<EntityLook>, type: EntityType, assets: Map<str
 // Only live edits depend on the definitions. Already prepared jobs keep their own expanded input.
 function checkTimelineRefs(project: CreationProject, entityId: string, remainingVariants?: Set<string>): void {
   for (const sequence of project.sequences) {
-    for (const track of sequence.tracks) {
+    for (const track of sources(sequence)) {
       const { shots, frames, cues } = trackMarks(track)
       const refs = [track.director, ...shots, ...frames].flatMap(item => item?.entities ?? [])
       for (const cue of cues) if (cue.entity) refs.push(cue.entity)
@@ -177,7 +178,7 @@ export function resolveEntity(project: CreationProject, ref: EntityRef): EntityL
 
 // Match the longest known label so a Chinese verb can immediately follow a mention.
 export function mentions(project: CreationProject,
-  input: Pick<GenerationInput, 'prompt' | 'entities' | 'mode' | 'trackId'> & { parents?: (EntityRef[] | undefined)[] },
+  input: Pick<GenerationInput, 'prompt' | 'entities' | 'mode' | 'trackId'> & { parents?: (EntityRef[] | undefined)[]; materialTags?: boolean },
   add: (ref: EntityRef, inherited: boolean) => void, tag?: (ref: EntityRef) => string): string {
   if (!input.prompt.includes('@')) return input.prompt
   const labels: { name: string; ref: EntityRef }[] = project.entities.flatMap(entity => [
@@ -189,6 +190,8 @@ export function mentions(project: CreationProject,
   for (const match of input.prompt.matchAll(/(?<![\w@])@(?=[^\s@])/g)) {
     if (match.index < cursor) continue
     const start = match.index + 1
+    // Provider material tags are numbered within each media type, independently of cast names.
+    if (input.materialTags && /^(?:image|video|audio)_?[1-9]\d*\b/.test(input.prompt.slice(start))) continue
     const matches = labels.filter(({ name }) => input.prompt.startsWith(name, start) &&
       !(/\w$/.test(name) && /\w/.test(input.prompt.charAt(start + name.length))))
     const length = matches.reduce((max, { name }) => Math.max(max, name.length), 0)
@@ -224,7 +227,7 @@ export function resolveGenerationInput(project: CreationProject, input: Generati
   const refs = new Map<string, EntityRef>()
   const add = (ref: EntityRef) => refs.set(JSON.stringify([ref.entityId, ref.variantId]), { ...ref })
   input.entities?.forEach(add)
-  const prompt = mentions(project, input, add)
+  const prompt = mentions(project, { ...input, materialTags: input.provider === 'evolink' && input.kind === 'video' }, add)
   const descriptions: string[] = []
   const chosen = new Set(input.assetIds.map(id => asset(assets, id, input.kind === 'image' ? 'image' : undefined).id))
   // A manual list is authoritative. Automatic references are images only, never voice or video samples.
@@ -250,7 +253,8 @@ export function resolveGenerationInput(project: CreationProject, input: Generati
   }
   // A local-only frame can also be an entity's cover. Only another explicit selection may submit it.
   if (automatic && input.mode === 'references' && input.trackId) {
-    const track = project.sequences.find(s => s.id === input.sequenceId)?.tracks.find(t => t.id === input.trackId)
+    const sequence = project.sequences.find(s => s.id === input.sequenceId)
+    const track = sequence && subject(sequence, input.trackId)
     if (track) for (const frame of track.frames ?? []) {
       if (!frame.submit && frame.at >= 0 && frame.at < track.duration) chosen.delete(frame.assetId)
     }

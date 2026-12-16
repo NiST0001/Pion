@@ -71,7 +71,7 @@ impl CreationPanel {
         let key = format!("{scope}/source");
         let source = choices.iter().copied().find(|s| id(s) == label(&self.form[&key])).or_else(|| choices.first().copied());
         let Some(source) = source else {
-            return style::settings_hint("请先在另一条短片中放入素材。已引用本片的短片会从候选中移除。", self.palette);
+            return style::settings_hint("请先给其他视频添加素材。已引用当前视频的作品会从候选中移除。", self.palette);
         };
         let mut bar = style::actions().items_center().child("来源");
         for s in choices {

@@ -48,7 +48,7 @@ pub(crate) fn global_request(request: &BusinessRequest) -> bool {
 pub(crate) fn settings_read(request: &BusinessRequest) -> bool {
     matches!((request.params["domain"].as_str(), request.params["operation"].as_str()),
         (Some("creation"), Some("settings"))
-        | (Some("bots"), Some("list" | "banks" | "read" | "memory" | "detail"))
+        | (Some("bots"), Some("list" | "banks" | "read" | "local" | "memory" | "detail"))
         | (Some("models"), Some("snapshot" | "pageSnapshot" | "authState"))
         | (Some("preferences"), Some("read" | "session.read" | "about" | "about.page" | "diagnostics.read"))
         | (Some("capabilities"), Some("snapshot" | "policy.get" | "trust.get" | "question.get" | "mode.get"))
