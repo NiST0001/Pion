@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 
 mod queue_projection;
 use queue_projection::QueueProjection;
+mod queue_preview;
+pub(crate) use queue_preview::QueueThumbnails;
 mod queue_remove;
 pub use queue_remove::QueueRemoveTarget;
 use queue_remove::QueueMutation;
@@ -42,6 +44,7 @@ pub(crate) use session_rows::session_route;
 use session_rows::*;
 pub(crate) use catalog_navigation::CatalogOpen;
 use status::RuntimeStatus;
+pub(crate) use status::SwitchPreview;
 pub use tool_images::ToolImageSource;
 use tool_images::ToolImages;
 
@@ -452,7 +455,9 @@ impl BackendChat {
     pub fn history(&self) -> Option<&HistoryLive> {
         let scope = self.selection()?;
         let browser = self.history.get(&scope.route)?;
-        (scope.target.history_target().as_ref() == Some(browser.target())).then_some(browser)
+        let target = browser.target();
+        (scope.target.cwd == target.cwd && scope.target.session_path.as_deref() == Some(&target.session_path)
+            && scope.target.session_id.as_deref() == Some(&target.session_id)).then_some(browser)
     }
     /// Read the explicit public summary for a published assistant row. Use its
     /// existing HistoryLive render key to retain disclosure state across joins.
@@ -770,9 +775,10 @@ impl BackendChat {
             && if flight.scope.target.session_path.is_none() { self.prepared_backend_id() == Some(&flight.backend) }
                 else { self.live.as_ref().is_none_or(|source| source.backend == flight.backend) }
     }
-    fn mode_change_pending(&self) -> bool {
-        self.workbench_plan.values().any(|flight| self.owns_plan_mutation(flight))
+    fn pending_mode_change(&self) -> Option<&PlanMutation> {
+        self.workbench_plan.values().rev().find(|flight| self.owns_plan_mutation(flight))
     }
+    fn mode_change_pending(&self) -> bool { self.pending_mode_change().is_some() }
     fn verified_runtime_mode(&self) -> Option<ConversationMode> {
         if self.mode_change_pending() { return None; }
         self.runtime_mode
@@ -780,8 +786,8 @@ impl BackendChat {
     fn finish_workbench_plan(&mut self, response: &Response) -> Option<BackendEvent> {
         let flight = self.workbench_plan.remove(&response.ticket)?;
         if !self.admission.selected || !self.owns_plan_mutation(&flight) { return None; }
-        // Keep the confirmed display through the setter. Its correlated receipt
-        // already carries the resulting mode, so no empty State round trip.
+        // Removing the flight ends the visual preview. Only a matching success
+        // replaces the confirmed values underneath it.
         self.adopt_workbench_mode(response, &flight.params);
         Some(BackendEvent::Changed)
     }

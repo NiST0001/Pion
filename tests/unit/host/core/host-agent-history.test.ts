@@ -14,7 +14,7 @@ import type { NativeHistoryReader, NativeHistorySource, NativeHistorySourceSnaps
 import type { NativeHistoryPageResponse } from '../../../../src/shared/desktop-protocol/native-history'
 import type { NativeP4SessionMutationReceipt } from '../../../../src/shared/desktop-protocol/native-p4-sessions'
 
-const reader = vi.hoisted(() => ({ construct: vi.fn(), page: vi.fn(), index: vi.fn(), selectSdkSource: vi.fn(), retire: vi.fn(), shutdown: vi.fn() }))
+const reader = vi.hoisted(() => ({ construct: vi.fn(), page: vi.fn(), index: vi.fn(), recall: vi.fn(), selectSdkSource: vi.fn(), retire: vi.fn(), shutdown: vi.fn() }))
 vi.mock('../../../../src/host/native/conversation/history-reader', () => ({ NativeHistoryReader: class {
   constructor(root: string, source?: unknown) {
     if (source) reader.construct(root, source)
@@ -22,6 +22,7 @@ vi.mock('../../../../src/host/native/conversation/history-reader', () => ({ Nati
   }
   page = reader.page
   index = reader.index
+  recall = reader.recall
   selectSdkSource = reader.selectSdkSource
   retire = reader.retire
   shutdown = reader.shutdown
@@ -136,10 +137,51 @@ async function useActualReader() {
   reader.selectSdkSource.mockImplementation((...args: Parameters<NativeHistoryReader['selectSdkSource']>) => actual.selectSdkSource(...args))
   reader.page.mockImplementation((...args: Parameters<NativeHistoryReader['page']>) => actual.page(...args))
   reader.index.mockImplementation((...args: Parameters<NativeHistoryReader['index']>) => actual.index(...args))
+  reader.recall.mockImplementation((...args: Parameters<NativeHistoryReader['recall']>) => actual.recall(...args))
   reader.retire.mockImplementation(() => actual.retire())
   reader.shutdown.mockImplementation(() => actual.shutdown())
   return () => actual
 }
+
+it('recalls original images and frozen references by selected SDK entry, issuing fresh draft IDs', async () => {
+  const actual = await useActualReader()
+  const { service } = await fixture(false)
+  const gif = { type: 'image' as const, mimeType: 'image/gif', data: 'R0lGODlh' }
+  const text = 'same\n\n[文件参考 @notes.md]\n<reference-content>\nfrozen\n</reference-content>'
+    + '\n\n[文件参考 @empty.txt]\n<reference-content>\n\n</reference-content>'
+  const branch: NativeHistorySourceSnapshot['branch'] = [
+    { type: 'message', id: 'mixed', parentId: null, timestamp: 'now', message: { role: 'user', timestamp: 1,
+      content: [{ type: 'text', text }, gif, { ...gif, data: 'YWJj', mimeType: 'image/webp' }] } },
+    { type: 'message', id: 'only', parentId: 'mixed', timestamp: 'now', message: { role: 'user', content: [gif], timestamp: 2 } },
+    { type: 'message', id: 'plain', parentId: 'only', timestamp: 'now', message: { role: 'user', content: 'same', timestamp: 3 } }
+  ]
+  const source = vi.spyOn(AgentBridge.prototype, 'getSessionHistorySnapshot').mockResolvedValue({
+    sessionId: target.sessionId, entries: branch, branch, contextEntries: [], leafId: 'plain', sourceRevision: 'one'
+  })
+  let id = 0
+  const request = (method: Parameters<AgentService['request']>[0]['method'], params: unknown) =>
+    service.request({ kind: 'request', id: ++id, method, params })
+  const recall = (entryId: string) => request('attachments.recall', { target, entryId }) as
+    Promise<{ attachments: { id: string }[]; references: { id: string }[] }>
+  try {
+    await expect(recall('mixed')).rejects.toThrow()
+    expect(source).not.toHaveBeenCalled()
+    await request('conversation.select', { target, viewEpoch: 1 })
+    const mixed = await recall('mixed')
+    expect(mixed).toMatchObject({ target, entryId: 'mixed', text: 'same',
+      attachments: [{ mimeType: 'image/gif', byteLength: 6 }, { mimeType: 'image/webp', byteLength: 3 }],
+      references: [{ name: 'notes.md' }, { name: 'empty.txt' }] })
+    expect(JSON.stringify(mixed)).not.toMatch(/R0lGODlh|YWJj|frozen|reference-content/)
+    const snapshot = await actual().recall(target, 'mixed', () => {})
+    expect(snapshot.attachments.map(item => Buffer.from(item.bytes).toString('base64'))).toEqual([gif.data, 'YWJj'])
+    await expect(request('references.preview', { target, id: mixed.references[0]!.id })).resolves.toMatchObject({ text: 'frozen' })
+    await request('attachments.release', { target, ids: mixed.attachments.map(item => item.id) })
+    expect((await recall('mixed')).attachments[0]!.id).not.toBe(mixed.attachments[0]!.id)
+    await expect(recall('only')).resolves.toMatchObject({ text: '', attachments: [{ mimeType: 'image/gif' }], references: [] })
+    await expect(recall('plain')).resolves.toMatchObject({ text: 'same', attachments: [], references: [] })
+    await expect(recall('off-branch')).rejects.toThrow()
+  } finally { source.mockRestore() }
+})
 
 it('projects only the selected SDK window and full landmarks, including dense cross-page jumps', async () => {
   await useActualReader()
@@ -356,39 +398,44 @@ it('releases the actual SDK tree and baseline on A → empty draft → delete A,
   await select(a)
   expect(reader.construct).not.toHaveBeenCalled()
   await complete(a)
-  const actual = getReader() as unknown as { cachedSdkSnapshot?: object; completion: { base?: object }; transfer?: object }
-  expect(actual.cachedSdkSnapshot).toBeDefined()
-  expect(actual.completion.base).toBeDefined()
+  const actual = getReader() as unknown as {
+    sdkSelection: { current: boolean; key: string | null }; completion: { base?: { snapshot: object } }; transfer?: object
+  }
+  const selectionA = actual.sdkSelection
+  expect(actual.completion.base?.snapshot).toBeDefined()
   const partial = await read(a, null, 1)
   expect(partial.transfer.done).toBe(false)
   expect(actual.transfer).toBeDefined()
   await select(draft)
-  expect(actual.cachedSdkSnapshot).toBeUndefined()
+  expect(selectionA.current).toBe(false)
+  expect(actual.sdkSelection.key).toBeNull()
   expect(actual.completion.base).toBeUndefined()
   expect(actual.transfer).toBeUndefined()
   expect(() => historyPublications.get(partial)!.current()).toThrow()
   expect(source).toHaveBeenCalledTimes(2)
 
   const bridge = source.mock.contexts[0] as AgentBridge
+  const bridgeCache = bridge as unknown as {
+    sessionManagers: Map<string, SessionManager>; branchMemberships: WeakMap<SessionManager, unknown>
+  }
+  const managerA = bridgeCache.sessionManagers.get(a.sessionPath)!
   await bridge.deleteSession(a.sessionPath)
-  const bridgeCache = bridge as unknown as { historyMembership?: object }
-  expect(bridgeCache.historyMembership).toBeUndefined()
-  expect(actual.cachedSdkSnapshot).toBeUndefined()
+  expect(bridgeCache.branchMemberships.has(managerA)).toBe(false)
+  expect(bridgeCache.sessionManagers.has(a.sessionPath)).toBe(false)
 
   await save({ ...a, sessionId: 'second-a' })
   await save(b)
   await select(b)
   const firstB = await complete(b)
-  const cacheB = actual.cachedSdkSnapshot
-  const baselineB = actual.completion.base
-  const membershipB = bridgeCache.historyMembership
+  const baselineB = actual.completion.base!
+  const managerB = bridgeCache.sessionManagers.get(b.sessionPath)!
+  const membershipB = bridgeCache.branchMemberships.get(managerB)
   await select({ ...b })
   await bridge.deleteSession(a.sessionPath)
-  expect(actual.cachedSdkSnapshot).toBe(cacheB)
   expect(actual.completion.base).toBe(baselineB)
-  expect(bridgeCache.historyMembership).toBe(membershipB)
+  expect(bridgeCache.branchMemberships.get(managerB)).toBe(membershipB)
   expect((await complete(b, firstB.sourceRevision)).transfer).toMatchObject({ baseRevision: firstB.sourceRevision, prefix: 2 })
-  expect(actual.cachedSdkSnapshot).toBe(cacheB)
+  expect(actual.completion.base?.snapshot).toBe(baselineB.snapshot)
 })
 
 it('keeps the original interactive read pending through selection and document retirement', async () => {
@@ -417,11 +464,17 @@ it('keeps the original interactive read pending through selection and document r
     await entered.promise
     await select(b)
     await expect(read(b)).resolves.toMatchObject({ sourceRevision: 'private-b' })
-    const actual = getReader() as unknown as { pending: Set<Promise<unknown>>; cachedSdkSnapshot?: { source: NativeHistorySourceSnapshot } }
+    const actual = getReader() as unknown as {
+      pending: Set<Promise<unknown>>; sdkSelection: { current: boolean; key: string | null }; completion: { pending?: object }
+    }
     expect(actual.pending.size).toBe(1)
-    expect(actual.cachedSdkSnapshot?.source.sessionId).toBe('b')
+    const selectionB = actual.sdkSelection
+    expect(selectionB.current).toBe(true)
+    expect(actual.completion.pending).toBeDefined()
     service.notifyNativeDocumentClosed()
-    expect(actual.cachedSdkSnapshot).toBeUndefined()
+    expect(selectionB.current).toBe(false)
+    expect(actual.sdkSelection.key).toBeNull()
+    expect(actual.completion.pending).toBeUndefined()
     let closed = false
     const closing = service.shutdown().then(() => { closed = true })
     await new Promise<void>(resolve => setImmediate(resolve))
@@ -430,7 +483,7 @@ it('keeps the original interactive read pending through selection and document r
     await old
     await closing
     expect(actual.pending.size).toBe(0)
-    expect(actual.cachedSdkSnapshot).toBeUndefined()
+    expect(actual.completion.pending).toBeUndefined()
   } finally { sourceA.resolve(snapshot(a.sessionId)) }
 })
 

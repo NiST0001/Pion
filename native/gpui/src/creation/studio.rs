@@ -22,7 +22,7 @@ pub(super) fn caption(text: &str, p: NativePalette) -> Div {
     style::settings_hint(text, p).min_w_0().text_size(px(14.)).line_height(px(20.))
 }
 
-pub(super) type Surface = Rc<dyn Fn(f32, f32) -> gpui::AnyElement>;
+pub(super) use style::ButtonLayer as Surface;
 
 pub(super) fn floating(id: &'static str, p: NativePalette, window: &Window, cx: &App) -> (gpui::Stateful<Div>, Option<Surface>) {
     let forced = p == NativePalette::Contrast;
@@ -48,11 +48,17 @@ pub(super) fn media_well() -> Div {
 
 // A small pixel pictogram in the empty media area. Actual frames keep the full black matte.
 pub(super) fn media_mark(film: bool, p: NativePalette) -> impl IntoElement {
+    pixel_mark(film, p, 3)
+}
+
+pub(super) fn pixel_mark(film: bool, p: NativePalette, unit: i32) -> impl IntoElement {
     let ink = p.colors();
     gpui::canvas(|_, _, _| (), move |rect, _, window, _| {
+        let rect = style::projected_icon(rect);
+        let step = rect.size.width / 23.;
         let mut block = |x: i32, y: i32, w: i32, h: i32, color| {
-            let origin = rect.origin + gpui::point(px((x * 3) as f32), px((y * 3) as f32));
-            window.paint_quad(gpui::fill(gpui::bounds(origin, gpui::size(px((w * 3) as f32), px((h * 3) as f32))), rgb(color)));
+            let origin = rect.origin + gpui::point(step * x as f32, step * y as f32);
+            window.paint_quad(gpui::fill(gpui::bounds(origin, gpui::size(step * w as f32, step * h as f32)), rgb(color)));
         };
         if film {
             for x in [0, 5, 10, 15, 20] {
@@ -66,11 +72,16 @@ pub(super) fn media_mark(film: bool, p: NativePalette) -> impl IntoElement {
             for i in 0..6 { block(16 - i, 9 + i, 2 + 2 * i, 1, ink.border); }
             for i in 0..8 { block(7 - i, 7 + i, 2 + 2 * i, 1, ink.muted); }
         }
-    }).w(px(69.)).h(px(45.)).flex_none()
+    }).w(px((23 * unit) as f32)).h(px((15 * unit) as f32)).flex_none()
 }
 
 pub(super) fn primary(button: style::Projected<Button>, p: NativePalette) -> style::Projected<Button> {
     button.px_5().h(px(40.)).text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.selection_ink()))
+}
+
+pub(super) fn accent(mut button: style::Projected<Button>, p: NativePalette, window: &mut Window, cx: &mut App) -> style::Projected<Button> {
+    let id = button.interactivity().element_id.clone().unwrap();
+    button.text_color(style::hover_ink(p, p.selection_ink(), style::displayed_lift(id, window, cx)))
 }
 
 pub(super) fn active(button: style::Projected<Button>, selected: bool, p: NativePalette,
@@ -80,7 +91,49 @@ pub(super) fn active(button: style::Projected<Button>, selected: bool, p: Native
             .when(p == NativePalette::Contrast, |b| b.underline()))
 }
 
+pub(super) enum DividerInput {
+    Grab { at: gpui::Pixels, double: bool },
+    Step(f32),
+}
+
 impl CreationPanel {
+    pub(super) fn studio_divider(&self, id: ElementId, axis: crate::workspace_dock::Axis, title: &'static str,
+        change: impl Fn(&mut Self, DividerInput) + Copy + 'static, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        use crate::workspace_dock::Axis;
+        use gpui::{CursorStyle, KeyDownEvent, MouseButton, MouseDownEvent, Role};
+        let cursor = if axis == Axis::X { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown };
+        let focus = window.use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
+        let p = self.palette;
+        let enabled = self.ready();
+        div().id(id).flex_none().role(Role::Splitter).aria_label(title)
+            .map(|d| match axis {
+                Axis::X => d.aria_orientation(gpui::Orientation::Vertical).w(px(axis.strip_width())).h_full(),
+                Axis::Y => d.aria_orientation(gpui::Orientation::Horizontal).w_full().h(px(axis.strip_width())),
+            })
+            .when(p == NativePalette::Contrast, |d| d.border_1().border_color(rgb(p.colors().text)))
+            .when(enabled, |d| d.track_focus(&focus).cursor(cursor)
+                .focus_visible(move |s| s.border_1().border_color(rgb(p.colors().accent)))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    window.prevent_default(); // Keep the timeline or text editor's keyboard focus.
+                    let at = if axis == Axis::X { e.position.x } else { e.position.y };
+                    change(this, DividerInput::Grab { at, double: e.click_count == 2 });
+                    cx.notify();
+                    cx.stop_propagation();
+                }))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if event.prefer_character_input || event.keystroke.modifiers.modified() { return; }
+                    let delta = match (axis, event.keystroke.key.as_str()) {
+                        (Axis::X, "left") | (Axis::Y, "up") => -16.,
+                        (Axis::X, "right") | (Axis::Y, "down") => 16.,
+                        _ => return,
+                    };
+                    change(this, DividerInput::Step(delta));
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                })))
+    }
+
     pub(super) fn floating_action(&self, id: impl Into<ElementId>, title: &'static str, enabled: bool, option: &Option<Surface>,
         window: &mut Window, cx: &mut App) -> style::Projected<Button> {
         let key = id.into();
@@ -89,7 +142,7 @@ impl CreationPanel {
         let (button, lift) = style::feedback(button, key, self.wire.scope().epoch, enabled, self.palette, window, cx);
         let ink = if enabled { self.palette.colors().text } else { self.palette.colors().muted };
         style::Projected(button.children(option.as_ref().map(|layer| layer(19., lift))))
-            .text_color(rgb(ink)).text_size(px(17.)).child(title)
+            .text_color(style::hover_ink(self.palette, ink, lift)).text_size(px(17.)).child(title)
     }
 
     pub(super) fn menu_item(&self, key: String, title: String, window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {

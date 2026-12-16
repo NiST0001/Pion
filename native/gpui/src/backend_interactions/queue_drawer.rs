@@ -1,7 +1,7 @@
 //! Named queue slot in the ordinary Composer status drawer. The interaction
 //! panel still owns every action and its current projection.
 use super::*;
-use crate::controls::{content_glass::floating, slider::{SliderInput, capture_pointer}};
+use crate::controls::{MEDIA_THUMB_SIZE, content_glass::floating, media_thumbnail, slider::{SliderInput, capture_pointer}};
 use gpui::{Div, RenderOnce, canvas};
 use std::cell::RefCell;
 
@@ -112,6 +112,25 @@ impl QueueDrag {
     }
 }
 
+fn message(index: usize, row: &QueueRow) -> Div {
+    let number = index + 1;
+    let label = div().flex_1().min_w_0();
+    if row.images.is_empty() { return label.child(format!("{number}. {}", row.line)); }
+    let images = div().id(("queue-images", index)).w_full().flex().flex_wrap().gap(px(6.))
+        .children(row.images.iter().enumerate().map(|(i, image)| {
+            let tile = div().id(("queue-image", i)).role(gpui::Role::Image)
+                .aria_label(format!("队列消息 {number}，图像 {}", i + 1))
+                .flex_none().size(px(MEDIA_THUMB_SIZE)).flex().items_center().justify_center();
+            match image {
+                Some(image) => tile.child(media_thumbnail(image.clone())),
+                None => tile.text_size(px(28.)).child("▧"),
+            }
+        }));
+    label.flex().min_w(px(MEDIA_THUMB_SIZE + 32.)).gap_1().child(format!("{number}."))
+        .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+            .when(!row.line.is_empty(), |col| col.child(row.line.clone())).child(images))
+}
+
 pub(super) fn body(controls: &WorkspaceControls, actions: Option<gpui::Stateful<Div>>,
     palette: NativePalette, interactive: bool, window: &mut Window, cx: &mut Context<InteractionPanel>,
     mut button: impl FnMut(usize, QueueOperation, Option<u64>, SharedString, &mut Window, &mut Context<InteractionPanel>) -> AnyElement,
@@ -125,20 +144,20 @@ pub(super) fn body(controls: &WorkspaceControls, actions: Option<gpui::Stateful<
         let state = drag.read(cx);
         state.targets.borrow_mut().clear();
         let source = state.held.get().filter(|_| interactive).and_then(|token|
-            detail.rows.iter().position(|(_, slots)| slots.is_some_and(|s| s.remove == Some(token))));
+            detail.rows.iter().position(|row| row.buttons.is_some_and(|s| s.remove == Some(token))));
         if source.is_none() { state.held.set(None); }
         slot = slot.relative().p_2().text_size(px(16.)).text_color(rgb(c.text))
             .when(interactive, |slot| slot.child(QueueDrag::capture(drag.clone(), cx.entity(), revision)))
             .children(detail.status.as_ref().map(|status| div().text_color(rgb(c.muted)).child(status.clone())))
             .children(detail.notice.map(|notice| div().child(notice)))
             .children(actions)
-            .children(detail.rows.iter().enumerate().map(|(i, (line, slots))| {
-                let label = div().flex_1().min_w_0().child(format!("{}. {}", i + 1, line));
+            .children(detail.rows.iter().enumerate().map(|(i, entry)| {
+                let label = message(i, entry);
                 // Register the Composer-local plate first so its coplanar buttons win at their own pixels.
                 let mut row = div().relative().rounded(px(12.)).w_full().flex_none().flex().flex_wrap().items_center().gap_2().p_2();
                 row = if palette == NativePalette::Contrast { row.bg(rgb(c.surface)) }
                     else { row.child(floating(12., 0., true)) };
-                if let Some(slots) = slots {
+                if let Some(slots) = entry.buttons {
                     let mut grip = div().id(("queue-drag", i)).w(px(26.)).h(px(32.)).text_size(px(20.)).child("⠿");
                     if let Some(token) = slots.remove.filter(|_| interactive) {
                         row = row.child(QueueDrag::target(drag.clone(), token, i, source, c.accent))
@@ -198,7 +217,8 @@ mod tests {
             cx.subscribe(&panel, move |_, request: &WorkspaceRequest, _| {
                 output.borrow_mut().push((request.revision, request.action));
             }).detach();
-            let project = |first, cx: &mut App| panel.update(cx, |panel, cx| {
+            let image = std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 8))]));
+            let project = |first, ready: bool, cx: &mut App| panel.update(cx, |panel, cx| {
                 panel.headless_input = true;
                 let local = |token| Some(QueueButtons { remove: Some(token), ..Default::default() });
                 panel.set_controls(Some(WorkspaceControls {
@@ -206,11 +226,13 @@ mod tests {
                     model_label: None, model_actions_enabled: false, model_choices_enabled: false,
                     resume_label: None, auth_label: None, auth_text: None,
                     queue_detail: Some(QueueDetail { status: status(Some(3)), notice: None, rows: vec![
-                        ("同文".into(), local(first)), ("只读".into(), None), ("同文".into(), local(23)),
+                        QueueRow { line: "图文".into(), buttons: local(first), images: vec![ready.then(|| image.clone()), None] },
+                        QueueRow { line: "只读".into(), ..Default::default() },
+                        QueueRow { buttons: local(23), images: vec![ready.then(|| image.clone())], ..Default::default() },
                     ] }), actions: vec![],
                 }), cx);
             });
-            project(17, cx);
+            project(17, false, cx);
             let win = AnyWindowHandle::from(win);
             let draw = |cx: &mut App| win.update(cx, |_, window, cx| {
                 window.refresh();
@@ -222,6 +244,12 @@ mod tests {
                 (s.corner_radius == 12.).then(|| point(px(s.x + 20.), px(s.y + s.height * 0.5)))
             }).collect();
             assert_eq!(rows.len(), 3);
+            let plates = frame.borrow().surfaces.clone();
+            assert!(plates.iter().filter(|(face, _)| face.surface.corner_radius == 12.
+                && face.surface.height >= MEDIA_THUMB_SIZE).count() >= 2);
+            project(17, true, cx);
+            draw(cx);
+            assert_eq!(plates, frame.borrow().surfaces, "thumbnails preserve the measured row and button slots");
             let drag = |from: usize, to: usize, refresh: bool, cx: &mut App| {
                 win.update(cx, |_, window, cx| {
                     window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left,
@@ -230,7 +258,7 @@ mod tests {
                         position: rows[to], ..Default::default() }), cx);
                     assert!(!cx.has_active_drag(), "global drags retire queue action tokens on the next poll");
                 }).unwrap();
-                if refresh { project(31, cx); }
+                if refresh { project(31, true, cx); }
                 draw(cx);
                 win.update(cx, |_, window, cx| {
                     window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left,

@@ -212,10 +212,13 @@ impl UsagePanel {
 
     fn collection_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let enabled = self.state.scope().active && !self.state.busy();
-        let title = match self.background {
+        let shown = self.state.pending_args("setBackgroundCollection").and_then(|a| a["enabled"].as_bool()).or(self.background);
+        let title = match shown {
             Some(true) => "后台自动采集：开", Some(false) => "后台自动采集：关", None => "读取后台采集设置",
         };
-        let background = panel_style::action("usage-background", title, enabled, 0, self.palette, window, cx)
+        let id = "usage-background";
+        let background = panel_style::action(id, title, enabled, 0, self.palette, window, cx)
+            .text_color(panel_style::selection_text(id, shown == Some(true), self.palette, window, cx))
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(enabled) = this.background { this.request("setBackgroundCollection", json!({"enabled":!enabled}), cx); }
                 else { this.request("settings", json!({}), cx); }
@@ -237,7 +240,8 @@ impl UsagePanel {
             let selected = self.metric == metric;
             actions = actions.child(panel_style::action(id, metric.label(), true, 0, p, window, cx)
                 .selected(selected)
-                .when(selected, |b| b.text_color(rgb(p.selection_ink())).underline())
+                .text_color(panel_style::selection_text(id, selected, p, window, cx))
+                .when(selected, |b| b.underline())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.metric != metric {
                         this.metric = metric;

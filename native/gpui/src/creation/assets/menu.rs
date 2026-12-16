@@ -1,4 +1,4 @@
-//! Asset commands use the hit card for single-item actions and the selection for batches.
+//! A card targets the hit asset or its selection; blank space targets the library.
 use super::*;
 use gpui::{AnyElement, FocusHandle, Focusable, KeyDownEvent, MouseDownEvent, Pixels, Point, Stateful};
 use std::path::Path;
@@ -9,7 +9,7 @@ mod tests;
 const QUICK: &str = "asset-quick-edit";
 
 pub(in crate::creation) struct Menu {
-    target: String,
+    target: Option<String>,
     anchor: Point<Pixels>,
     focus: FocusHandle,
     trigger: FocusHandle,
@@ -17,7 +17,7 @@ pub(in crate::creation) struct Menu {
 }
 
 #[derive(Clone, Copy)]
-enum Command { Edit(Edit), Image, References, Reveal, Previews, Transfer }
+enum Command { Edit(Edit), Import, Image, References, Reveal, Previews, Transfer, Links }
 
 impl CreationPanel {
     pub(super) fn close_asset_menu(&mut self) {
@@ -25,14 +25,22 @@ impl CreationPanel {
         self.fields.remove(QUICK);
     }
 
-    pub(super) fn open_asset_menu(&mut self, target: &str, trigger: &FocusHandle, anchor: Point<Pixels>,
+    pub(super) fn asset_grid_area(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let focus = window.use_keyed_state("asset-grid-focus", cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        div().w_full().min_h(px(64.)).flex().flex_col().flex_grow(1.).flex_shrink_0().track_focus(&focus)
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                this.open_asset_menu(None, &focus, event.position, false, window, cx);
+            }))
+    }
+
+    pub(super) fn open_asset_menu(&mut self, target: Option<&str>, trigger: &FocusHandle, anchor: Point<Pixels>,
         rename: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ready() || self.settings_composing(window, cx) { return; }
-        self.target_asset(target);
+        if let Some(id) = target { self.target_asset(id); }
         self.close_transfer();
         self.close_asset_menu();
         window.prevent_default();
-        let menu = Menu { target: target.to_owned(), anchor, focus: cx.focus_handle(), trigger: trigger.clone(), editing: None };
+        let menu = Menu { target: target.map(str::to_owned), anchor, focus: cx.focus_handle(), trigger: trigger.clone(), editing: None };
         if rename { self.quick_edit(menu, Edit::Name, window, cx); }
         else {
             window.focus(&menu.focus, cx);
@@ -45,28 +53,40 @@ impl CreationPanel {
     fn asset_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.asset_menu.take() else { return };
         let project = &self.data["project"];
-        match command {
-            Command::Image => self.open_project(&studio::id(project).to_owned(), CreationPage::Images, &menu.target, cx),
-            Command::References => {
-                self.reset_asset_editor();
-                self.form["assetPanel"] = json!("references");
-                self.form["assetReference"] = json!(menu.target);
-                self.scroll.set_offset(Default::default());
+        match (command, menu.target.as_deref()) {
+            (Command::Import, None) => {
+                window.focus(&menu.trigger, cx);
+                return self.pick_paths(crate::system::file_picker::Mode::Files, None, window, cx);
             }
-            Command::Reveal => {
-                if let Some(asset) = studio::find(&project["assets"], &menu.target)
-                    && let Some(root) = Path::new(label(&self.data["entry"]["file"])).parent() {
-                    cx.reveal_path(&root.join(label(&asset["path"])));
+            (Command::Links, Some(_)) => return self.open_links(window, cx),
+            (Command::Image, Some(id)) => {
+                if studio::find(&project["assets"], id).is_some_and(|a| in_folder(a, IMAGE_FOLDER)) {
+                    self.open_project(&studio::id(project).to_owned(), CreationPage::Images, id, cx);
+                } else {
+                    self.opening = Some((CreationPage::Images, id.to_owned()));
+                    self.send("assets.update", json!({"ids":[id], "link":IMAGE_FOLDER}), cx);
                 }
             }
-            Command::Previews => self.send("previews.rebuild", json!({"ids":self.selected_assets()}), cx),
-            Command::Transfer => return self.open_transfer(json!({"assetIds":self.selected_assets()}), window, cx),
-            Command::Edit(edit) => return self.quick_edit(menu, edit, window, cx),
+            (Command::References, Some(id)) => {
+                self.reset_asset_editor();
+                self.form["assetPanel"] = json!("references");
+                self.form["assetReference"] = json!(id);
+                self.scroll.set_offset(Default::default());
+            }
+            (Command::Reveal, Some(id)) => {
+                if let Some(path) = studio::find(&project["assets"], id).and_then(|asset| self.original_path(asset)) {
+                    cx.reveal_path(&path);
+                }
+            }
+            (Command::Previews, Some(_)) => self.send("previews.rebuild", json!({"ids":self.selected_assets()}), cx),
+            (Command::Transfer, Some(_)) => return self.open_transfer(json!({"assetIds":self.selected_assets()}), window, cx),
+            (Command::Edit(edit), _) => return self.quick_edit(menu, edit, window, cx),
+            _ => return,
         }
         window.focus(&menu.trigger, cx);
     }
 
-    fn asset_commands(&self, menu: &Menu, asset: &Value, count: usize, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn asset_commands(&self, menu: &Menu, asset: Option<&Value>, count: usize, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let viewport = window.viewport_size();
         let body = style::context_menu("asset-menu", &menu.focus, p, window, cx)
@@ -83,18 +103,26 @@ impl CreationPanel {
                     cx.notify();
                 }))
         };
-        let mut list = div().id("asset-commands").w_full().flex().flex_col().gap_1().overflow_y_scroll()
-            .max_h((viewport.height - px(32.)).max(px(36.)))
-            .child(studio::caption(label(&asset["name"]), p).truncate().px_3().py_1().flex_none())
+        let list = div().id("asset-commands").w_full().flex().flex_col().gap_1().overflow_y_scroll()
+            .max_h((viewport.height - px(32.)).max(px(36.)));
+        let Some(asset) = asset else {
+            return body.child(list.child(item("new-folder", "新建文件夹…", Command::Edit(Edit::NewFolder)))
+                .child(item("import", "导入素材…", Command::Import)));
+        };
+        let mut list = list.child(studio::caption(label(&asset["name"]), p).truncate().px_3().py_1().flex_none())
             .child(item("name", "重命名", Command::Edit(Edit::Name)));
-        if asset["kind"] == "image" { list = list.child(item("image", "在图像页打开", Command::Image)); }
+        if asset["kind"] == "image" {
+            let title = if in_folder(asset, IMAGE_FOLDER) { "在图像页打开" } else { "链接并在图像页打开" };
+            list = list.child(item("image", title, Command::Image));
+        }
         list = list.child(item("references", "查看引用", Command::References))
             .child(item("reveal", "在文件夹中显示", Command::Reveal))
             .child(item("relink", "重新链接…", Command::Edit(Edit::Relink)));
         if count > 1 {
             list = list.child(studio::caption(&format!("已选 {count} 项"), p).px_3().py_1().flex_none());
         }
-        body.child(list.child(item("folder", "移动到目录…", Command::Edit(Edit::Folder)))
+        body.child(list.child(item("links", "链接到目录…", Command::Links))
+            .child(item("folder", "移动到目录…", Command::Edit(Edit::Folder)))
             .child(item("tags", if count > 1 { "替换标签…" } else { "编辑标签…" }, Command::Edit(Edit::Tags)))
             .child(item("previews", "补齐预览", Command::Previews))
             .child(item("transfer", "发送到其他工程…", Command::Transfer)))
@@ -103,7 +131,10 @@ impl CreationPanel {
     pub(super) fn asset_popup(&self, count: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.ready() { return None; }
         let menu = self.asset_menu.as_ref()?;
-        let asset = studio::find(&self.data["project"]["assets"], &menu.target)?;
+        let asset = match &menu.target {
+            Some(id) => Some(studio::find(&self.data["project"]["assets"], id)?),
+            None => None,
+        };
         let body = match menu.editing {
             None => self.asset_commands(menu, asset, count, window, cx),
             Some(edit) => self.quick_editor(menu, edit, asset, count, window, cx),
@@ -116,12 +147,13 @@ impl CreationPanel {
     }
 
     fn quick_edit(&mut self, mut menu: Menu, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(asset) = studio::find(&self.data["project"]["assets"], &menu.target) else { return };
-        let value = if edit.batch() && self.selected_assets().len() > 1 { String::new() } else { edit.initial(asset) };
+        let asset = menu.target.as_deref().and_then(|id| studio::find(&self.data["project"]["assets"], id));
+        let value = asset.filter(|_| !edit.batch() || self.selected_assets().len() == 1)
+            .map(|asset| edit.initial(asset)).unwrap_or_default();
         // Select just the stem for imported filenames, but the whole name for custom labels.
         let name = Path::new(&value);
         let end = if edit == Edit::Name && name.extension().is_some()
-            && name.extension() == Path::new(label(&asset["path"])).extension() {
+            && asset.is_some_and(|a| name.extension() == Path::new(label(&a["path"])).extension()) {
             value.rfind('.').unwrap_or(value.len())
         } else { value.len() };
         let input = self.search_input(QUICK, edit.labels().1, window, cx);
@@ -141,34 +173,45 @@ impl CreationPanel {
         let value = self.value(QUICK, cx);
         if !edit.batch() && value.trim().is_empty() { return; }
         window.focus(&menu.trigger, cx);
-        if edit == Edit::Name && studio::find(&self.data["project"]["assets"], &menu.target)
-            .is_some_and(|asset| label(&asset["name"]) == value.trim()) {
+        if edit == Edit::Name && let Some(id) = &menu.target
+            && studio::find(&self.data["project"]["assets"], id).is_some_and(|asset| label(&asset["name"]) == value.trim()) {
             self.close_asset_menu();
             return;
         }
-        let ids = if edit.batch() { self.selected_assets() } else { vec![menu.target.clone()] };
+        let ids = if edit.batch() { self.selected_assets() } else { menu.target.iter().cloned().collect() };
         let (op, args) = edit.request(&ids, &value);
         self.send(op, args, cx);
     }
 
-    pub(in crate::creation) fn asset_edit_saved(&mut self) {
+    pub(in crate::creation) fn asset_edit_saved(&mut self, cx: &App) {
         if let Some(edit) = self.asset_menu.as_ref().and_then(|m| m.editing) {
-            // Only refresh the matching row if the full editor is also open.
-            self.fields.remove(edit.labels().0);
+            if edit == Edit::NewFolder {
+                self.form["assetFolder"] = json!(format!("folder:{}", self.value(QUICK, cx).trim()));
+                self.form["assetBrowse"] = Value::Null;
+                self.scroll.set_offset(Default::default());
+            } else {
+                // Only refresh the matching row if the full editor is also open.
+                self.fields.remove(edit.labels().0);
+            }
             self.close_asset_menu();
         }
     }
 
-    fn quick_editor(&self, menu: &Menu, edit: Edit, asset: &Value, count: usize, window: &mut Window,
+    fn quick_editor(&self, menu: &Menu, edit: Edit, asset: Option<&Value>, count: usize, window: &mut Window,
         cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let (panel, option) = studio::floating("asset-edit", p, window, cx);
         let input = &self.fields[QUICK];
         let (_, hint, action) = edit.labels();
-        let title = match edit { Edit::Folder => "移动到目录", Edit::Tags if count == 1 => "编辑标签", _ => action };
-        let scope = if edit.batch() && count > 1 { format!("已选 {count} 项") } else { label(&asset["name"]).to_owned() };
+        let title = match edit {
+            Edit::NewFolder => "新建文件夹", Edit::Folder => "移动到目录",
+            Edit::Tags if count == 1 => "编辑标签", _ => action,
+        };
         let header = div().w_full().flex().items_center().gap_3().child(studio::heading(title).flex_none())
-            .child(studio::caption(&scope, p).truncate());
+            .children(asset.map(|asset| {
+                let scope = if edit.batch() && count > 1 { format!("已选 {count} 项") } else { label(&asset["name"]).to_owned() };
+                studio::caption(&scope, p).truncate()
+            }));
         let mut footer = style::actions().justify_end();
         if edit == Edit::Relink { footer = footer.child(self.path_button(Choose::File(QUICK), window, cx)); }
         let valid = edit.batch() || !input.read(cx).value().trim().is_empty();
@@ -202,7 +245,7 @@ impl CreationPanel {
                 window.focus(&menu.trigger, cx);
                 self.close_asset_menu();
             }
-            "f2" if menu.editing.is_none() && self.ready() => self.asset_command(Command::Edit(Edit::Name), window, cx),
+            "f2" if menu.target.is_some() && menu.editing.is_none() && self.ready() => self.asset_command(Command::Edit(Edit::Name), window, cx),
             "enter" if menu.editing.is_some() && self.fields[QUICK].read(cx).focus_handle(cx).is_focused(window) => {
                 self.submit_quick_edit(window, cx);
             }

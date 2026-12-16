@@ -1,6 +1,6 @@
 use super::*;
-use crate::controls::{RowBand, StatusHint, primary_activation};
-use gpui::{ExternalPaths, canvas, fill, point, size};
+use crate::controls::{RowBand, RowGrid, StatusHint, primary_activation};
+use gpui::{ExternalPaths, Pixels, ScrollDelta, ScrollEvent, canvas, fill, point, size};
 use gpui_base::input::InputEvent;
 use std::{collections::BTreeSet, path::PathBuf};
 
@@ -10,15 +10,47 @@ mod transfer;
 mod menu;
 pub(super) use menu::Menu;
 
+const GAP: f32 = 12.;
+const MIN_ZOOM: i32 = -2;
+const MAX_ZOOM: i32 = 4;
+
+#[derive(Default)]
+pub(super) struct Grid {
+    zoom: i32,
+    pixels: f32,
+    measured: Option<(RowGrid, usize, Pixels)>,
+}
+
+impl Grid {
+    // Each step clears the grid's 25% automatic enlargement between column changes.
+    fn side(zoom: i32) -> f32 { 204. * 1.3_f32.powi(zoom) }
+
+    fn steps(&mut self, delta: ScrollDelta) -> i32 {
+        match delta {
+            ScrollDelta::Lines(lines) => {
+                self.pixels = 0.;
+                if lines.y == 0. { 0 } else { lines.y.signum() as i32 }
+            }
+            ScrollDelta::Pixels(delta) => {
+                self.pixels += delta.y.as_f32();
+                let steps = (self.pixels / 32.).trunc() as i32;
+                self.pixels %= 32.;
+                steps
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Edit { Name, Folder, Tags, Relink }
+enum Edit { Name, Folder, Tags, Relink, NewFolder }
 
 impl Edit {
-    const ALL: [Self; 4] = [Self::Name, Self::Folder, Self::Tags, Self::Relink];
+    const FIELDS: [Self; 4] = [Self::Name, Self::Folder, Self::Tags, Self::Relink];
 
     fn labels(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Name => ("name", "名称", "重命名"),
+            Self::NewFolder => ("new-folder", "文件夹名称", "创建"),
             Self::Folder => ("folder", "目录 · 留空移回根目录", "移动"),
             Self::Tags => ("tags", "标签 · 用逗号分隔，留空清除", "替换标签"),
             Self::Relink => ("asset-relink", "新文件的完整路径", "重新链接"),
@@ -36,6 +68,7 @@ impl Edit {
     }
 
     fn request(self, ids: &[String], value: &str) -> (&'static str, Value) {
+        if self == Self::NewFolder { return ("assets.createFolder", json!({"name":value.trim()})); }
         if self == Self::Relink { return ("assets.relink", json!({"id":ids[0], "path":value})); }
         let value = if self == Self::Tags {
             json!(value.split([',', '，', '、']).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>())
@@ -48,16 +81,53 @@ fn tags(asset: &Value) -> impl Iterator<Item = &str> {
     rows(&asset["tags"]).iter().map(label)
 }
 
-fn matches_asset(asset: &Value, form: &Value, query: &str) -> bool {
-    let kind = label(&form["assetKind"]);
-    (kind.is_empty() || asset["kind"] == kind)
-        && form["assetFolder"].as_str().is_none_or(|folder| asset["folder"] == folder)
-        && form["assetTag"].as_str().is_none_or(|tag| tags(asset).any(|t| t == tag))
-        && (query.is_empty() || ["name", "folder", "path"].map(|key| label(&asset[key])).into_iter()
-            .chain(tags(asset)).any(|s| s.to_lowercase().contains(query)))
+pub(super) const IMAGE_FOLDER: &str = "image";
+
+fn primary_folder(asset: &Value) -> String {
+    asset["folderId"].as_str().map(str::to_owned).unwrap_or_else(|| format!("folder:{}", label(&asset["folder"])))
 }
 
-fn media_info(asset: &Value) -> String {
+fn folder_title(folder: &Value) -> String {
+    match label(&folder["name"]) { "" => "根目录".to_owned(), name => name.to_owned() }
+}
+
+fn folder_titles(data: &Value) -> impl Iterator<Item = (&str, String)> {
+    let folders = rows(&data["assetFolders"]);
+    let mut names = BTreeMap::<_, (usize, usize)>::new();
+    for f in folders { names.entry(label(&f["name"])).or_default().0 += 1; }
+    folders.iter().map(move |f| {
+        let mut title = folder_title(f);
+        let (total, number) = names.get_mut(label(&f["name"])).unwrap();
+        if *total > 1 {
+            *number += 1;
+            title.push_str(&format!(" · #{number}"));
+        }
+        (studio::id(f), title)
+    })
+}
+
+pub(super) fn in_folder(asset: &Value, id: &str) -> bool {
+    asset["folderId"].as_str().map_or_else(|| id.strip_prefix("folder:") == Some(label(&asset["folder"])), |key| key == id)
+        || rows(&asset["links"]).iter().any(|link| link == id)
+}
+
+fn matching_assets(data: &Value, form: &Value, query: &str) -> Vec<usize> {
+    let kind = label(&form["assetKind"]);
+    let mut linked = BTreeSet::new();
+    if !query.is_empty() {
+        linked.extend(folder_titles(data).filter_map(|(id, name)| name.to_lowercase().contains(query).then_some(id)));
+    }
+    rows(&data["project"]["assets"]).iter().enumerate().filter(|(_, asset)| {
+        (kind.is_empty() || asset["kind"] == kind)
+            && form["assetFolder"].as_str().is_none_or(|folder| in_folder(asset, folder))
+            && form["assetTag"].as_str().is_none_or(|tag| tags(asset).any(|t| t == tag))
+            && (query.is_empty() || ["name", "folder", "path"].map(|key| label(&asset[key])).into_iter()
+                .chain(tags(asset)).any(|s| s.to_lowercase().contains(query))
+                || rows(&asset["links"]).iter().any(|link| linked.contains(label(link))))
+    }).map(|(i, _)| i).collect()
+}
+
+pub(super) fn media_info(asset: &Value) -> String {
     let mut info = match label(&asset["kind"]) { "image" => "图像", "audio" => "音频", _ => "视频" }.to_owned();
     if let (Some(w), Some(h)) = (asset["width"].as_u64(), asset["height"].as_u64()) {
         info.push_str(&format!(" · {w}×{h}"));
@@ -97,6 +167,11 @@ pub(super) fn waveform(samples: &[Value], color: u32, height: f32) -> impl IntoE
 }
 
 impl CreationPanel {
+    pub(super) fn original_path(&self, asset: &Value) -> Option<PathBuf> {
+        let project = std::path::Path::new(self.data["entry"]["file"].as_str()?);
+        Some(project.parent()?.join(asset["path"].as_str()?))
+    }
+
     pub(super) fn search_input(&mut self, key: &str, placeholder: &'static str, window: &mut Window,
         cx: &mut Context<Self>) -> Entity<InputState> {
         self.fields.entry(key.to_owned()).or_insert_with(|| {
@@ -124,15 +199,38 @@ impl CreationPanel {
         }))
     }
 
+    pub(super) fn asset_folder(&self) -> Option<String> {
+        match self.page {
+            CreationPage::Images => Some(IMAGE_FOLDER.into()),
+            CreationPage::Video => Some(self.video.asset_folder()),
+            CreationPage::Nodes => Some(format!("canvas:{}", self.board.canvas)),
+            CreationPage::Assets => self.form["assetFolder"].as_str().map(str::to_owned),
+            _ => None,
+        }
+    }
+
+    // Keep the library index for thumbnails and existing references; only narrow the choices.
+    pub(super) fn page_assets(&self) -> impl DoubleEndedIterator<Item = (usize, &Value)> {
+        let folder = self.asset_folder();
+        rows(&self.data["project"]["assets"]).iter().enumerate()
+            .filter(move |(_, a)| folder.as_deref().is_none_or(|key| in_folder(a, key)))
+    }
+
     pub(super) fn asset_import(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.import_target(style::actions().child(self.path_button(Choose::Import, window, cx)), cx)
     }
 
     pub(super) fn import_target(&self, area: Div, cx: &mut Context<Self>) -> Div {
         area.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-            this.import = Some(AssetImport::Selected(paths.paths().to_vec()));
+            this.import = Some(AssetImport::Selected(paths.paths().to_vec(), this.asset_folder()));
             cx.notify();
         }))
+    }
+
+    pub(super) fn asset_feedback(&self, card: Button, key: ElementId, selected: bool,
+        window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {
+        style::selection_feedback(card, key.clone(), self.wire.scope().epoch, self.ready(), 15., self.palette, window, cx)
+            .relative().child(crate::controls::selection_corners(key, selected, self.palette))
     }
 
     fn asset_card(&self, asset: &Value, slot: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -141,19 +239,32 @@ impl CreationPanel {
         let key = ElementId::from(format!("asset-{id}"));
         let selected = self.form["assetIds"][&id] == true;
         let p = self.palette;
-        let ink = if selected { p.selection_ink() } else { p.colors().text };
+        let ink = p.colors().text;
         let forced = p == NativePalette::Contrast;
         let name = label(&asset["name"]);
         let info = media_info(asset);
-        let location = std::iter::once(label(&asset["folder"])).chain(tags(asset))
-            .filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let links = rows(&asset["links"]);
+        let linked = self.form["assetFolder"].is_string() && links.contains(&self.form["assetFolder"]);
+        let mut location = Vec::new();
+        if linked { location.push("链接".to_owned()); }
+        let folder = label(&asset["folder"]);
+        if !folder.is_empty() { location.push(folder.to_owned()); }
+        for link in links {
+            if let Some(f) = studio::find(&self.data["assetFolders"], label(link)) {
+                location.push(format!("↗ {}", folder_title(f)));
+            }
+        }
+        location.extend(tags(asset).map(str::to_owned));
+        let location = location.join(" · ");
         let hint = gpui::SharedString::from(format!("{name} · {info}\n{}\n{location}", label(&asset["path"])));
         let peaks = rows(&asset["waveform"]);
         let cover = label(&asset["thumbnail"]);
         let mut preview = div().w_full().min_h_0().flex_1().flex().flex_col().items_center().justify_center().gap_1();
         let has_cover = !cover.is_empty() || asset["kind"] == "video";
+        let details = if side < 150. { 0 } else if side < 192. { 1 } else { 2 };
         if has_cover {
-            let height = (side - if peaks.is_empty() { 98. } else { 124. }).max(0.);
+            let waveform = if peaks.is_empty() { 0. } else { 26. };
+            let height = (side - 58. - details as f32 * 20. - waveform).max(0.);
             preview = preview.child(self.hover_thumb(asset, slot, (side - 28.).max(0.), height, window, cx));
         }
         if !peaks.is_empty() {
@@ -165,19 +276,19 @@ impl CreationPanel {
             .accessibility_label(hint.clone()).tooltip(move |_, cx| cx.new(|_| StatusHint(hint.clone(), forced)).into()), selected, p)
             .overflow_hidden().text_left().child(preview)
             .child(div().w_full().truncate().text_color(rgb(ink)).text_size(px(18.)).line_height(px(25.))
-                .child(format!("{}{name}", if selected { "✓ " } else { "" })))
-            .children([info, location].into_iter().map(|text| div().w_full().truncate().text_size(px(14.))
+                .child(name.to_owned()))
+            .children([info, location].into_iter().take(details).map(|text| div().w_full().truncate().text_size(px(14.))
                 .line_height(px(20.)).text_color(rgb(p.colors().muted)).child(text)));
         let target = id.clone();
         let trigger = focus.clone();
         let keyboard = id.clone();
-        style::selection_feedback(button, key, self.wire.scope().epoch, self.ready(), 15., p, window, cx)
+        self.asset_feedback(button, key, selected, window, cx)
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                this.open_asset_menu(&target, &trigger, event.position, false, window, cx);
+                this.open_asset_menu(Some(&target), &trigger, event.position, false, window, cx);
             }))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "f2" && !event.is_held && event.keystroke.modifiers == Default::default() {
-                    this.open_asset_menu(&keyboard, &focus, slot.center(), true, window, cx);
+                    this.open_asset_menu(Some(&keyboard), &focus, slot.center(), true, window, cx);
                 }
             }))
             .on_click(cx.listener(move |this, event, _, cx| {
@@ -205,12 +316,12 @@ impl CreationPanel {
         self.close_asset_menu();
         self.form["assetPanel"] = Value::Null;
         self.form["assetReference"] = Value::Null;
-        for edit in Edit::ALL { self.fields.remove(edit.labels().0); }
+        for edit in Edit::FIELDS { self.fields.remove(edit.labels().0); }
     }
 
     fn asset_editor(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) -> Div {
         let single = if let [id] = ids { studio::find(&self.data["project"]["assets"], id) } else { None };
-        let values = Edit::ALL.map(|edit| (edit, single.map(|asset| edit.initial(asset)).unwrap_or_default()));
+        let values = Edit::FIELDS.map(|edit| (edit, single.map(|asset| edit.initial(asset)).unwrap_or_default()));
         let mut editor = style::settings_card(&format!("整理所选 · {} 项", ids.len()), "", self.palette, cx);
         for (edit, initial) in values {
             if !edit.batch() && ids.len() != 1 { continue; }
@@ -226,24 +337,72 @@ impl CreationPanel {
         editor
     }
 
+    fn asset_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.modifiers != gpui::Modifiers::control() {
+            self.asset_grid.pixels = 0.;
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if !self.enabled || self.asset_menu.is_some() { return; }
+        let state = &mut self.asset_grid;
+        let Some((grid, count, offset)) = state.measured else { return };
+        let Some(index) = grid.nearest(event.position, count) else { return };
+        let steps = state.steps(event.delta);
+        if steps == 0 { return; }
+        let layout = |level| grid.resized_squares(Grid::side(level), GAP);
+        // Collapse levels that all fill a narrow pane, including after a resize.
+        let mut limit = MAX_ZOOM;
+        while limit > MIN_ZOOM && layout(limit - 1).bounds(0).size == layout(limit).bounds(0).size {
+            limit -= 1;
+        }
+        let zoom = (state.zoom.min(limit) + steps).clamp(MIN_ZOOM, limit);
+        if zoom == state.zoom { return; }
+        state.zoom = zoom;
+        let next = layout(zoom);
+        // Work from the last painted grid even if several wheel events arrive before redraw.
+        // GPUI clamps to the new scroll range during the next layout.
+        if event.position.y >= grid.bounds(0).top() {
+            let from = grid.bounds(index);
+            let to = next.bounds(index);
+            let fraction = ((event.position.y - from.top()) / from.size.height).clamp(0., 1.);
+            let dy = from.top() - to.top() + (from.size.height - to.size.height) * fraction;
+            self.scroll.set_offset(point(px(0.), (offset + dy).min(px(0.))));
+        }
+        cx.notify();
+    }
+
     pub(super) fn assets_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if !self.selected.is_empty() {
             let id = std::mem::take(&mut self.selected);
             self.target_asset(&id);
         }
+        if let Some(folder) = self.form["assetFolder"].as_str()
+            && studio::find(&self.data["assetFolders"], folder).is_none() {
+            self.form["assetFolder"] = Value::Null;
+        }
         let import = self.asset_import(window, cx).w_full()
             .child(studio::caption("可多选，或将图片、视频、音频拖到这里", self.palette));
-        let mut page = div().w_full().min_w_0().flex().flex_col().gap_3().child(import);
+        let selected = self.selected_assets();
+        let mut page = div().w_full().min_w_0().flex().flex_col().flex_grow(1.).flex_shrink_0().gap_3()
+            .child(import).children(self.asset_popup(selected.len(), window, cx));
+        let area = self.asset_grid_area(window, cx);
         let (search, query) = self.directory_search("asset-search", "搜索名称、路径、目录和标签", window, cx);
         let assets = rows(&self.data["project"]["assets"]);
-        if assets.is_empty() { return page; }
-        let mut filters = self.directory_kinds("assetKind", &[("", "全部"), ("image", "图像"), ("video", "视频"), ("audio", "音频")], window, cx);
-        let mut tools = style::settings_surface(self.palette, cx).child(search);
+        let mut filters = if assets.is_empty() { style::actions() } else {
+            self.directory_kinds("assetKind", &[("", "全部"), ("image", "图像"), ("video", "视频"), ("audio", "音频")], window, cx)
+        };
+        let mut tools = style::settings_surface(self.palette, cx).when(!assets.is_empty(), |b| b.child(search));
         for (key, title) in [("assetFolder", "目录"), ("assetTag", "标签")] {
+            if assets.is_empty() && key == "assetTag" { continue; }
             let open = self.form["assetBrowse"] == key;
-            let display = |s: &str| if s.is_empty() { "根目录".to_owned() } else { s.to_owned() };
             let selected = self.form[key].as_str();
-            let text = selected.map_or_else(|| title.to_owned(), |s| format!("{title} · {}", display(s)));
+            let text = selected.map_or_else(|| title.to_owned(), |s| {
+                let name = if key == "assetFolder" {
+                    folder_titles(&self.data).find_map(|(id, name)| (id == s).then_some(name))
+                } else { None };
+                format!("{title} · {}", name.as_deref().unwrap_or(s))
+            });
             let active = open || selected.is_some();
             let toggle = self.action(key, &text, window, cx, move |this, _| {
                 this.form["assetBrowse"] = if open { Value::Null } else { json!(key) };
@@ -252,28 +411,30 @@ impl CreationPanel {
         }
         tools = tools.child(filters);
         let facets = self.form["assetBrowse"].as_str().map(|key| {
-            let (key, values): (_, BTreeSet<_>) = if key == "assetFolder" {
-                ("assetFolder", assets.iter().map(|a| label(&a["folder"])).collect())
-            } else { ("assetTag", assets.iter().flat_map(tags).collect()) };
+            let (key, values): (_, Vec<_>) = if key == "assetFolder" {
+                ("assetFolder", folder_titles(&self.data).collect())
+            } else {
+                ("assetTag", assets.iter().flat_map(tags).collect::<BTreeSet<_>>().into_iter().map(|t| (t, t.to_owned())).collect())
+            };
             let mut choices = style::actions().child(self.action("all-asset-values", "全部", window, cx, move |this, _| {
                 this.form[key] = Value::Null; this.form["assetBrowse"] = Value::Null;
             }));
-            for value in values {
+            for (value, name) in values {
                 let choice = value.to_owned();
-                choices = choices.child(self.action(format!("{key}:{value}"), if value.is_empty() { "根目录" } else { value }, window, cx, move |this, _| {
+                choices = choices.child(self.action(format!("{key}:{value}"), &name, window, cx, move |this, _| {
                     this.form[key] = json!(choice); this.form["assetBrowse"] = Value::Null;
                 }).selected(self.form[key] == value));
             }
             ((key == "assetTag") as usize, choices)
         });
         tools = tools.children(motion::drawer("asset-filters", facets, self.palette, window, cx));
-        let selected = self.selected_assets();
-        let visible: Vec<_> = assets.iter().enumerate().filter_map(|(i, a)| matches_asset(a, &self.form, &query).then_some(i)).collect();
+        if assets.is_empty() { return page.child(tools).child(area); }
+        let visible = matching_assets(&self.data, &self.form, &query);
         let mut actions = style::actions().child(format!("{} 项 · 已选 {}", visible.len(), selected.len()))
             .child(self.action("select-matching-assets", "全选结果", window, cx, move |this, _| {
                 this.form["assetIds"] = Value::Null;
-                for asset in rows(&this.data["project"]["assets"]) {
-                    if matches_asset(asset, &this.form, &query) { this.form["assetIds"][label(&asset["id"])] = json!(true); }
+                for index in matching_assets(&this.data, &this.form, &query) {
+                    this.form["assetIds"][studio::id(&this.data["project"]["assets"][index])] = json!(true);
                 }
                 this.reset_asset_editor();
             }));
@@ -304,13 +465,15 @@ impl CreationPanel {
         } else { None };
         page = page.children(motion::drawer("asset-details", detail, self.palette, window, cx));
         let owner = cx.weak_entity();
-        page = page.children(self.asset_popup(selected.len(), window, cx));
-        page.child(RowBand::squares(visible.len(), 204., 12., move |range, grid, window, cx| {
+        let side = Grid::side(self.asset_grid.zoom);
+        let grid = RowBand::squares(visible.len(), side, GAP, move |range, grid, window, cx| {
             owner.update(cx, |view, cx| {
+                view.asset_grid.measured = Some((grid, visible.len(), view.scroll.offset().y));
                 range.map(|i| view.asset_card(&view.data["project"]["assets"][visible[i]],
                     grid.bounds(i), window, cx)).collect()
             }).unwrap_or_default()
-        }))
+        });
+        page.child(area.child(grid)).on_scroll(cx.listener(Self::asset_wheel))
     }
 }
 
@@ -332,14 +495,18 @@ mod tests {
 
     #[test]
     fn asset_search_combines_kind_exact_folder_tag_and_case_insensitive_query() {
-        let asset = json!({"kind":"video", "folder":"", "name":"Day 01.mov", "tags":["海边", "Wide Shot"]});
-        let mut form = json!({"assetFolder":"", "assetTag":"海边", "assetKind":"video"});
-        assert!(matches_asset(&asset, &form, "day"));
-        assert!(matches_asset(&asset, &form, "wide shot"));
-        form["assetFolder"] = json!("海边");
-        assert!(!matches_asset(&asset, &form, ""));
+        let data = json!({"assetFolders":[{"id":"video:v","name":"视频/远景"}],"project":{"assets":[
+            {"kind":"video", "folder":"", "name":"Day 01.mov", "tags":["海边", "Wide Shot"], "links":["video:v"]}
+        ]}});
+        let mut form = json!({"assetFolder":"folder:", "assetTag":"海边", "assetKind":"video"});
+        assert_eq!(matching_assets(&data, &form, "day"), [0]);
+        assert_eq!(matching_assets(&data, &form, "wide shot"), [0]);
+        form["assetFolder"] = json!("video:v");
+        assert_eq!(matching_assets(&data, &form, "远景"), [0]);
+        form["assetFolder"] = json!("folder:海边");
+        assert!(matching_assets(&data, &form, "").is_empty());
         form["assetFolder"] = Value::Null;
         form["assetKind"] = json!("audio");
-        assert!(!matches_asset(&asset, &form, ""));
+        assert!(matching_assets(&data, &form, "").is_empty());
     }
 }

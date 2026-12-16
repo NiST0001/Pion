@@ -1,9 +1,14 @@
 //! Keep the current work visible while editing or browsing the contact sheet.
 use super::*;
-use gpui::{ObjectFit, StyledImage, img, linear_color_stop, linear_gradient};
+use gpui::{ObjectFit, StyledImage, img, linear_color_stop, linear_gradient, retain_all};
+use std::path::Path;
 
-fn panel_title(title: &str) -> Div {
-    studio::heading(title).text_size(px(22.)).line_height(px(30.))
+fn pane(p: NativePalette, cx: &App) -> Div {
+    style::settings_surface(p, cx).p(px(14.)).gap_3()
+}
+
+fn scroll(id: &'static str) -> gpui::Stateful<Div> {
+    div().id(id).w_full().min_h_0().flex_1().flex().flex_col().overflow_y_scroll()
 }
 
 fn empty_canvas(p: NativePalette) -> Div {
@@ -14,7 +19,7 @@ fn empty_canvas(p: NativePalette) -> Div {
             .child(horizon()))
         .child(div().flex().flex_col().items_center().gap_2()
             .child(studio::heading("将图片拖到这里"))
-            .child(studio::caption("导入的图片和生成结果会自动加入画廊", p)))
+            .child(studio::caption("在这里导入图片，或从素材库链接到「图像」", p)))
 }
 
 // One logical pixel grid for the whole vignette, including the sun's reflection.
@@ -65,31 +70,40 @@ impl CreationPanel {
             if self.form[key].is_null() { self.form[key] = json!(value); }
         }
         let prompt = label(&self.form["image"]["prompt"]).to_owned();
-        let header = style::actions().justify_between().child(panel_title("图像创作"))
-            .child(self.action("image-reset", "重置草稿", window, cx, |this, _| this.reset_image_editor()));
         let description = div().min_w_0().flex().flex_col().gap_3()
             .child(style::actions().justify_between().child(studio::heading("画面描述"))
                 .child(studio::caption("引用 @名称 或 @名称·变体", p)))
             .child(self.body_input("image.prompt", &prompt, window, cx).px_3().py_2().text_size(px(17.))
                 .when(p != NativePalette::Contrast, |d| d.bg(rgb(0).opacity(0.18))))
             .child(self.image_references(window, cx));
-        let footer = div().min_w_0().flex().flex_col().gap_2()
-            .child(studio::primary(self.action("image-prepare", "新建草案", window, cx, |this, cx| {
-                this.prepare_draft(this.image_input(cx), cx);
-            }), p).w_full().gap_2().child("→"))
-            .child(studio::caption("草案存于本机，上传和生成需在「生成任务」确认。", p).text_center());
-        let editor = style::settings_surface(p, cx).w(px(384.)).flex_grow(1.).gap_5()
-            .child(header).child(description).child(self.image_parameters(window, cx)).child(footer);
-        div().w_full().min_w_0().max_w(px(1680.)).self_center().flex().flex_wrap().items_start().gap_5()
-            .child(editor).child(self.image_history(window, cx).w(px(408.)).flex_grow(6.))
+        let generate = style::action("image-generate", "生成", self.ready(), self.wire.scope().epoch, p, window, cx)
+            .on_click(cx.listener(|this, event, window, cx| {
+                if !crate::controls::primary_activation(event) || !this.ready() || this.settings_composing(window, cx) { return; }
+                this.send("generate.confirm", json!({"image":this.image_input(cx)}), cx);
+                cx.stop_propagation();
+            }));
+        let header = style::actions().flex_none().justify_between()
+            .child(self.image_title(layout::Pane::Editor, window, cx))
+            .child(studio::primary(generate, p).w(px(96.)));
+        let editor = pane(p, cx).child(header).child(scroll("image-editor").child(
+            div().min_w_0().flex_none().flex().flex_col().gap_4()
+                .child(studio::caption("生成会发送描述和参考原图，可能消耗额度或产生费用。", p))
+                .child(description).child(self.image_parameters(window, cx))));
+        let (stage, gallery) = self.image_history(window, cx);
+        self.image_panels(editor, stage, gallery, window, cx)
     }
 
-    pub(super) fn image_preview(&self, asset: &Value, role: &str, height: f32) -> Div {
+    pub(in crate::creation) fn image_preview(&self, asset: &Value, path: Option<&Path>, role: &str, height: Option<f32>) -> Div {
         let p = self.palette;
-        let mut well = studio::media_well().h(px(height));
-        if let Some(path) = asset["thumbnail"].as_str().filter(|path| !path.is_empty()) {
-            well = well.child(img(std::path::Path::new(path)).absolute().inset_0().size_full().object_fit(ObjectFit::Contain)
-                .with_fallback(|| div().child("预览图读取失败").into_any_element()));
+        let mut well = studio::media_well().map(|d| match height {
+            Some(height) => d.h(px(height)),
+            None => d.min_h(px(140.)).flex_grow(1.),
+        });
+        if let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) {
+            // Keep decoded images only while their preview is mounted. Relinking changes the path.
+            well = well.image_cache(retain_all(format!("image-preview-{}-{}", studio::id(asset), path.display())))
+                .child(img(path).absolute().inset_0().size_full().object_fit(ObjectFit::Contain)
+                    .with_fallback(|| div().child("预览图读取失败").into_any_element()));
         } else { well = well.child(studio::caption("此图片暂无预览", p)); }
         let mut info = div().min_w_0().flex().items_center().gap_2()
             .child(studio::caption(role, p).flex_none().text_color(rgb(p.selection_ink())))
@@ -100,34 +114,35 @@ impl CreationPanel {
         div().min_w_0().w_full().flex().flex_col().gap_2().child(well).child(info)
     }
 
-    fn image_history(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn image_history(&self, window: &mut Window, cx: &mut Context<Self>) -> (Div, Option<Div>) {
         let p = self.palette;
         let project = &self.data["project"];
         let assets = rows(&project["assets"]);
-        let mut history: Vec<_> = assets.iter().enumerate().filter_map(|(i, a)| (a["kind"] == "image").then_some(i)).collect();
+        let mut history: Vec<_> = self.page_assets().filter_map(|(i, a)| (a["kind"] == "image").then_some(i)).collect();
         history.sort_by_key(|&i| std::cmp::Reverse(assets[i]["updatedAt"].as_u64()));
-        let mut stage = style::settings_surface(p, cx).gap_4();
-        let header = style::actions().justify_between().child(panel_title("画面预览"));
+        let stage = pane(p, cx);
+        let header = style::actions().flex_none().justify_between().child(self.image_title(layout::Pane::Preview, window, cx));
         let Some(index) = image_index(project, &history, &self.selected) else {
-            return stage.self_stretch().max_h(px(760.))
-                .child(header.child(self.asset_import(window, cx)))
-                .child(self.import_target(empty_canvas(p), cx));
+            return (stage.child(header.child(self.asset_import(window, cx)))
+                .child(scroll("image-stage").child(self.import_target(empty_canvas(p), cx))), None);
         };
-        let height = (window.viewport_size().height.as_f32() * 0.39).clamp(220., 490.);
         let selected = &assets[index];
         let pinned = history.iter().copied().find(|&i| assets[i]["id"] == self.form["compareImage"]);
         let pin = pinned.is_some();
         let output = selected["id"].clone();
         let compare = self.action("image-compare", if pin { "结束对比" } else { "固定为对照" }, window, cx,
             move |this, _| this.form["compareImage"] = if pin { Value::Null } else { output.clone() });
-        stage = stage.child(header.child(studio::active(compare, pin, p, window, cx)))
-            .when(pinned == Some(index), |d| d.child(studio::caption("已固定对照图，请从下方选择另一张图片。", p)));
+        let stage = stage.child(header.child(studio::active(compare, pin, p, window, cx)));
+        let mut content = div().w_full().min_w_0().flex().flex_col().gap_3().flex_shrink_0().flex_grow(1.)
+            .when(pinned == Some(index), |d| d.child(studio::caption("已固定对照图，请从画廊选择另一张图片。", p)));
         let pair = std::iter::once((index, "当前")).chain(pinned.filter(|&i| i != index).map(|i| (i, "对照")));
         let views = pair.clone().map(|(i, role)| {
-            let view = self.image_preview(&assets[i], &format!("{role}  #{}", i + 1), height).w(px(248.)).flex_grow(1.);
+            let asset = &assets[i];
+            let view = self.image_preview(asset, self.original_path(asset).as_deref(), &format!("{role}  #{}", i + 1), None)
+                .w(px(248.)).flex_grow(1.);
             if i == index { motion::page("image-current", i, view, p, window, cx) } else { view }
         });
-        stage = stage.child(div().w_full().flex().flex_wrap().gap_3().children(views));
+        content = content.child(div().w_full().flex().flex_wrap().flex_grow(1.).gap_3().children(views));
         let output = selected["id"].clone();
         let is_reference = rows(&self.form["image"]["assetIds"]).contains(&output);
         let reference = self.action("image-reference", if is_reference { "移出参考图" } else { "用作参考图" },
@@ -138,7 +153,7 @@ impl CreationPanel {
             actions = actions.child(studio::active(self.action(format!("image-{key}"), title, window, cx, move |this, _|
                 this.form["imagePane"] = if open { Value::Null } else { json!(key) }), open, p, window, cx));
         }
-        stage = stage.child(actions);
+        content = content.child(actions);
         let extra = match label(&self.form["imagePane"]) {
             "details" => {
                 let materials = assets.iter().map(|a| (label(&a["id"]), a)).collect();
@@ -163,15 +178,15 @@ impl CreationPanel {
             "use" => Some((1, self.image_destinations(selected, window, cx))),
             _ => None,
         };
-        stage = stage.children(motion::drawer("image-extra", extra, p, window, cx));
-        let gallery = style::settings_surface(p, cx)
-            .child(style::actions().justify_between()
-                .child(style::actions().gap_3().child(studio::heading("图片画廊"))
-                    .child(studio::caption(&format!("{} 张 · 最新在前", history.len()), p)))
+        content = content.children(motion::drawer("image-extra", extra, p, window, cx));
+        let stage = stage.child(scroll("image-stage").child(content));
+        let gallery = pane(p, cx)
+            .child(style::actions().flex_none().justify_between()
+                .child(div().flex_1().min_w_0().flex().items_center().gap_3().child(self.image_title(layout::Pane::Gallery, window, cx))
+                    .child(studio::caption(&format!("{} 张 · 最新在前", history.len()), p).truncate()))
                 .child(self.asset_import(window, cx)))
-            .child(div().id("image-history").w_full().max_h(px(310.)).overflow_y_scroll().flex().flex_col()
-                .child(self.image_grid(history, Some(label(&selected["id"]).to_owned()), cx)));
-        div().w_full().min_w_0().flex().flex_col().gap_5().child(stage).child(gallery)
+            .child(scroll("image-history").child(self.image_grid(history, Some(label(&selected["id"]).to_owned()), cx)));
+        (stage, Some(gallery))
     }
 
     fn image_destinations(&self, selected: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {

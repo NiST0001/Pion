@@ -4,7 +4,8 @@ export const PACKAGE_EXT = '.oneironpack'
 export type MediaKind = 'image' | 'video' | 'audio'
 export interface Asset {
   id: string; name: string; kind: MediaKind; path: string; updatedAt: number
-  tags: string[]; folder: string; width?: number; height?: number; duration?: number; fps?: number
+  tags: string[]; folder: string; folderId?: string; links?: string[]
+  width?: number; height?: number; duration?: number; fps?: number
   videoDecoder?: 'libvpx-vp9' | 'libvpx'
   color?: { primaries: string; transfer: string; matrix: string; range: string }
   audioStreams?: number; thumbnail?: string; waveform?: number[]; waveforms?: (number[] | null)[]; jobId?: string
@@ -36,16 +37,21 @@ export interface GenerationInput {
   assetIds: string[]; entities?: EntityRef[]; duration?: number; ratio?: string; resolution?: string; voice?: string
   sequenceId?: string; trackId?: string; mode?: 'references' | 'animatic' | 'music' | 'tts' | 'sfx'; cueSheet?: string
 }
-interface CanvasItem { id: string; x: number; y: number; folderId?: string; name?: string }
+export interface NodeCanvas { id: string; name: string }
+interface CanvasItem {
+  id: string; x: number; y: number; width?: number; height?: number
+  canvasId?: string; folderId?: string; name?: string
+}
 export interface NodeFolder extends CanvasItem { kind: 'folder'; name: string }
 export interface CreationNode extends CanvasItem {
   kind: MediaKind
   inputs: string[]; prompt: string; assetId?: string
+  audioOutputs?: { assetId: string; createdAt: number }[]
   settings: Pick<GenerationInput, 'provider' | 'model' | 'size' | 'quality' | 'duration' | 'ratio' | 'resolution'
     | 'generateAudio' | 'options' | 'effort' | 'mode'> & { modelSpec?: VisualModelSpec }
 }
 export interface GenerationJob {
-  nodeId?: string
+  nodeId?: string; canvasId?: string
   id: string; createdAt: number; input: GenerationInput; status: 'draft' | 'quoted' | 'submitted' | 'done' | 'failed' | 'unknown'
   draft?: Pick<GenerationInput, 'prompt' | 'assetIds'>
   references?: Asset[]; outputId?: string; outputIds?: string[]; quote?: string; error?: string; origin?: string; remote?: Record<string, string>
@@ -104,7 +110,8 @@ export interface Sequence {
 export interface CreationProject {
   version: 1; id: string; name: string; revision: number; updatedAt: number
   assets: Asset[]; types: EntityType[]; entities: CreationEntity[]; sequences: Sequence[]; jobs: GenerationJob[]
-  nodes?: CreationNode[]; nodeFolders?: NodeFolder[]
+  libraryFolders?: string[]
+  nodeCanvases?: NodeCanvas[]; nodes?: CreationNode[]; nodeFolders?: NodeFolder[]
 }
 export interface ProjectEntry { id: string; name: string; file: string; openedAt: number }
 export interface OpenProject { entry: ProjectEntry; project: CreationProject }

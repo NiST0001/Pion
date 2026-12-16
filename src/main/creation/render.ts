@@ -8,7 +8,7 @@ import { captionFilters } from './captions'
 import { animated, compositeFilter, effectFilters, hasAnimatedEffects, transitionFilters, transitionX } from './effects'
 import { fadeClock } from './fades'
 import { mixAudio } from './mix'
-import { clockPins, videoRetime } from './retime'
+import { clockPins, retimeRange, videoRetime } from './retime'
 import { decoderArgs, outputColor, sourceColorFilters } from './color'
 import { localFrames, sources } from './lanes'
 import { compose, trackClips } from './compositions'
@@ -67,8 +67,7 @@ function layerFilters(sequence: Sequence, clip: Clip, asset: Asset, index: numbe
   const local = Math.max(0, (frame ?? first) - start)
   const opacity = animated(clip, 'opacity', frame === undefined ? `round(T*${fps}/${fpsDen})` : local)
   const count = frame === undefined ? duration - local : 1
-  // Resample before trimming in both modes. This preserves the export clock for VFR
-  // and nonzero input PTS, at the cost of decoding the active source up to the cut.
+  // Resample before trimming, including after a keyframe seek, to retain the export clock for VFR.
   const layer = image ? ['trim=end_frame=1'] : videoRetime(sequence, clip, index, frame === undefined ? undefined : local)
   if (!image && frame === undefined && local) layer.push(`trim=start_frame=${local}`)
   layer.push(...sourceColorFilters(asset))
@@ -133,6 +132,7 @@ function inputs(open: OpenProject) {
   const cwd = dirname(open.entry.file)
   const assets = new Map(open.project.assets.map(asset => [asset.id, asset]))
   const decoders: Asset['videoDecoder'][] = []
+  const seeks: number[] = []
   const sources: string[] = [], indices = new Map<string, number>()
   const unused = new Map<string, string>()
   function input(assetId: string, stream = 'V:0') {
@@ -149,7 +149,7 @@ function inputs(open: OpenProject) {
     unused.delete(`${index}:${stream}`)
     return { index, asset }
   }
-  return { sources, input, decoders, clock: () => Array.from(unused, ([pin, sink]) => `[${pin}]${sink}`) }
+  return { sources, input, decoders, seeks, clock: () => Array.from(unused, ([pin, sink]) => `[${pin}]${sink}`) }
 }
 
 function renderPlan(open: OpenProject, sequence: Sequence, target?: MonitorTarget | 'live',
@@ -160,19 +160,28 @@ function renderPlan(open: OpenProject, sequence: Sequence, target?: MonitorTarge
   const out = exportSettings(sequence, cut.length, options)
   const overlaps = (clip: Clip) => clip.start < out.end && clip.start + clip.duration > out.start
   const video = frame === undefined ? cut.video.filter(overlaps) : cut.video
-  const audio = cut.audio.filter(overlaps)
+  // The live player trims the continuous mix at its absolute clock, including after unmute.
+  const audioStart = target === 'live' ? 0 : out.start
+  const audio = target === 'live' ? cut.audio : cut.audio.filter(overlaps)
   const cwd = dirname(open.entry.file)
   // File renders share demuxers. Each live pipe has its own zero-based FFmpeg inputs.
   const main = bank ?? inputs(open), sound = target === 'live' && !bank ? inputs(open) : main
-  const { sources, decoders, input } = main
+  const { sources, decoders, seeks, input } = main
 
-  const output = captionFilters(sequence, frame)
-  // Drawtext counts frames from zero. Preserve that clock for captions; otherwise start the canvas at the in-point.
-  const first = output.length ? 0 : out.start
+  // Drawtext counts frames from zero even on a canvas with absolute timestamps.
+  const first = out.start
+  const output = captionFilters(sequence, frame, first)
   const canvas = `color=black:s=${width}x${height}:r=${fps}/${fpsDen},format=rgb24,trim=end_frame=${out.end - first}`
   const graph = [`${canvas}${first ? `,setpts=PTS+${first}` : ''}[v0]`]
   video.forEach((clip, i) => {
     const { index, asset } = input(clip.assetId)
+    if (target === 'live' && first && asset.kind === 'video') {
+      // A later clip, speed reversal or another camera may need an earlier frame from the same file.
+      const local = Math.max(0, first - clip.start)
+      const offset = local ? retimeRange(clip, local, clip.duration - local).offset : clip.offset
+      const seek = framesToSeconds(sequence, Math.max(0, Math.floor(offset) - 1))
+      seeks[index] = Math.min(seeks[index] ?? seek, seek)
+    }
     const lutId = activeLutId(clip)
     const lut = lutId ? input(lutId) : undefined
     if (lut && !isHaldLut(lut.asset)) throw new Error('请选择标准 Hald CLUT 方形 PNG，边长 n³（n 为 2–16 的整数），如 512×512')
@@ -189,16 +198,13 @@ function renderPlan(open: OpenProject, sequence: Sequence, target?: MonitorTarge
     const sample = (at: number) => Math.round(at * sequence.sampleRate * fpsDen / fps)
     if (audio.length) {
       stereo.push(mixAudio(sequence, audio, out.end, clip => sound.input(clip.assetId, `a:${clip.stream ?? 0}`).index),
-        `[sound]atrim=start_sample=${sample(out.start)},asetpts=N/SR/TB[stereo]`)
+        `[sound]atrim=start_sample=${sample(audioStart)},asetpts=N/SR/TB[stereo]`)
     } else stereo.push(`anullsrc=r=${sequence.sampleRate}:cl=stereo,atrim=end_sample=${sample(out.end) - sample(out.start)}[stereo]`)
   }
   if (!bank) graph.push(...main.clock())
   if (sound !== main) stereo.push(...sound.clock())
   const picture = `[v${video.length}]`
-  if (out.start) {
-    if (!first) output.push(`trim=start_frame=${out.start}`)
-    output.push('setpts=PTS-STARTPTS')
-  }
+  if (first && target !== 'live') output.push('setpts=PTS-STARTPTS')
   let total = out.end - out.start
   if (out.fps * fpsDen !== fps * out.fpsDen) {
     // Sample from the in-point and quantize the total duration once, including sub-frame excerpts.
@@ -210,7 +216,7 @@ function renderPlan(open: OpenProject, sequence: Sequence, target?: MonitorTarge
     // Pad before chroma subsampling so an odd output edge stays on the requested pixel.
     output.push(`scale=${size}:force_original_aspect_ratio=decrease`, 'format=rgb24', `pad=${size}:(ow-iw)/2:(oh-ih)/2`, 'setsar=1')
   }
-  return { cwd, sources, decoders, graph, picture, output, audioSources: sound.sources, stereo, out, total }
+  return { cwd, sources, decoders, seeks, graph, picture, output, audioSources: sound.sources, stereo, out, total }
 }
 
 function inputArgs({ sources, decoders }: Pick<ReturnType<typeof inputs>, 'sources' | 'decoders'>) {
@@ -279,37 +285,35 @@ function localSequence(open: OpenProject, sequenceId: string, sequence = sequenc
   return compose(open.project, { ...sequence, tracks })
 }
 
-export function livePlan(open: OpenProject, sequenceId: string, compositionId?: string) {
+export function livePlan(open: OpenProject, sequenceId: string, compositionId?: string, start = 0) {
   const root = sequenceFor(open, sequenceId)
   const part = root.compositions?.find(p => p.id === compositionId)
   if (compositionId !== undefined && !part?.angles.length) throw new Error('请选择有机位的嵌套段')
   const { width, height } = monitorSize(root, part?.angles.length)
-  const master = renderPlan(open, localSequence(open, sequenceId, root), 'live')
+  const master = renderPlan(open, localSequence(open, sequenceId, root), 'live', { start })
   const { audioSources, stereo } = master
   const graph: string[] = []
   // A single PTS covers every picture in the switcher. Changing cameras never
   // restarts the saved mix or a decoder. Ordinary playback renders one view.
   function picture({ graph: filters, picture, output }: typeof master, pin = '') {
     if (width !== root.width || height !== root.height) output.push(`scale=${width}:${height}`, 'setsar=1')
-    output.push(`settb=${root.fpsDen}/${root.fps}`, 'setpts=N', 'format=rgba')
+    output.push(`settb=${root.fpsDen}/${root.fps}`, start ? `setpts=N+${start}` : 'setpts=N', 'format=rgba')
     graph.push(...filters, `${picture}${output.join(',')}${pin}`)
   }
-  let { sources, decoders } = master
-  if (part && part.angles.length > 1) {
-    const bank = inputs(open)
+  const bank = part && part.angles.length > 1 ? inputs(open) : undefined
+  if (part && bank) {
     const views = part.angles.map((angle, i) => {
       const compositions = root.compositions!.map(p => p === part ? { ...p, cuts: [{ at: 0, angleId: angle.id }] } : p)
       const seq = localSequence(open, sequenceId, { ...root, compositions })
       const pin = `[angle${i}]`
-      picture(renderPlan(open, seq, 'live', {}, bank), pin)
+      picture(renderPlan(open, seq, 'live', { start }, bank), pin)
       return pin
     })
     graph.push(...bank.clock(), `${views.join('')}vstack=inputs=${views.length}`)
-    sources = bank.sources
-    decoders = bank.decoders
   } else picture(master)
-  return { width, height: height * (part?.angles.length ?? 1), ...(part && { viewHeight: height }),
-    video: { sources, ...(decoders.length && { decoders }), graph: graph.join(';') },
+  const { sources, decoders, seeks } = bank ?? master
+  return { start, width, height: height * (part?.angles.length ?? 1), ...(part && { viewHeight: height }),
+    video: { sources, ...(decoders.length && { decoders }), ...(seeks.some(Boolean) && { seeks }), graph: graph.join(';') },
     ...(stereo.length && { audio: { sources: audioSources, graph: `${stereo.join(';')};[stereo]anull` } }) }
 }
 

@@ -101,10 +101,11 @@ impl CreationPanel {
         self.send("generate.confirm", args.clone(), cx);
     }
 
-    pub(in crate::creation) fn preview_button(&self, window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {
+    pub(in crate::creation) fn preview_button(&self, layer: Option<&studio::Surface>, window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {
         let enabled = self.ready() || self.saving_properties();
-        style::action("video-request-preview", "预览", enabled, self.wire.scope().epoch, self.palette, window, cx)
-            .h(px(32.)).px_3().flex_none().text_size(px(16.)).text_color(rgb(self.palette.selection_ink()))
+        let button = style::action_on(layer, "video-request-preview", "预览", enabled, self.wire.scope().epoch, self.palette, window, cx);
+        studio::accent(button, self.palette, window, cx)
+            .h(px(32.)).px_3().flex_none().text_size(px(16.))
             .accessibility_label("预览生成请求")
             .on_click(cx.listener(|this, event, window, cx| {
                 if primary_activation(event) && (this.ready() || this.saving_properties()) {
@@ -132,7 +133,7 @@ impl CreationPanel {
             let args = args.clone();
             let focus = review.focus.clone();
             self.floating_action(id, title, enabled, &option, window, cx)
-                .when(enabled && submit, |b| b.text_color(rgb(p.selection_ink())))
+                .when(enabled && submit, |b| studio::accent(b, p, window, cx))
                 .on_click(cx.listener(move |this, event, window, cx| {
                     if !primary_activation(event) { return; }
                     if submit { this.confirm_review(&focus, &args, window, cx); }

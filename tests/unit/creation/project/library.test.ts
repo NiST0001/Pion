@@ -16,14 +16,14 @@ async function fixture() {
 }
 
 const image: Asset = { id: 'img', kind: 'image', name: '夜空', path: 'assets/sky.png', thumbnail: 'Cache/small.png',
-  tags: [], folder: '', updatedAt: 30 }
+  tags: [], folder: '图像', folderId: 'image', updatedAt: 30 }
 
 it('首页按内容更新时间跨工程直达，保留缺失登记及已移出最近列表的工程', async () => {
   const { root, projects } = await fixture()
   expect(await libraryHome(projects)).toEqual({ entries: [], recent: [] })
   const a = await projects.create(root, '旧作')
   await projects.edit(a.entry.id, a.project.revision, 'window', project => {
-    project.assets.push(image, { ...image, id: 'movie', kind: 'video', path: 'assets/movie.mp4', thumbnail: 'Cache/movie.png' })
+    project.assets.push(image, { ...image, id: 'movie', kind: 'video', folderId: 'video:scene', folder: '视频/开场', path: 'assets/movie.mp4', thumbnail: 'Cache/movie.png' })
     project.entities.push({ id: 'hero', name: '小林', typeId: 'character', description: '', values: {}, assetIds: [],
       coverId: image.id, variants: [], updatedAt: 20 })
     project.sequences.push({ id: 'scene', name: '开场', updatedAt: 50, width: 1280, height: 720, fps: 24, fpsDen: 1, sampleRate: 48000,
@@ -32,7 +32,8 @@ it('首页按内容更新时间跨工程直达，保留缺失登记及已移出�
   await projects.forgetRecent(a.entry.id)
   const b = await projects.create(root, '新作')
   await projects.edit(b.entry.id, b.project.revision, 'window', project => {
-    project.assets.push({ ...image, updatedAt: 40, thumbnail: undefined })
+    project.assets.push({ ...image, folderId: undefined, folder: '', links: ['image'], updatedAt: 40, thumbnail: undefined },
+      { ...image, id: 'elsewhere', folderId: undefined, folder: '', updatedAt: 80 })
   })
   const missing = await projects.create(root, '已搬走')
   await rename(dirname(missing.entry.file), join(root, '异地'))

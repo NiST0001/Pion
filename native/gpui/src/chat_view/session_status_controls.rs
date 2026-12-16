@@ -3,8 +3,9 @@ use gpui::{Div, ElementId, FontWeight, Toggled, div, prelude::*, px, relative, r
 use gpui_base::Button;
 use pion_raytrace_lab::ui_material::{UiLight, UiLightShape};
 use pion_native_dev::conversation_state::ConversationMode;
-use pion_ui::animation::ScalarTransition;
+use pion_ui::animation::{ScalarTransition, SelectionFade};
 
+use crate::backend_chat::SwitchPreview;
 use crate::controls::{ControlIcon, StatusHint, control_icon, content_glass::floating};
 use crate::p4_models::panel_style::{Projected, projected_icon};
 use pion_native_dev::theme::NativePalette;
@@ -45,15 +46,31 @@ fn button_slot(button: Button, compact: f32, full: f32) -> Button {
     slot(button, compact, full).border_0().p(px(0.))
 }
 
+impl SessionControls {
+    // Only paint reads the preview; session_request keeps the actual values.
+    fn lit(&self, control: SessionControl) -> Option<bool> {
+        use SessionControl::*;
+        match (control, self.switch_preview) {
+            (Yolo, Some(SwitchPreview::Yolo(on))) | (Subagents, Some(SwitchPreview::Subagents(on))) => Some(on),
+            (Yolo, _) => self.yolo,
+            (Subagents, Some(SwitchPreview::Plan(true))) => self.subagents.map(|_| false),
+            (Subagents, _) => self.subagents,
+            (Build | Plan, preview) => {
+                let plan = if let Some(SwitchPreview::Plan(on)) = preview { on } else { self.mode? == ConversationMode::Plan };
+                Some(plan == (control == Plan))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Feedback {
     transitions: [ScalarTransition; CONTROL_COUNT],
     levels: [f32; CONTROL_COUNT],
     targets: [f32; CONTROL_COUNT],
     keep_picker_entry: bool,
-    lamp: ScalarTransition,
-    lamp_level: Option<f32>,
-    lamp_target: bool,
+    lights: [Option<SelectionFade>; CONTROL_COUNT],
 }
 
 impl super::ChatView {
@@ -80,29 +97,32 @@ impl Feedback {
         }
     }
 
-    pub(super) fn advance(&mut self, now: f64, immediate: bool, yolo: Option<bool>) -> (bool, bool) {
-        let before = (self.levels, self.lamp_level);
-        self.lamp_level = yolo.map(|on| {
-            let target = if on { 1. } else { 0. };
-            match self.lamp_level {
-                None => self.lamp = ScalarTransition::new(target),
-                Some(_) if immediate => self.lamp = ScalarTransition::new(target),
-                Some(last) if self.lamp_target != on => {
-                    self.lamp = ScalarTransition::new(last);
-                    self.lamp.retarget(now, target, if on { 0.16 } else { 0.22 });
-                }
-                _ => {}
-            }
-            self.lamp_target = on;
-            self.lamp.sample(now)
-        });
-        let mut moving = yolo.is_some() && self.lamp.active(now);
-        for ((transition, level), target) in self.transitions.iter_mut().zip(&mut self.levels).zip(self.targets) {
-            if immediate { *transition = ScalarTransition::new(target); }
-            *level = transition.sample(now);
-            moving |= transition.active(now);
+    pub(super) fn advance(&mut self, now: f64, immediate: bool, hover: bool, controls: Option<&SessionControls>) -> (bool, bool) {
+        let before = self.levels;
+        let (mut changed, mut moving) = (false, false);
+        for control in SessionControl::ALL {
+            let i = control.index();
+            if hover {
+                if immediate { self.transitions[i] = ScalarTransition::new(self.targets[i]); }
+                self.levels[i] = self.transitions[i].sample(now);
+                moving |= self.transitions[i].active(now);
+            } else { self.retire(control); }
+
+            // Selection outlives hover and remains visible while the action slot is busy.
+            let light = &mut self.lights[i];
+            if let Some(on) = controls.and_then(|c| c.lit(control)) {
+                let previous = light.as_ref().map(SelectionFade::displayed);
+                let (value, active) = light.get_or_insert_default().advance(now, on, immediate || previous.is_none());
+                changed |= previous != Some(value);
+                moving |= active;
+            } else { changed |= light.take().is_some(); }
         }
-        (before != (self.levels, self.lamp_level), moving)
+        (changed || before != self.levels, moving)
+    }
+
+    fn brightness(&self, control: SessionControl, selected: bool, immediate: bool) -> f32 {
+        self.lights[control.index()].as_ref().filter(|_| !immediate)
+            .map_or(if selected { 1. } else { 0. }, SelectionFade::displayed)
     }
 
     pub(super) fn retire(&mut self, control: SessionControl) {
@@ -112,11 +132,7 @@ impl Feedback {
         self.levels[index] = 0.;
     }
 
-    pub(super) fn clear(&mut self) -> bool {
-        let changed = self.levels != [0.; CONTROL_COUNT] || self.lamp_level.is_some();
-        *self = Self::default();
-        changed
-    }
+    pub(super) fn clear(&mut self) { *self = Self::default(); }
 }
 
 // The local Raised layer stays above Composer even under the topbar replay.
@@ -191,7 +207,7 @@ pub(super) fn queue_icon(color: gpui::Rgba) -> impl IntoElement {
     }).w(px(21.)).h(px(15.)).flex_none()
 }
 
-fn subagent_icon(selected: bool, color: gpui::Rgba) -> impl IntoElement {
+fn subagent_icon(glow: f32, color: gpui::Rgba) -> impl IntoElement {
     use gpui::{PathBuilder, canvas, point};
     canvas(|_, _, _| (), move |bounds, _, window, _| {
         let b = projected_icon(bounds);
@@ -210,7 +226,7 @@ fn subagent_icon(selected: bool, color: gpui::Rgba) -> impl IntoElement {
             edges.move_to(top[2]);
             edges.line_to(at(x, y + 4.2));
         }
-        if selected && let Ok(path) = tops.build() { window.paint_path(path, color); }
+        if glow > 0. && let Ok(path) = tops.build() { window.paint_path(path, color.opacity(glow)); }
         if let Ok(path) = edges.build() { window.paint_path(path, color); }
     }).size(px(20.)).flex_none()
 }
@@ -253,10 +269,11 @@ pub(super) fn row(
             .when(forced, |group| group.p(px(2.)).border_1().border_color(ink(forced, FOREGROUND).opacity(0.8)))
             .children(MODES.map(|(control, mode, id, label)| {
                 let enabled = enabled && controls.allows(control);
-                let selected = controls.mode == Some(mode);
+                let selected = controls.lit(control) == Some(true);
                 let level = if enabled { feedback.levels[control.index()] } else { 0. };
                 let generation = generations[control.index()];
-                let color = ink(forced, if selected { mark } else { MUTED });
+                let glow = feedback.brightness(control, selected, immediate);
+                let color = ink(forced, MUTED).blend(ink(forced, mark).opacity(glow));
                 let selected_contrast = forced && selected;
                 let action = StatusAction::Session(control, generation);
                 let hover = hover.clone();
@@ -267,24 +284,24 @@ pub(super) fn row(
                     .when(selected || (immediate && level > 0.), |b| b.font_weight(FontWeight::SEMIBOLD))
                     .when(enabled, |b| b.on_hover(move |over, window, cx| hover(action, *over, window, cx)))
                     .aria_selected(selected)
-                    .accessibility_label(if selected { format!("{label}模式（当前）") } else { format!("{label}模式") })
+                    .accessibility_label(if selected && controls.mode == Some(mode) { format!("{label}模式（当前）") } else { format!("{label}模式") })
                     .map(|b| face(b, 13., level, true, forced, immediate))
                     .child(div().w_full().min_w_0().truncate().text_center().child(label))
             })))
         .child({
-            let selected = controls.yolo == Some(true);
             let control = SessionControl::Yolo;
-            // The lamp indicates confirmed YOLO state even while a setter owns
-            // the action slot. Hover and activation still require admission.
+            let selected = controls.lit(control) == Some(true);
             let show_lamp = enabled && controls.yolo.is_some();
             let enabled = show_lamp && controls.allows(control);
             let level = if enabled { feedback.levels[control.index()] } else { 0. };
             let generation = generations[control.index()];
             let action = StatusAction::Session(control, generation);
             let hover = hover.clone();
-            let target = if selected { 1. } else { 0. };
-            let glow = if !show_lamp { 0. } else if immediate { target } else { feedback.lamp_level.unwrap_or(target) };
-            let label = match controls.yolo { Some(true) => "YOLO 已开启", Some(false) => "YOLO 已关闭", None => "YOLO" };
+            let glow = if show_lamp { feedback.brightness(control, selected, immediate) } else { 0. };
+            let label = match controls.yolo {
+                _ if matches!(controls.switch_preview, Some(SwitchPreview::Yolo(_))) => "YOLO",
+                Some(true) => "YOLO 已开启", Some(false) => "YOLO 已关闭", None => "YOLO",
+            };
             let hint = match (selected, enabled) {
                 (true, true) => "YOLO 已开启 · 点击关闭",
                 (false, true) => "YOLO 已关闭 · 点击开启",
@@ -305,14 +322,16 @@ pub(super) fn row(
         })
         .child({
             let control = SessionControl::Subagents;
-            let selected = controls.subagents == Some(true);
+            let selected = controls.lit(control) == Some(true);
+            let glow = feedback.brightness(control, selected, immediate);
             let enabled = enabled && controls.allows(control);
             let generation = generations[control.index()];
             let action = StatusAction::Session(control, generation);
             let level = if enabled { feedback.levels[control.index()] } else { 0. };
-            let color = ink(forced, if selected { pion_native_dev::theme::SIGNAL_ORANGE } else { 0xbdbdbd })
-                .blend(rgb(0xffffff).opacity(level * if selected { 0.4 } else { 1. }));
+            let color = ink(forced, 0xbdbdbd).blend(ink(forced, pion_native_dev::theme::SIGNAL_ORANGE).opacity(glow))
+                .blend(rgb(0xffffff).opacity(level * (1. - 0.6 * glow)));
             let hint = match (controls.subagents, enabled) {
+                (Some(on), _) if on != selected => "子代理",
                 (Some(true), true) => "关闭子代理并中止当前子任务，主对话继续",
                 (Some(false), true) => "开启子代理 · 共享项目与权限，可能产生额外用量",
                 (Some(true), _) => "子代理已开启",
@@ -327,7 +346,7 @@ pub(super) fn row(
                 .accessibility_label(format!("子代理 · {hint}"))
                 .tooltip(move |_, cx| cx.new(|_| StatusHint(hint.into(), forced)).into())
                 .map(|b| face(b, 12., level, false, forced, immediate))
-                .child(subagent_icon(selected, color.opacity(if forced || controls.subagents.is_some() { 1. } else { 0.55 })))
+                .child(subagent_icon(glow, color.opacity(if forced || controls.subagents.is_some() { 1. } else { 0.55 })))
         })
         .children(VALUES.map(|(control, id, name, width)| {
             let enabled = enabled && controls.allows(control);
@@ -390,21 +409,56 @@ fn short_model(label: &str) -> &str {
 }
 
 #[test]
-fn yolo_lamp_follows_confirmed_state_and_reverses_at_displayed_brightness() {
-    let mut feedback = Feedback::default();
-    feedback.advance(0., false, Some(false));
-    assert!(feedback.advance(0.1, false, Some(true)).1);
-    feedback.advance(0.18, false, Some(true));
-    let mid = feedback.lamp_level.unwrap();
-    assert!(mid > 0. && mid < 1.);
-    feedback.advance(0.20, false, Some(false));
-    assert_eq!(feedback.lamp_level, Some(mid));
-    assert!(!feedback.advance(0.5, false, Some(false)).1);
-    assert_eq!(feedback.lamp_level, Some(0.));
-    assert!(!feedback.advance(0.6, true, Some(true)).1);
-    assert_eq!(feedback.lamp_level, Some(1.));
-    feedback.advance(0.7, false, None);
-    assert_eq!(feedback.lamp_level, None);
+fn switch_preview_fades_before_ack_and_reverses_from_the_displayed_brightness() {
+    for (control, target) in [
+        (SessionControl::Yolo, SwitchPreview::Yolo(true)),
+        (SessionControl::Subagents, SwitchPreview::Subagents(true)),
+        (SessionControl::Plan, SwitchPreview::Plan(true)),
+    ] {
+        let mut feedback = Feedback::default();
+        let mut controls = SessionControls { mode: Some(ConversationMode::Build), yolo: Some(false),
+            subagents: Some(false), ..Default::default() };
+        feedback.advance(0., false, true, Some(&controls));
+        controls.switch_preview = Some(target);
+        assert!(feedback.advance(0.1, false, true, Some(&controls)).1);
+        feedback.advance(0.18, false, false, Some(&controls));
+        let mid = feedback.brightness(control, true, false);
+        assert!((mid - 0.5).abs() < 1e-6);
+        controls.switch_preview = None;
+        feedback.advance(0.20, false, false, Some(&controls));
+        assert_eq!(feedback.brightness(control, false, false), mid);
+        assert!(!feedback.advance(0.5, false, false, Some(&controls)).1);
+        assert_eq!(feedback.brightness(control, false, false), 0.);
+        controls.switch_preview = Some(target);
+        assert!(!feedback.advance(0.6, true, true, Some(&controls)).1);
+        assert_eq!(feedback.brightness(control, true, false), 1.);
+        feedback.advance(0.7, false, true, None);
+        assert!(feedback.lights[control.index()].is_none());
+    }
+}
+
+#[test]
+fn switch_preview_keeps_the_curve_on_success_and_drops_it_on_reselection() {
+    let mut chat = super::ChatView::default();
+    chat.set_route(false, "a");
+    let off = SessionControls { revision: 1, yolo: Some(false), can_yolo: true, ..Default::default() };
+    let brightness = |chat: &super::ChatView| chat.session_feedback.brightness(SessionControl::Yolo, false, false);
+    chat.set_session_controls("a", off.clone());
+    chat.advance_session_feedback(0., false, false);
+    chat.set_session_controls("a", SessionControls {
+        switch_preview: Some(SwitchPreview::Yolo(true)), can_yolo: false, ..off.clone()
+    });
+    chat.advance_session_feedback(0.1, false, false);
+    chat.advance_session_feedback(0.18, false, false);
+    assert!((brightness(&chat) - 0.5).abs() < 1e-6);
+    chat.set_session_controls("a", SessionControls { yolo: Some(true), ..off.clone() });
+    chat.advance_session_feedback(0.22, false, false);
+    assert!(brightness(&chat) > 0.5 && brightness(&chat) < 1.);
+    assert!(!chat.advance_session_feedback(0.27, false, false).1);
+    assert_eq!(brightness(&chat), 1.);
+    chat.set_session_controls("a", SessionControls { revision: 3, ..off });
+    assert!(!chat.advance_session_feedback(0.28, false, false).1);
+    assert_eq!(brightness(&chat), 0.);
 }
 
 #[test]

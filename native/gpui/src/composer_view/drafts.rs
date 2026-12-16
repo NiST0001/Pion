@@ -164,6 +164,7 @@ impl MainView {
                 return false;
             }
             let revision = next_revision(&view.revision_clock);
+            view.editor.end_recall();
             view.editor.media = next.clone();
             view.editor.revision.set(revision);
             cx.notify();
@@ -309,6 +310,7 @@ impl MainView {
             let active = view.editor.input.clone();
             let slot = view.backend_slot_mut(route)?;
             if slot.has_preedit(window, cx) { return None; }
+            slot.settle_recalled_draft(sent);
             let current = slot.receipt(cx);
             let remainder = current.accepted_remainder(sent);
             if remainder == current { return Some(current); }
@@ -317,6 +319,7 @@ impl MainView {
             media.references.retain(|item| remainder.reference_ids.contains(&item.id));
             if remainder.text == current.text {
                 // Keep caret/undo/selection and every user character intact.
+                slot.end_recall();
                 slot.media = media;
                 slot.image_tokens.borrow_mut().clear();
                 slot.revision.set(next_revision(&clock));

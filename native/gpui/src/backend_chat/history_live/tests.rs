@@ -358,6 +358,40 @@ fn zero_suffix_reuses_published_text_with_known_sdk_and_inflight_hydration() {
 }
 
 #[test]
+fn reselect_rebinds_an_applied_replay_without_rebuilding_the_window() {
+    let mut h = HistoryLive::new_windowed(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    let snapshot = state(1, json!([{"type":"message_start","message":{
+        "role":"assistant","content":"draft","_pionLiveMessageId":"reply"}}]));
+    h.domain_state(1, 1, &snapshot).unwrap();
+    let read = h.begin(HistoryAction::Latest, 1).unwrap();
+    assert!(h.receive_preserving(page(&read, 0, 1, 1, json!([])), None));
+    let rows = h.entries().as_ptr();
+    h.set_active(false);
+    h.activate(1, 3).unwrap();
+    let back = h.begin(HistoryAction::RefreshTail { entry_id: "e0".into() }, 2).unwrap();
+    let mut work = h.take_response_work();
+    assert_eq!(h.domain_state(1, 3, &snapshot).unwrap(), LiveOutcome::default());
+    assert!(h.showing_retained_page());
+    assert_eq!(h.entries().as_ptr(), rows);
+    let mut receipt = page(&back, 0, 0, 1, json!([]));
+    receipt.result = Ok(json!({"target":back.params["target"],"sourceRevision":"source",
+        "retainedWindow":{"total":1,"leafId":"leaf"}}));
+    let (accepted, commit) = work.receive_work(receipt, None);
+    assert!(accepted && work.live_changed_since(&h));
+    h.take_rebase_work()(&mut work, &commit.unwrap());
+    drop(work.keep_latest_live(&mut h));
+    assert_eq!(work.entries().as_ptr(), rows);
+    assert_eq!(work.completed_read_ticket(), Some(back.ticket));
+    let delta = event(2, json!({"type":"message_update","_pionLiveMessageId":"reply",
+        "assistantMessageEvent":{"type":"text_delta","delta":" continued"}}));
+    assert!(work.domain_event(1, 1, &delta).is_err());
+    work.domain_event(1, 3, &delta).unwrap();
+    assert_eq!(work.entries().last().unwrap().text, "draft continued");
+}
+
+#[test]
 fn reselect_confirms_the_cached_branch_and_joins_current_live_rows() {
     let mut h = HistoryLive::new_windowed(HistoryTarget {
         cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
@@ -686,6 +720,46 @@ fn tool_groups_follow_the_assistant_through_live_history_and_empty_final() {
     ]);
     assert!(h.receive_preserving(response, None));
     assert!(h.tool_activity_groups().is_empty());
+}
+
+#[test]
+fn ask_user_keeps_one_pair_across_tool_start_final_and_history_refresh() {
+    let mut h = HistoryLive::new_windowed(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    h.domain_state(1, 1, &state(0, json!([]))).unwrap();
+    let input = json!({"version":1,"parameters":"选哪个平台？"});
+    let output = json!({"version":1,"text":"Linux\n和 macOS","omitted":false});
+    let mut call = json!({"type":"toolCall","id":"q","name":"oneiron_ask_user"});
+    h.domain_event(1, 1, &event(1, json!({"type":"message_end","message":{
+        "role":"assistant","_pionLiveMessageId":"message","_pionEntryInputId":"input","content":[call]}}))).unwrap();
+    h.domain_event(1, 1, &event(2, json!({"type":"tool_execution_start","toolCallId":"q",
+        "toolName":"oneiron_ask_user","_pionToolInput":input}))).unwrap();
+    let group = &h.tool_activity_groups()[0];
+    let key = group.assistant_key;
+    assert_eq!(group.calls[0].parameters.as_deref(), Some("选哪个平台？"));
+    assert!(group.calls[0].summary.is_none());
+    h.domain_event(1, 1, &event(3, json!({"type":"tool_execution_end","toolCallId":"q","toolName":"oneiron_ask_user",
+        "isError":false,"_pionToolSummary":"已回答","_pionToolOutput":output}))).unwrap();
+    let check = |h: &HistoryLive| {
+        let [group] = h.tool_activity_groups() else { panic!("one assistant") };
+        let [call] = group.calls.as_slice() else { panic!("one question") };
+        assert_eq!(group.assistant_key, key);
+        assert_eq!(call.parameters.as_deref(), Some("选哪个平台？"));
+        assert_eq!(call.summary.as_deref(), Some("Linux\n和 macOS"));
+    };
+    check(&h);
+    call["_pionToolInput"] = input;
+    let req = h.begin(HistoryAction::Latest, 1).unwrap();
+    let mut response = page(&req, 0, 2, 2, json!([{"position":0,"entryId":"a","inputId":"input"}]));
+    response.result.as_mut().unwrap()["page"]["entries"] = json!([
+        {"type":"message","id":"a","message":{"role":"assistant","stopReason":"toolUse","content":[call]}},
+        {"type":"message","id":"r","message":{"role":"toolResult","toolCallId":"q","toolName":"oneiron_ask_user",
+            "content":[],"isError":false,"_pionToolSummary":"已回答","_pionToolOutput":output}}
+    ]);
+    assert!(h.receive_preserving(response, None));
+    check(&h);
+    assert_eq!(h.tool_activity_groups()[0].calls[0].result_entry_id.as_deref(), Some("r"));
 }
 
 #[test]

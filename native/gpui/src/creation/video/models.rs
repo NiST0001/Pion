@@ -173,7 +173,7 @@ impl CreationPanel {
                 if shorter.is_some() || longer.is_some() { body = body.child(times); }
             }
             let seconds = self.sequence().map(|s| (duration(t) as f64 / fps(s)).round().to_string()).unwrap_or_default();
-            body = body.child(self.model_options(spec, t, &seconds, window, cx));
+            body = body.child(self.model_options(spec, t, &seconds, None, window, cx));
         }
         let cli = providers::clip(t) == providers::JIMENG;
         if cli && !spec["resolutions"].is_array() {

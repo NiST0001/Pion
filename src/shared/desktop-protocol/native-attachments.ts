@@ -1,5 +1,5 @@
 import { parseDesktopJson } from './handshake'
-import { nativeConversationTarget, type NativeConversationTarget } from './native-conversation'
+import { nativeConversationTarget, type NativeConversationTarget, type NativeExistingConversationTarget } from './native-conversation'
 
 /** Same extension/MIME pairs as the desktop composer's image file inputs. */
 export const NATIVE_ATTACHMENT_IMAGE_TYPES = Object.freeze({
@@ -33,6 +33,7 @@ export interface NativeAttachmentReceipt {
 }
 export interface NativeAttachmentParameters {
   'attachments.prepare': { target: NativeConversationTarget; path: string }
+  'attachments.recall': { target: NativeExistingConversationTarget; entryId: string }
   'attachments.importClipboard': { target: NativeConversationTarget; transfer: NativeClipboardImageTransfer }
   'attachments.release': { target: NativeConversationTarget; ids: string[] }
 }
@@ -60,13 +61,19 @@ export function parseNativeAttachmentParams<M extends NativeAttachmentMethod>(me
 }
 export function validateNativeAttachmentParams<M extends NativeAttachmentMethod>(method: M, p: unknown): NativeAttachmentParameters[M] {
   const key = method === 'attachments.prepare' ? 'path' : method === 'attachments.importClipboard' ? 'transfer'
-    : method === 'attachments.release' ? 'ids' : null
+    : method === 'attachments.release' ? 'ids' : method === 'attachments.recall' ? 'entryId' : null
   if (!key || !p || typeof p !== 'object' || Array.isArray(p)
     || !Object.hasOwn(p, 'target') || !Object.hasOwn(p, key)) {
     throw new Error('Invalid native attachment parameters')
   }
   const record = p as Record<string, unknown>
   const target = nativeConversationTarget(record.target)
+  if (key === 'entryId') {
+    if (!target.sessionPath || !target.sessionId || typeof record.entryId !== 'string' || !record.entryId || record.entryId.includes('\0')) {
+      throw new Error('Invalid native attachment entry')
+    }
+    return { target, entryId: record.entryId } as NativeAttachmentParameters[M]
+  }
   if (key === 'path') {
     if (typeof record.path !== 'string' || record.path.length < 1
       || record.path.includes('\0') || !nativeAttachmentMimeType(record.path)) throw new Error('Invalid native attachment path')

@@ -109,7 +109,7 @@ mod chat_wave;
 use chat_wave::{StageCenters, WaveFrame, WaveMotion};
 mod status_disclosure;
 use status_disclosure::Disclosure;
-use crate::backend_interactions::{CommandDrawer, PickerSurface};
+use crate::backend_interactions::{CommandDrawer, DrawerPage, DrawerPresentation, QueueDrawer};
 pub(crate) use status_disclosure::StatusSpace;
 use crate::controls::{ControlIcon, SmoothScrollHandle, paint_icon};
 mod status_hover;
@@ -141,6 +141,7 @@ pub struct SessionControls {
     pub can_yolo: bool,
     pub subagents: Option<bool>,
     pub can_subagents: bool,
+    pub(crate) switch_preview: Option<crate::backend_chat::SwitchPreview>,
     pub context: crate::run_metrics::Occupancy,
     pub phase: crate::backend_chat::RunPhase,
     pub last_reply_at: Option<Instant>,
@@ -268,7 +269,7 @@ fn status_delta(previous: Option<f64>, now: f64) -> f64 {
 
 /// The chevron follows pending commands. Explicit page choices share the same disclosure.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum DetailPage { #[default] Auto, Activity, Queue }
+pub(crate) enum DetailPage { #[default] Auto, Activity, Queue }
 
 #[derive(Default)]
 struct RouteView {
@@ -280,7 +281,8 @@ struct RouteView {
     transcript: ScrollHandle,
     detail: ScrollHandle,
     activity_scroll: Option<SmoothScrollHandle>,
-    command_scroll: ScrollHandle,
+    queue_scroll: SmoothScrollHandle,
+    command_scroll: SmoothScrollHandle,
     record_scroll: ScrollHandle,
     focus: session_activity_view::ActivityFocus,
     toggle_focus: Option<gpui::FocusHandle>,
@@ -446,11 +448,15 @@ fn split_backend_activity(rows: &mut Vec<BackendRow>, notes: &HashMap<u64, Backe
     for read in 0..rows.len() {
         let row = &mut rows[read];
         if row.tool_group.is_some() || row.reasoning_summary.is_some() {
+            let tool_group = row.tool_group.take();
+            // Share the question with the transcript. Disclosure state belongs
+            // only to the drawer's copy, reconciled after this split.
+            row.tool_group = tool_group.as_ref().filter(|g| g.has_questions()).cloned();
             activities.push(BackendRow { user: false, text: String::new(), latest_page: row.latest_page,
                 render_key: row.render_key, sdk_id: None, message_time: None, turn_time: None,
-                turn_files: None, user_images: None, tool_group: row.tool_group.take(),
+                turn_files: None, user_images: None, tool_group,
                 reasoning_summary: row.reasoning_summary.take() });
-            if !row.user && row.text.is_empty() && row.user_images.is_none()
+            if !row.user && !row.has_body() && row.user_images.is_none()
                 && row.render_key.and_then(|key| notes.get(&key)).is_none()
             {
                 // Timing and #99 were assigned on the full timeline. Move
@@ -474,6 +480,13 @@ fn split_backend_activity(rows: &mut Vec<BackendRow>, notes: &HashMap<u64, Backe
 }
 
 impl BackendRow {
+    // After the activity split, only inline questions retain their group.
+    fn has_body(&self) -> bool { !self.text.is_empty() || self.tool_group.is_some() }
+
+    fn same_body(&self, other: &Self) -> bool {
+        self.user == other.user && self.text == other.text && self.tool_group == other.tool_group
+    }
+
     fn merge_key(&self) -> Option<MergeRowKey> {
         self.render_key.map(MergeRowKey::Message)
     }
@@ -1003,6 +1016,9 @@ impl ChatView {
 
     pub(super) fn set_session_controls(&mut self, route: &str, controls: SessionControls) -> bool {
         if !self.on_route(false, route) || self.session_controls.as_ref() == Some(&controls) { return false; }
+        if self.session_controls.as_ref().is_none_or(|old| old.revision != controls.revision) {
+            self.session_feedback.clear();
+        }
         for control in SessionControl::ALL {
             let same = self.session_controls.as_ref().is_some_and(|old| {
                 old.revision == controls.revision && old.allows(control) == controls.allows(control)
@@ -1052,10 +1068,8 @@ impl ChatView {
         true
     }
 
-    pub(super) fn advance_session_hover(&mut self, now: f64, admitted: bool, immediate: bool) -> (bool, bool) {
-        if admitted {
-            self.session_feedback.advance(now, immediate, self.session_controls.as_ref().and_then(|c| c.yolo))
-        } else { (self.session_feedback.clear(), false) }
+    pub(super) fn advance_session_feedback(&mut self, now: f64, hover: bool, immediate: bool) -> (bool, bool) {
+        self.session_feedback.advance(now, immediate, hover, self.session_controls.as_ref())
     }
 
     pub(super) fn set_queue_slot(&mut self, slot: gpui::Entity<crate::backend_interactions::InteractionPanel>) {
@@ -1079,7 +1093,7 @@ impl ChatView {
         self.views.get(&(self.bot_mode, self.route.clone())).map_or(DetailPage::Auto, |v| v.detail_page)
     }
 
-    pub(super) fn queue_selected(&self) -> bool { self.detail_page() == DetailPage::Queue }
+    pub(super) fn queue_selected(&self) -> bool { self.persistent_detail_requested() && self.detail_page() == DetailPage::Queue }
 
     pub(super) fn command_page_requested(&self) -> bool {
         self.backend_drawer_requested(false) && self.detail_page() == DetailPage::Auto
@@ -1095,10 +1109,6 @@ impl ChatView {
                 && (!fully_open || view.disclosure.amount == 1.))
     }
 
-    pub(super) fn command_scroll(&mut self) -> ScrollHandle {
-        self.view().command_scroll.clone()
-    }
-
     pub(super) fn command_drawer_present(&self, cx: &App) -> bool {
         !self.bot_mode && self.backend.is_some() && self.queue_slot.as_ref()
             .is_some_and(|panel| CommandDrawer::present(panel, cx))
@@ -1106,14 +1116,15 @@ impl ChatView {
     }
 
     pub(super) fn open_command_drawer(&mut self, route: &str, cx: &mut App) -> bool {
-        if route.is_empty() || !self.on_route(false, route) || self.backend.is_none() || self.queue_slot.is_none() {
-            return false;
-        }
+        let Some(panel) = self.queue_slot.clone() else { return false; };
+        if route.is_empty() || !self.on_route(false, route) || self.backend.is_none() { return false; }
         self.retire_drawer_actions(cx);
         self.activity_generation = self.activity_generation.wrapping_add(1);
         let immediate = self.status_immediate;
+        let resume_picker = self.persistent_detail_requested() && panel.read(cx).model_search(route).is_some();
         let view = self.view();
-        view.command_scroll = ScrollHandle::new();
+        if !resume_picker { view.command_scroll = SmoothScrollHandle::default(); }
+        panel.update(cx, |panel, _| panel.bind_picker_scroll(view.command_scroll.clone()));
         view.detail_page = DetailPage::Auto;
         view.detail_requested = true;
         view.slash_detail = false;
@@ -1124,7 +1135,7 @@ impl ChatView {
 
     pub(super) fn retire_drawer_actions(&self, cx: &mut App) {
         if let Some(slot) = &self.queue_slot {
-            crate::backend_interactions::QueueDrawer::retire(slot, cx);
+            QueueDrawer::retire(slot, cx);
             CommandDrawer::retire(slot, cx);
         }
     }

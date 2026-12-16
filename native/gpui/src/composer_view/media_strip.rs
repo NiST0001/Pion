@@ -188,8 +188,8 @@ impl MainView {
                     chip.child(button.child(remove_mark(gain, ink)))
                 } else if let Some(thumbnail) = image.clone() {
                     // Leave the 46 × 44 hit slot in place. The crop fills the chip up to a 2 px inset.
-                    chip.child(button.relative().child(gpui::img(thumbnail).absolute().left(px(-1.)).top(px(-2.))
-                        .size(px(48.)).rounded(px(10.)).object_fit(gpui::ObjectFit::Cover)))
+                    chip.child(button.relative().child(crate::controls::media_thumbnail(thumbnail)
+                        .absolute().left(px(-1.)).top(px(-2.))))
                 } else {
                     chip.child(button.text_size(px(28.)).text_color(ink).child(if i < media.attachments.len() { "▧" } else { "▤" }))
                 };

@@ -75,7 +75,7 @@ function literal(text: string): string {
   return `'${text.replaceAll("'", "'\\''")}'`.replace(/[\\'[\],;]/g, '\\$&')
 }
 
-export function captionFilters(sequence: Sequence, frame?: number): string[] {
+export function captionFilters(sequence: Sequence, frame?: number, first = 0): string[] {
   const filters: string[] = []
   let active: { end: number; bottom: number; top: number }[] = []
   for (const cue of (sequence.captions ?? []).toSorted((a, b) => a.start - b.start)) {
@@ -93,8 +93,8 @@ export function captionFilters(sequence: Sequence, frame?: number): string[] {
     let bottom = 0, i = 0
     while (i < active.length && bottom + height > active[i].bottom) bottom = active[i++].top
     active.splice(i, 0, { end, bottom, top: bottom + height })
-    if (frame !== undefined && frame >= end) continue
-    const enable = frame === undefined ? `:enable='between(n,${start},${end - 1})'` : ''
+    if ((frame ?? first) >= end) continue
+    const enable = frame === undefined ? `:enable='between(n,${start - first},${end - 1 - first})'` : ''
     filters.push(`drawtext=font=Noto Sans CJK SC:expansion=none:text=${literal(text)}:fontsize=${size}:fontcolor=${color}` +
       `:borderw=${Math.max(1, Math.round(size / 16))}:bordercolor=black:x=(w-text_w)/2:y=h*0.93-text_h-${bottom}${enable}`)
   }

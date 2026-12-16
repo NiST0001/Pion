@@ -70,12 +70,19 @@ impl BusinessPanelState {
         if self.scope != scope { self.revision = self.revision.saturating_add(1); self.scope = scope; }
     }
     pub fn busy(&self) -> bool { !self.pending.is_empty() }
+    fn current(&self, pending: &Pending) -> bool {
+        self.scope.active && pending.scope == self.scope && pending.revision == self.revision
+    }
+    /// Show the requested choice while the matching settings write is in flight.
+    pub(crate) fn pending_args(&self, operation: &str) -> Option<&Value> {
+        let pending = self.pending.values().next()?;
+        (pending.operation == operation && self.current(pending)).then(|| &pending.params["args"])
+    }
     /// Recheck the original intent at the actual transport boundary, including
     /// hide/reopen ABA that returns to an otherwise identical scope.
     pub fn can_dispatch(&self, request: &BusinessRequest) -> bool {
-        request.method == AgentMethod::BusinessRequest && self.scope.active
-            && self.pending.get(&request.ticket).is_some_and(|p| p.scope == self.scope
-                && p.revision == self.revision && p.params == request.params)
+        request.method == AgentMethod::BusinessRequest
+            && self.pending.get(&request.ticket).is_some_and(|p| self.current(p) && p.params == request.params)
     }
     pub fn request(&mut self, operation: &str, args: Value) -> Option<BusinessRequest> {
         if self.busy() || !self.scope.active || self.scope.epoch == 0 || (self.scope.target.is_some() && self.scope.selection == 0) || self.revision >= MAX { return None; }
@@ -90,7 +97,7 @@ impl BusinessPanelState {
         let p = self.pending.get(&response.ticket)?;
         if p.scope.epoch != response.connection_epoch || response.method != AgentMethod::BusinessRequest { return None; }
         let p = self.pending.remove(&response.ticket)?;
-        let current = p.scope == self.scope && self.scope.active && p.revision == self.revision;
+        let current = self.current(&p);
         let value = match &response.result { Ok(value) => value, Err(_) => return Some(BusinessReply { operation: p.operation, payload: Value::Null, current, error: true }) };
         let payload = value.get("payload").cloned();
         let error = payload.is_none();

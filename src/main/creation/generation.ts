@@ -6,6 +6,7 @@ import { resolveCodexImageRequestModel, resolveCodexImageRequestQuality, resolve
   validateImageReferencePaths } from '../../shared/image-generation'
 import { inspectGeneratedPng, validateImagePrompt } from '../agent/codex-image-transport'
 import { importAssets, original } from './assets'
+import { defaultCanvas, resultFolder, videoFolder } from './folders'
 import { prepareVisual, runVisual } from './providers'
 import { evoRequest } from './providers/evolink/request'
 import { resolveGenerationInput } from './entities'
@@ -62,7 +63,7 @@ async function recipe(open: OpenProject, source: Source, preview = false): Promi
     } else {
       const { renderAnimatic } = await import('./render')
       const file = await renderAnimatic(open, sequenceId, trackId)
-      storyboard = (await importAssets(open, [file]))[0]
+      storyboard = (await importAssets(open, [file], videoFolder(sequenceId)))[0]
     }
     input.assetIds = [storyboard.id, ...extras]
   }
@@ -151,10 +152,16 @@ async function indexCodex(open: OpenProject, job: Job): Promise<Asset> {
   return asset
 }
 
-function finish(open: OpenProject, job: Job, asset: Asset) {
+function finish(open: OpenProject, job: Job, assets: Asset[]) {
+  const [asset] = assets
+  const folder = resultFolder(open.project, job)
+  for (const item of assets) {
+    item.jobId = job.id
+    if (folder) item.folderId = folder
+  }
   job.status = 'done'
   job.outputId = asset.id
-  asset.jobId = job.id
+  if (assets.length > 1) job.outputIds = assets.map(item => item.id)
   delete job.error
   const { sequenceId, trackId } = job.input
   if (!sequenceId || !trackId) return
@@ -184,11 +191,7 @@ async function importResult(open: OpenProject, job: Job, files: string[]) {
     for (const asset of assets) await unlink(join(dirname(open.entry.file), asset.path))
     throw new Error('导入的文件类型与原任务不符')
   }
-  if (assets.length > 1) {
-    job.outputIds = assets.map(asset => asset.id)
-    for (const asset of assets) asset.jobId = job.id
-  }
-  finish(open, job, assets[0])
+  finish(open, job, assets)
 }
 
 async function execute(open: OpenProject, job: Job, action: 'confirm' | 'status', agentDir: string, guard: CreationGuard) {
@@ -198,7 +201,7 @@ async function execute(open: OpenProject, job: Job, action: 'confirm' | 'status'
       const { runCodex } = await import('./providers/codex')
       await runCodex(view, job, agentDir, guard)
     }
-    try { finish(open, job, await indexCodex(open, job)) }
+    try { finish(open, job, [await indexCodex(open, job)]) }
     catch {
       job.status = 'unknown'
       job.error = `请核对 assets/${job.id}.png，Codex 未提供远端进度查询；生成可能已消耗额度。`
@@ -232,6 +235,7 @@ export async function runGeneration(projects: CreationProjects, open: OpenProjec
     if (origin !== 'window') throw new Error('请在创作窗口编排音频节点')
     const job = await prepare(open, nodeSource(open, args.nodeId, true), origin)
     job.nodeId = String(args.nodeId)
+    job.canvasId = findNode(project, args.nodeId).canvasId ?? defaultCanvas.id
     guard()
     open.project.jobs.push(job)
     return projects.checkpoint(open)
@@ -259,13 +263,17 @@ export async function runGeneration(projects: CreationProjects, open: OpenProjec
     return projects.checkpoint(open)
   }
   if (op !== 'generate.confirm' && op !== 'generate.cancel' && op !== 'generate.status') throw new Error('未知生成操作')
-  // Confirm a saved clip or visual node at the reviewed project revision.
-  // Its first persisted job is the same pre-dispatch receipt as a queued job.
-  const direct = op === 'generate.confirm' && (args.trackId !== undefined || args.nodeId !== undefined)
+  // Direct submissions first persist the pre-dispatch receipt, never an intermediate draft.
+  const image = args.image as Source | undefined
+  const direct = op === 'generate.confirm' && (image !== undefined || args.trackId !== undefined || args.nodeId !== undefined)
   let ids = args.ids
   if (direct) {
-    const job = await prepare(open, visualSource(open, args), origin)
-    if (args.nodeId !== undefined) job.nodeId = String(args.nodeId)
+    if (image !== undefined && image?.kind !== 'image') throw new Error('图像页只生成图片')
+    const job = await prepare(open, image ?? visualSource(open, args), origin)
+    if (args.nodeId !== undefined) {
+      job.nodeId = String(args.nodeId)
+      job.canvasId = findNode(project, args.nodeId).canvasId ?? defaultCanvas.id
+    }
     open.project.jobs.push(job)
     ids = [job.id]
   }

@@ -1,4 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import type { CreationNode, CreationProject, MediaKind, NodeFolder } from '../../shared/creation'
+import { canvasFolder, defaultCanvas, linkAsset } from './folders'
+
+const canvasOf = (item: Item) => item.canvasId ?? defaultCanvas.id
 
 export function findNode(project: CreationProject, id: unknown) {
   const node = project.nodes?.find(n => n.id === id)
@@ -29,6 +33,7 @@ export function nodeInputs(project: CreationProject, node: CreationNode) {
 }
 
 function connect(nodes: CreationNode[], target: CreationNode, source: CreationNode) {
+  if (canvasOf(source) !== canvasOf(target)) throw new Error('请选择同一画布的节点')
   if (target.inputs.includes(source.id)) throw new Error('这两个节点已连接')
   if (target.kind === 'image' && source.kind !== 'image') throw new Error('图像节点接收图像参考')
   if (target.kind === 'audio' && source.kind === 'image') throw new Error('音频节点接收音频或有声视频')
@@ -54,11 +59,53 @@ function place(item: Item, parent: string | undefined, items: Map<string, Item>)
   for (let id = parent; id;) {
     if (id === item.id) throw new Error('文件夹无法移入自身或其子文件夹')
     const folder = items.get(id)
-    if (folder?.kind !== 'folder') throw new Error('请重新选择文件夹')
+    if (folder?.kind !== 'folder' || canvasOf(folder) !== canvasOf(item)) throw new Error('请选择同一画布的文件夹')
     id = folder.folderId
   }
   if (parent) item.folderId = parent
   else delete item.folderId
+}
+
+function editCanvas(project: CreationProject, { op, id, name, from }: Edit, items: Map<string, Item>) {
+  const canvases = project.nodeCanvases ??= [{ ...defaultCanvas }]
+  const index = canvases.findIndex(c => c.id === id)
+  if (op === 'canvas.add') {
+    if (!id || index >= 0) throw new Error('画布编号重复')
+    if (from !== undefined && !canvases.some(c => c.id === from)) throw new Error('请重新选择画布')
+    canvases.push({ id, name: displayName(name) })
+    if (from === undefined) return
+    const folder = canvasFolder(from)
+    for (const asset of project.assets) {
+      if (asset.folderId === folder || asset.links?.includes(folder)) linkAsset(asset, canvasFolder(id))
+    }
+    // Allocate all identities first: folder parents and upstream inputs can appear in any order.
+    const source = [...items.values()].filter(item => canvasOf(item) === from)
+    const ids = new Map(source.map(item => [item.id, randomUUID()]))
+    for (const item of source) {
+      const copy = structuredClone(item)
+      copy.canvasId = id
+      copy.id = ids.get(item.id)!
+      if (item.folderId) copy.folderId = ids.get(item.folderId)
+      if (copy.kind === 'folder') (project.nodeFolders ??= []).push(copy)
+      else {
+        delete copy.audioOutputs
+        copy.inputs = copy.inputs.map(key => ids.get(key)!)
+        project.nodes!.push(copy)
+      }
+      items.set(copy.id, copy)
+    }
+    return
+  }
+  if (index < 0) throw new Error('请重新选择画布')
+  if (op === 'canvas.rename') {
+    canvases[index].name = displayName(name)
+    return
+  }
+  canvases.splice(index, 1)
+  if (!canvases.length) canvases.push({ id: randomUUID(), name: defaultCanvas.name })
+  for (const [key, item] of items) if (canvasOf(item) === id) items.delete(key)
+  project.nodes = project.nodes!.filter(n => items.has(n.id))
+  if (project.nodeFolders) project.nodeFolders = project.nodeFolders.filter(f => items.has(f.id))
 }
 
 const defaults: Record<MediaKind, CreationNode['settings']> = {
@@ -68,12 +115,20 @@ const defaults: Record<MediaKind, CreationNode['settings']> = {
 // One gesture, including any committed text preceding it, is one project edit.
 export function editNodes(project: CreationProject, edits: unknown) {
   if (!Array.isArray(edits) || !edits.length) throw new Error('请选择节点操作')
-  const nodes = project.nodes ??= []
-  const folders = project.nodeFolders ?? []
-  const items = new Map<string, Item>([...nodes, ...folders].map(item => [item.id, item]))
+  project.nodes ??= []
+  const items = new Map<string, Item>([...project.nodes, ...(project.nodeFolders ?? [])].map(item => [item.id, item]))
   for (const edit of edits as Edit[]) {
     const { op, id, kind, x, y } = edit
+    if (op === 'canvas.add' || op === 'canvas.rename' || op === 'canvas.remove') {
+      editCanvas(project, edit, items)
+      continue
+    }
+    const nodes = project.nodes
+    const folders = project.nodeFolders ?? []
     if (op === 'add') {
+      const canvases = project.nodeCanvases ?? [defaultCanvas]
+      const canvasId = edit.canvasId ?? canvases[0].id
+      if (!canvases.some(c => c.id === canvasId)) throw new Error('请重新选择画布')
       if (!id || items.has(id)) throw new Error('节点编号重复')
       if (typeof x !== 'number' || typeof y !== 'number') throw new Error('请选择节点位置')
       let item: Item
@@ -87,6 +142,7 @@ export function editNodes(project: CreationProject, edits: unknown) {
         if (edit.name !== undefined) item.name = displayName(edit.name)
         nodes.push(item)
       }
+      if (canvasId !== defaultCanvas.id) item.canvasId = canvasId
       place(item, edit.folderId, items)
       items.set(id, item)
       continue
@@ -97,6 +153,7 @@ export function editNodes(project: CreationProject, edits: unknown) {
       case 'move':
         if (typeof x !== 'number' || typeof y !== 'number') throw new Error('请选择节点位置')
         Object.assign(node, { x, y })
+        if (edit.width !== undefined && edit.height !== undefined) Object.assign(node, { width: edit.width, height: edit.height })
         break
       case 'remove':
         items.delete(id)

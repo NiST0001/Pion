@@ -1,5 +1,6 @@
 # dependencies
 node_modules/
+/runtime-assets/
 
 # Local design originals and media previews
 /art/

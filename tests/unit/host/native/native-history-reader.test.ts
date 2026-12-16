@@ -83,6 +83,34 @@ afterEach(async () => {
 })
 
 describe('NativeHistoryReader ordinary Node source', () => {
+  it('includes linked ask-user answers in the initial window, including saved legacy calls', async () => {
+    const question = '选择平台？'
+    const answer = 'Linux\n' + '完整🙂'.repeat(3000)
+    const messages = [
+      { role: 'user', content: '开始' },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'q1', name: 'oneiron_ask_user', arguments: { question, options: ['Linux', '未选择'] } }] },
+      { role: 'toolResult', toolCallId: 'q1', toolName: 'oneiron_ask_user', isError: false,
+        content: [{ type: 'text', text: JSON.stringify({ question, answer }) }], details: { status: 'answered', question, answer, extra: 'drop-me' } },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'q2', name: 'pion_ask_user', arguments: { question } }] },
+      { role: 'toolResult', toolCallId: 'q2', toolName: 'pion_ask_user', isError: false,
+        content: [{ type: 'text', text: JSON.stringify({ question, answer: 'macOS' }) }] }
+    ]
+    const branch = messages.map((message, i) => ({ type: 'message', id: 'id' + i, parentId: i ? 'id' + (i - 1) : null,
+      timestamp: header.timestamp, message: { ...message, timestamp: i } })) as unknown as NativeHistorySourceSnapshot['branch']
+    const reader = new NativeHistoryReader('/unused', async () => ({ sessionId: header.id, entries: branch, branch,
+      leafId: 'id4', sourceRevision: 'qa', immutableEntries: true as const }))
+    readers.push(reader)
+    const page = requireHistoryPage(await reader.page({ target, windowed: true, before: null, limit: 80, sourceRevision: null },
+      () => {}, { assertSelected() {} }))
+    const encoded = encodedHistoryPages.get(page)!.plain
+    const rows = JSON.parse(encoded).page.entries
+    expect(rows[1].message.content[0]._pionToolInput.parameters).toBe(question)
+    expect(rows[2].message._pionToolOutput).toEqual({ version: 1, text: answer, omitted: false })
+    expect(rows[3].message.content[0]).toMatchObject({ name: 'pion_ask_user', _pionToolInput: { parameters: question } })
+    expect(rows[4].message._pionToolOutput.text).toBe('macOS')
+    expect(encoded).not.toMatch(/drop-me|未选择|details/)
+  })
+
   it('defers full ancestry, tool output and tool pixels until their window or disclosure is requested', async () => {
     const image = Buffer.from(await encodeNativePreviewPng({ width: 1, height: 1, rgba: Uint8Array.of(7, 6, 5, 255) })).toString('base64')
     const output = 'tool-output-'.repeat(100000)
@@ -154,6 +182,37 @@ describe('NativeHistoryReader ordinary Node source', () => {
     const page = requireHistoryPage(await reader.page({ ...params, cachedRevision: 'previous' }, () => {}))
     expect(page.page.entries.map(row => row.id)).toEqual([source.leafId])
     await expect(reader.page(params, () => { throw new Error('retired') })).rejects.toThrow()
+  })
+
+  it('reuses immutable indexes across A → B → A after checking the source, with fresh selection receipts', async () => {
+    const a = { ...snapshot(), immutableEntries: true as const }
+    const b = { ...a, sessionId: 'b' }
+    const other = { ...target, sessionPath: '/other.jsonl', sessionId: 'b', selectionRevision: 2 }
+    const back = { ...target, selectionRevision: 3 }
+    const source = vi.fn(async (path: string) => path === target.sessionPath ? a : b)
+    const reader = new NativeHistoryReader('/unused', source)
+    readers.push(reader)
+    const ancestry = vi.spyOn(turnProjection, 'scanHistoryBranch')
+    const tools = vi.spyOn(toolProjection, 'scanHistoryTools')
+    const read = (selection: typeof target, cachedRevision?: string) => {
+      reader.selectSdkSource(selection)
+      return reader.page({ target: selection, windowed: true, before: null, limit: 80, sourceRevision: null,
+        liveProbes: ['sdk:' + a.leafId], cachedRevision }, () => {})
+    }
+    try {
+      await read(target)
+      await read(other)
+      expect(await read(back, a.sourceRevision)).toMatchObject({ target: back, retainedWindow: { total: 1 },
+        liveMatches: [{ entryId: a.leafId, position: 0 }] })
+      await read(back)
+      expect(source).toHaveBeenCalledTimes(4)
+      expect(ancestry).toHaveBeenCalledTimes(2)
+      expect(tools).toHaveBeenCalledTimes(2)
+      source.mockResolvedValueOnce({ ...a, sourceRevision: 'changed' })
+      expect(await read(back, a.sourceRevision)).toMatchObject({ sourceRevision: 'changed', page: { total: 1 } })
+      expect(ancestry).toHaveBeenCalledTimes(3)
+      expect(tools).toHaveBeenCalledTimes(3)
+    } finally { ancestry.mockRestore(); tools.mockRestore() }
   })
 
   it('keeps the visible SDK row through a tool-only wait and still reaches the new tail', async () => {

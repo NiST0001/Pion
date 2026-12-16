@@ -180,6 +180,36 @@ fn full_rail_keeps_local_reading_on_browser_reactivation_without_ui_cache() {
 }
 
 #[test]
+fn reselected_window_paints_its_own_rail_until_the_new_read_confirms_it() {
+    let mut b = HistoryBrowser::new_windowed(browser("a", 1).target().clone(), 1, 1).unwrap();
+    let initial = b.begin(HistoryAction::Latest, 1).unwrap();
+    let mut body = page(&initial, false, vec![sdk_user(FIRST), sdk_user(TAIL)]);
+    body.result.as_mut().unwrap().as_object_mut().unwrap().remove("transfer");
+    assert!(b.receive(body));
+    let index = b.begin(HistoryAction::Index, 2).unwrap();
+    assert!(b.receive(Response { connection_epoch: 1, id: 2, ticket: 2, method: index.method,
+        result: Ok(json!({"target":index.params["target"],"sourceRevision":"frozen",
+            "index":{"sessionPath":"/sdk/a.jsonl","totalEntries":2,"leafId":TAIL,"landmarks":[
+                {"entryId":FIRST,"entryIndex":0,"ordinal":1,"snippet":"first"},
+                {"entryId":TAIL,"entryIndex":1,"ordinal":2,"snippet":"tail"}]}})) }));
+    b.set_active(false);
+    b.activate(1, 3).unwrap();
+    b.invalidate_source();
+    let nav = navigation(3);
+    let waiting = nav.rail(&b, 3).unwrap();
+    assert!(waiting.busy && waiting.active == ActiveEntry::SourcePending);
+    assert!(b.index_ticket().is_none() && b.completed_read_ticket().is_none());
+    let check = b.begin(HistoryAction::RefreshTail { entry_id: FIRST.into() }, 3).unwrap();
+    assert!(b.receive(Response { connection_epoch: 1, id: 3, ticket: 3, method: check.method,
+        result: Ok(json!({"target":check.params["target"],"sourceRevision":"frozen",
+            "retainedWindow":{"total":2,"leafId":TAIL}})) }));
+    let confirmed = nav.rail(&b, 3).unwrap();
+    assert_retained(&confirmed, 3);
+    assert!(Arc::ptr_eq(&waiting.index.landmarks, &confirmed.index.landmarks));
+    assert_eq!(waiting.display_ticket, confirmed.display_ticket);
+}
+
+#[test]
 fn true_reselection_drops_the_previous_rail_before_b_has_any_history() {
     let (a, _) = early(&[(FIRST, 0), (TAIL, 3)]);
     let mut nav = navigation(SELECTION);

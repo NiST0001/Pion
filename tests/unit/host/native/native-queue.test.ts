@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import { parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
+import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
+import { makeStaticPng } from '../../../fixtures/static-png'
 import { createNativeConversationService } from '../../../../src/host/native/conversation/conversation'
 import { createNativeQueueService, type NativeQueueDependencies } from '../../../../src/host/native/conversation/queue'
 import { parseNativeQueueParams, projectNativeQueueEdit, type NativeQueueParameters } from '../../../../src/shared/desktop-protocol/native-queue'
@@ -24,6 +27,19 @@ function harness() {
     captureSendSelection: target => () => assertCurrent(target) })
   return { service, invoke, assertCurrent, retainEdit }
 }
+
+it('keeps the exact run and image index on the private preview wire', () => {
+  const input = { ...params(), imageIndex: 0 }
+  const wire = { kind: 'request', id: 1, method: 'queue.preview', params: input }
+  expect(parseAgentRequest(JSON.stringify(wire))).toEqual(wire)
+  const thumbnail = { mimeType: 'image/png', width: 1, height: 1, data: makeStaticPng().toString('base64') }
+  const response = { kind: 'response', id: 1, ok: true, value: { ...input, thumbnail } }
+  expect(nativeDisplayPayload(response, 'queue.preview')).toEqual(response)
+  for (const imageIndex of [-1, 0.5, undefined]) {
+    expect(() => parseAgentRequest(JSON.stringify({ ...wire, params: { ...input, imageIndex } }))).toThrow()
+  }
+  expect(() => nativeDisplayPayload({ ...response, value: { ...response.value, original: 'private' } }, 'queue.preview')).toThrow()
+})
 
 it('moves the captured queue row without taking its text or media', async () => {
   const h = harness()

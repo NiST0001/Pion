@@ -1,6 +1,9 @@
 import type { BranchInfo } from '../../../shared/types'
 import type { NativeGitWorktreeArgs, NativeGitWorktreeOperation, NativeGitWorktreeResult } from '../../../shared/desktop-protocol/native-p4-git'
 
+/** The review owner (Git panel or sidebar) supplies its confirmed target. */
+export type WorktreeTarget = Omit<NativeGitWorktreeArgs, 'stamp' | 'revision' | 'snapshotId'>
+
 /** Inject the composition's original Bridge lifecycle wrapper. No Git implementation
  * lives here. The wrapper owns original createBranch/deleteBranch and holds all
  * Agent and verification gates through actual exit/stdio/FS close. Native Node
@@ -21,7 +24,7 @@ export interface NativeWorktreeLifecyclePort {
   terminal: { kind: 'disabled' } | { kind: 'enabled'; assertIdle(cwd: string): void | Promise<void> }
   assertReady(cwd: string): void
   run(request: {
-    operation: NativeGitWorktreeOperation; args: NativeGitWorktreeArgs
+    operation: NativeGitWorktreeOperation; args: WorktreeTarget
     ownerId: number; mainRoot: string; expectedHead: string; registry: readonly BranchInfo[]
     beforeFirstWrite(): Promise<void>; assertCurrent(): void
   }): Promise<NativeGitWorktreeResult & { closeReceipt: 'fs-and-child-stdio-closed' }>

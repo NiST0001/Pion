@@ -128,29 +128,33 @@ export class ProjectStore {
     return this.read(async () => {
       const records = copyProjects(await this.readRecords())
       const owners = await this.projectOwners(records, observe)
-      const groups = new Map<string, { project: ProjectMeta; position: number; hasMain: boolean }>()
-      records.forEach((record, index) => {
-        const cwd = owners[index]
-        const isMain = record.cwd === cwd
-        const group = groups.get(cwd)
-        if (!group) {
-          groups.set(cwd, {
-            project: { ...record, cwd, name: isMain ? record.name : (basename(cwd) || cwd) },
-            position: index,
-            hasMain: isMain
-          })
-        } else {
-          if (isMain && !group.hasMain) {
-            group.project.name = record.name
-            group.position = index
-            group.hasMain = true
-          }
-          group.project.addedAt = Math.min(group.project.addedAt, record.addedAt)
-          group.project.lastUsedAt = Math.max(group.project.lastUsedAt, record.lastUsedAt)
-        }
-      })
-      return [...groups.values()].sort((a, b) => a.position - b.position).map((group) => group.project)
+      return this.grouped(records, owners)
     })
+  }
+
+  private grouped(records: ProjectMeta[], owners: string[]) {
+    const groups = new Map<string, { project: ProjectMeta; position: number; hasMain: boolean }>()
+    records.forEach((record, index) => {
+      const cwd = owners[index]
+      const isMain = record.cwd === cwd
+      const group = groups.get(cwd)
+      if (!group) {
+        groups.set(cwd, {
+          project: { ...record, cwd, name: isMain ? record.name : (basename(cwd) || cwd) },
+          position: index,
+          hasMain: isMain
+        })
+      } else {
+        if (isMain && !group.hasMain) {
+          group.project.name = record.name
+          group.position = index
+          group.hasMain = true
+        }
+        group.project.addedAt = Math.min(group.project.addedAt, record.addedAt)
+        group.project.lastUsedAt = Math.max(group.project.lastUsedAt, record.lastUsedAt)
+      }
+    })
+    return [...groups.values()].sort((a, b) => a.position - b.position).map((group) => group.project)
   }
 
   private async projectOwner(cwd: string, observe?: ProjectWorktreeObserver): Promise<string> {
@@ -219,20 +223,30 @@ export class ProjectStore {
     })
   }
 
-  /** Hold the same membership queue as add/remove until the filesystem,
-   * session files and dependent stores have all accepted the new paths. */
-  rename<T>(operation: (projects: ProjectMeta[], registries: ReadonlyMap<string, ProjectWorktreeRegistry>,
-    publish: (paths: ReadonlyMap<string, string>) => Promise<void>) => Promise<T>) {
+  /** Resolve aliases before the write: a removed worktree no longer reports its owner. */
+  changeDirectories<T>(operation: (projects: ProjectMeta[], registries: ReadonlyMap<string, ProjectWorktreeRegistry>,
+    publish: (paths: ReadonlyMap<string, string | null>) => Promise<void>) => Promise<T>) {
     return this.mutate(async () => {
       const records = await this.readRecords()
       const registries = new Map<string, ProjectWorktreeRegistry>()
-      const projects = await this.listGrouped((cwd, registry) => registries.set(cwd, registry))
+      const owners = await this.projectOwners(records, (cwd, registry) => registries.set(cwd, registry))
+      const projects = this.grouped(copyProjects(records), owners)
       return operation(projects, registries, async paths => {
-        const next = records.map(row => {
-          const cwd = paths.get(row.cwd)
-          return cwd ? { ...row, cwd, name: basename(cwd) } : row
-        })
-        if (next.some((row, i) => row !== records[i])) await this.save(next)
+        const retained = new Set(owners.filter((_, i) => paths.get(records[i].cwd) !== null))
+        const next: ProjectMeta[] = []
+        for (const [i, row] of records.entries()) {
+          const owner = owners[i]
+          if (paths.get(owner) === null) continue
+          let cwd = paths.get(row.cwd)
+          if (cwd === null) {
+            if (retained.has(owner)) continue
+            // A legacy project may have had only the linked checkout registered.
+            retained.add(owner)
+            cwd = owner
+          }
+          next.push(cwd ? { ...row, cwd, name: basename(cwd) } : row)
+        }
+        if (next.length !== records.length || next.some((row, i) => row !== records[i])) await this.save(next)
       })
     })
   }

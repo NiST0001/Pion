@@ -289,6 +289,134 @@ fn drain_handoff(w: &mut Workspace, view: &Entity<MainView>, window: &mut Window
 
 #[test]
 #[ignore = "isolated Node stdio peer; no real SDK"]
+fn project_delete_requires_review_and_leaves_other_selections_untouched() {
+    use crate::sidebar::ProjectTarget;
+    let peer = STATUS_PEER.replace("case 'session.list': return reply(frame, []);", r#"
+    case 'session.list': return reply(frame, []);
+    case 'session.state': return reply(frame, null);
+    case 'project.delete':
+      if (!count++) {
+        assert.deepEqual(params,{cwd:'/other',projectCwd:'/other',branch:null,confirmed:false});
+        return reply(frame,{reviewId:'once',archivedCount:2,items:[
+          {kind:'project',name:'Other',cwd:'/other',projectCwd:'/other',selectable:true},
+          {kind:'session',name:'Same',cwd:'/other',sessionPath:'/one',sessionId:'one'},
+          {kind:'session',name:'Same',cwd:'/other',sessionPath:'/two',sessionId:'two'},
+          {kind:'branch',name:'detached',cwd:'/other/topic',projectCwd:'/other',selectable:false}
+        ]});
+      }
+      if (count === 3) {
+        assert.deepEqual(params,{cwd:'/other/topic',projectCwd:'/other',branch:'topic',confirmed:false});
+        return reply(frame,{reviewId:'partial',archivedCount:0,items:[
+          {kind:'branch',name:'topic',cwd:'/other/topic',projectCwd:'/other',selectable:true},
+          {kind:'session',name:'Keep',cwd:'/other/topic',sessionPath:'/three',sessionId:'three'}
+        ]});
+      }
+      if (count === 4) {
+        assert.deepEqual(params,{confirmed:true,reviewId:'partial',selected:[0,1]});
+        return reply(frame,{reviewId:'partial',done:[],removed:['/other/topic'],reason:'branchKept'});
+      }
+      assert.deepEqual(params,{confirmed:true,reviewId:'once',selected:[0,2]});
+      return reply(frame,{reviewId:'once',done:[2,0],removed:[],reason:''});
+    case 'project.remove':
+      count++;
+      assert.deepEqual(Object.keys(params),['cwd']);
+      return reply(frame,{saved:true,cwd:params.cwd});"#)
+        .replace("assert(held);", "if (params?.startupProject) return reply(frame,{startupCwd:'/next'}); assert(held);")
+        .replace("assert.equal(count, operations.length);", "assert.equal(count, 5); assert(!started);");
+    with_status_peer(&peer, |w, view, _, window, cx| {
+        pump_until(w, cx, |w| w.chat.listed());
+        w.chat.select_draft(A).unwrap();
+        pump_until(w, cx, |w| w.chat.draft_selection_ready());
+        let source = w.chat.selection().unwrap().clone();
+        w.review_project_deletion(&ProjectTarget { project_cwd: "/other".into(), cwd: "/other".into(), branch: None });
+        drain_handoff(w, view, window, cx);
+        let review = w.project_picker.deletion.as_mut().unwrap();
+        assert!(review.selected.is_empty());
+        assert_eq!(review.archived_count, 2);
+        for index in [0, 1, 2, 1, 3] { review.toggle(index); }
+        assert!(review.keeps_worktree());
+        w.confirm_project_removal(None, view, window, cx);
+        assert!(!w.project_picker.pending());
+        let review = w.project_picker.deletion.as_mut().unwrap();
+        review.confirming = true;
+        review.toggle(1);
+        w.confirm_project_removal(None, view, window, cx);
+        assert!(w.project_picker.pending());
+        drain_handoff(w, view, window, cx);
+        assert!(std::mem::take(&mut w.project_picker.action_done));
+        assert_eq!(w.chat.selection(), Some(&source));
+        assert!(w.project_picker.deletion.is_none());
+
+        w.review_project_deletion(&ProjectTarget {
+            project_cwd: "/other".into(), cwd: "/other/topic".into(), branch: Some("topic".into()),
+        });
+        drain_handoff(w, view, window, cx);
+        let review = w.project_picker.deletion.as_mut().unwrap();
+        review.toggle(0);
+        review.toggle(1);
+        review.confirming = true;
+        w.confirm_project_removal(None, view, window, cx);
+        drain_handoff(w, view, window, cx);
+        let result = w.project_picker.deletion.as_ref().unwrap();
+        assert_eq!(result.outcome(0), Some("已移除工作树"));
+        assert_eq!(result.outcome(1), Some("未确认删除"));
+        assert!(w.project_picker.notice.unwrap().contains("本地分支"));
+        assert_eq!(w.chat.selection(), Some(&source));
+        w.confirm_project_removal(None, view, window, cx);
+        assert!(!w.project_picker.pending() && !w.project_picker.action_done);
+        w.project_picker.deletion = None;
+        w.confirm_project_removal(Some(&source.target.cwd), view, window, cx);
+        drain_handoff(w, view, window, cx);
+        pump_until(w, cx, |w| w.chat.cwd() == "/next" && w.chat.listed());
+        assert!(w.chat.selection().is_none() && w.project_picker.action_done);
+    });
+}
+
+#[test]
+#[ignore = "isolated Node stdio peer; no real SDK"]
+fn project_delete_of_only_the_current_session_starts_a_new_draft_in_the_same_directory() {
+    use crate::sidebar::ProjectTarget;
+    let peer = STATUS_PEER.replace("case 'session.list': return reply(frame, []);", r#"
+    case 'session.list':
+      return reply(frame, {cwd:params.cwd, sessions:count === 2 ? [] : [{path:params.cwd + '/ordinary.jsonl', id:'ordinary'}]});
+    case 'session.state': case 'session.history.page': case 'session.history.index': return reply(frame, null);
+    case 'project.delete':
+      if (!count++) {
+        assert.equal(params.confirmed, false);
+        const cwd = params.cwd;
+        return reply(frame,{reviewId:'local',archivedCount:1,items:[
+          {kind:'project',name:'Current',cwd,projectCwd:cwd,selectable:true},
+          {kind:'session',name:'Ordinary',cwd,sessionPath:cwd + '/ordinary.jsonl',sessionId:'ordinary'}
+        ]});
+      }
+      assert.deepEqual(params,{confirmed:true,reviewId:'local',selected:[1]});
+      return reply(frame,{reviewId:'local',done:[1],removed:[],reason:''});"#)
+        .replace("assert.equal(count, operations.length);", "assert.equal(count, 2); assert(started);");
+    with_status_peer(&peer, |w, view, _, window, cx| {
+        pump_until(w, cx, |w| w.chat.can_resume());
+        let source = w.chat.selection().unwrap().clone();
+        let cwd = source.target.cwd.clone();
+        w.drafts.set_selection(Some(&source)).unwrap();
+        view.update(cx, |v, cx| v.set_chat_context(false, &source.route, CHAT_TAB, window, cx));
+        w.review_project_deletion(&ProjectTarget { project_cwd: cwd.clone(), cwd: cwd.clone(), branch: None });
+        drain_handoff(w, view, window, cx);
+        let review = w.project_picker.deletion.as_mut().unwrap();
+        review.toggle(1);
+        review.confirming = true;
+        w.confirm_project_removal(None, view, window, cx);
+        drain_handoff(w, view, window, cx);
+        assert!(w.project_picker.action_done, "{:?}", w.project_picker.notice);
+        let next = w.chat.selection().unwrap();
+        assert_eq!(next.target.cwd, cwd);
+        assert!(next.route.starts_with("local-draft:") && next.revision > source.revision);
+        pump_until(w, cx, |w| w.chat.trusted() && w.chat.catalog.session(&source.target).is_none());
+        assert!(w.chat.advance_draft_start());
+        pump_until(w, cx, |w| w.chat.prepared_backend_id() == Some("backend-a"));
+    });
+}
+
+#[test]
+#[ignore = "isolated Node stdio peer; no real SDK"]
 fn delete_takes_only_the_confirmed_empty_draft_and_prepares_it_before_send() {
     let (framing, _) = STATUS_PEER.split_once("const models =").unwrap();
     let (requests, _) = WARM_PEER.split_once("    case 'business.request':").unwrap();
@@ -567,6 +695,7 @@ fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
         let read_opening = workspace.models.search().unwrap();
         workspace.handle_session_control(&model, view, window, cx);
         assert_eq!(workspace.models.search(), Some(read_opening));
+        view.update(cx, |main, cx| main.toggle_queue(window, cx));
         workspace.handle_session_control(&thinking, view, window, cx);
         workspace.project_chat(&view, A, cx);
         assert_eq!(panel.read(cx).model_search(A).unwrap().kind, ModelSearchKind::Thinking);
@@ -601,6 +730,7 @@ fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
         assert!(workspace.models.pending());
         assert_eq!(workspace.models.thinking_scale().unwrap().desired, Some(1));
         assert_eq!(workspace.chat.tickets().get(), ticket);
+        view.update(cx, |main, cx| main.toggle_queue(window, cx));
         workspace.handle_session_control(&model, view, window, cx);
         // A click carrying the old thinking token must not be reinterpreted as a model click.
         workspace.action(&WorkspaceRequest { revision: a.revision,

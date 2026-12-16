@@ -1,5 +1,5 @@
 //! Owned blocks over the maintained parser, with scoped link and code-copy actions.
-use super::{FOREGROUND, MUTED, MarkdownActivation, MarkdownLinkAction, MarkdownUrl};
+use super::{FOREGROUND, MUTED, MarkdownActivation, MarkdownLinkAction, MarkdownUrl, tool_group_view::Group};
 use super::native_chat_selection::{SelectableLabel, SelectionLeaf, TranscriptSelection};
 use super::native_markdown_reveal::{InlineCodeLabel, InlineCodeRanges, Leaf, MeasuredText, PaintReceipts, Reveal, Styles};
 use crate::controls::content_glass::{SurfaceLevel, surface};
@@ -275,6 +275,27 @@ fn parse(source: &str) -> Vec<Block> {
     nodes.into_iter().filter_map(|node| block(node, &definitions)).collect()
 }
 
+// Tool text is literal, including Markdown punctuation, links and line breaks.
+// Use the same leaves for layout, reveal, selection and keyword search.
+fn body_blocks(source: &str, group: Option<&Group>) -> Vec<Block> {
+    let mut blocks = parse(source);
+    if let Some(group) = group {
+        use pion_raytrace_lab::ui_material::{UI_BLUE_SRGB, UI_ORANGE_SRGB};
+        let mut line = |slot, label: &str, text: &str, color| {
+            let style = HighlightStyle { font_weight: Some(FontWeight::BOLD), color: Some(rgb(color).into()), ..Default::default() };
+            // Tool leaves have no Markdown source offset. Reserve two slots per call.
+            blocks.push(Block::Text(TextKind::Prose, LeafKey(usize::MAX, slot), Inline {
+                text: format!("{label}{text}").into(), styles: vec![(0..label.len(), style)], ..Default::default()
+            }));
+        };
+        for (i, (question, answer)) in group.questions().enumerate() {
+            line(2 * i, "问题：", question, UI_ORANGE_SRGB);
+            if let Some(answer) = answer { line(2 * i + 1, "回答：", answer, UI_BLUE_SRGB); }
+        }
+    }
+    blocks
+}
+
 /// Byte cursors only: an evicted row owns no parsed blocks, styles or text copies.
 #[derive(Default)]
 pub(super) struct RevealProgress(Vec<(LeafKey, usize)>);
@@ -282,6 +303,7 @@ pub(super) struct RevealProgress(Vec<(LeafKey, usize)>);
 #[derive(Default)]
 pub(super) struct OwnedBlocks {
     source: Option<SharedString>,
+    group: Option<Rc<Group>>,
     blocks: Vec<Block>,
     leaves: HashMap<LeafKey, (SharedString, Leaf, SharedString)>,
 }
@@ -300,11 +322,15 @@ impl OwnedBlocks {
         }
     }
 
-    pub(super) fn update(&mut self, source: &str) {
-        if self.source.as_deref() == Some(source) { return; }
+    #[cfg(test)]
+    pub(super) fn update(&mut self, source: &str) { self.update_body(source, None); }
+
+    pub(super) fn update_body(&mut self, source: &str, group: Option<&Rc<Group>>) {
+        if self.source.as_deref() == Some(source) && self.group.as_ref() == group { return; }
         let append = self.source.as_ref().filter(|old| source.starts_with(old.as_ref())).map(|old| old.len());
         let mut previous = std::mem::take(&mut self.leaves);
-        self.blocks = parse(source);
+        self.group = group.cloned();
+        self.blocks = body_blocks(source, self.group.as_deref());
         visit_text(&self.blocks, &mut |key, text| {
             let reveal = match previous.remove(&key) {
                 Some((old, state, _)) if old == *text || (append.is_some() && text.starts_with(old.as_ref())) => state,
@@ -525,8 +551,8 @@ struct Paint<'a> {
     selection: Option<&'a TranscriptSelection>,
 }
 
-pub(super) fn visit_display_text(source: &str, mut visit: impl FnMut(&str)) {
-    visit_text(&parse(source), &mut |_, text| visit(text));
+pub(super) fn visit_display_text(source: &str, group: Option<&Group>, mut visit: impl FnMut(&str)) {
+    visit_text(&body_blocks(source, group), &mut |_, text| visit(text));
 }
 
 fn visit_text(blocks: &[Block], visit: &mut impl FnMut(LeafKey, &SharedString)) {
@@ -605,6 +631,36 @@ $$\frac{1}{\sqrt{x}}$$
         assert_eq!(inline.links[0].0, code[0]);
         assert!(inline.styles.iter().all(|(_, style)| style.background_color.is_none()));
         assert!(matches!(&blocks[1], Block::Text(TextKind::Code, _, fenced) if fenced.code.is_none()));
+    }
+
+    #[test]
+    fn ask_user_keeps_literal_searchable_lines_in_the_transcript_and_the_drawer() {
+        use super::super::{history_rows::content_row, split_backend_activity, tool_group_view::{Call, Detail, Scope, Status}};
+        let publish = |status, detail| {
+            let call = Call { id: Some("q".into()), name: "oneiron_ask_user".into(), path: None,
+                parameters: Some("选择 **平台**？".into()), status, detail, images: None, image_source: None };
+            let scope = Scope { epoch: 1, selection: 2, source: None, leaf: None };
+            let mut row = content_row("", false);
+            row.tool_group = Some(Rc::new(Group::new(scope, vec![call])));
+            row.turn_time = Some("10 s".into());
+            let mut rows = vec![row];
+            let drawer = split_backend_activity(&mut rows, &HashMap::new());
+            assert_eq!((rows.len(), drawer.len()), (1, 1));
+            assert!(!rows[0].user && rows[0].turn_time.is_some());
+            rows.pop().unwrap()
+        };
+        let waiting = publish(Status::Running, Detail::Summary("进度".into()));
+        let mut body = OwnedBlocks::default();
+        body.update_body("", waiting.tool_group.as_ref());
+        assert_eq!(body.leaves.len(), 1);
+        let done = publish(Status::Success, Detail::Summary("Linux\n[原文](https://example.org)".into()));
+        assert!(!waiting.same_body(&done));
+        body.update_body("", done.tool_group.as_ref());
+        assert_eq!(body.leaves.len(), 2);
+        assert!(body.blocks.iter().all(|b| matches!(b, Block::Text(_, _, text) if text.links.is_empty())));
+        let mut lines = Vec::new();
+        visit_display_text("**说明**", done.tool_group.as_deref(), |text| lines.push(text.to_owned()));
+        assert_eq!(lines, ["说明", "问题：选择 **平台**？", "回答：Linux\n[原文](https://example.org)"]);
     }
 
     #[test]

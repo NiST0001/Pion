@@ -299,9 +299,9 @@ impl Workspace {
                     && *connection_epoch == self.chat.epoch() && view.read(cx).creation_scope().active =>
             {
                 if channel == CREATION_RENDER_PROGRESS {
-                    view.read(cx).creation.clone().update(cx, |pane, cx| pane.render_progress(value, cx));
+                    view.update(cx, |view, cx| view.creation_progress(value, cx));
                 } else if let (Some(id), Some(revision)) = (value["projectId"].as_str(), value["revision"].as_u64()) {
-                    view.read(cx).creation.clone().update(cx, |pane, cx| pane.project_changed(id, revision, cx));
+                    view.update(cx, |view, cx| view.creation_changed(id, revision, cx));
                 }
             }
             OwnerEvent::Domain(Incoming::Event { connection_epoch, channel, value, .. })

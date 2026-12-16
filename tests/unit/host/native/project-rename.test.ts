@@ -58,10 +58,177 @@ async function fixture() {
       }
       return rows
     }
-    return { ask, catalog, shutdown: () => service.shutdown() }
+    const review = (cwd = root, branch: string | null = null) =>
+      ask('project.delete', { projectCwd: root, cwd, branch, confirmed: false }) as Promise<{
+        reviewId: string; archivedCount: number; items: Array<{ kind: string; name: string; cwd: string; selectable?: boolean; sessionPath?: string }>
+      }>
+    const remove = (reviewId: string, selected: number[]) => ask('project.delete', { reviewId, selected, confirmed: true })
+    return { ask, catalog, review, remove, shutdown: () => service.shutdown() }
   }
   return { base, root, child, file, git, registration, save, read, body, open }
 }
+
+it('unlists a project and its legacy checkout record without touching any files or sessions', async () => {
+  const { base, root, child, file, git, open, read, save, registration } = await fixture()
+  await save('projects.json', { projects: [root, child].map(registration) })
+  const paths = [file(root), file(child), join(root, 'untracked')]
+  await writeFile(paths[2], 'keep')
+  const contents = () => Promise.all(paths.map(path => readFile(path, 'utf8')))
+  const before = await contents()
+  const service = await open()
+  try {
+    expect(await service.ask('project.remove', { cwd: root })).toEqual({ cwd: root, saved: true })
+    expect((await read('projects.json')).projects).toEqual([])
+    expect(await service.catalog()).toEqual([])
+    expect(await contents()).toEqual(before)
+    expect(git(child, 'branch', '--show-current')).toBe('topic')
+    expect((await read('pion-session-organization.json')).sessions[0].archived).toBe(true)
+  } finally { await service.shutdown(); await rm(base, { recursive: true, force: true }) }
+})
+
+it('removes only reviewed items and keeps nested projects, archives and application data', async () => {
+  const { base, root, child, file, read, open, save, registration } = await fixture()
+  const nested = join(root, 'other', 'nested')
+  await mkdir(nested, { recursive: true })
+  await writeFile(join(nested, 'keep'), 'preserved')
+  const legacy = join(root, '.pion-workflow-worktrees', 'old')
+  await mkdir(legacy, { recursive: true })
+  await writeFile(join(legacy, 'draft'), 'original')
+  await writeFile(join(root, 'local'), 'uncommitted')
+  await save('projects.json', { projects: [root, child, nested].map(registration) })
+  const service = await open()
+  try {
+    const plan = await service.review()
+    expect(plan.archivedCount).toBe(1)
+    expect(plan.items.map(r => [r.kind, r.cwd])).toEqual([['project', root], ['session', root], ['branch', child], ['project', nested]])
+    expect(await realpath(child)).toBe(child)
+    await expect(service.remove(plan.reviewId, [0, 1, 2])).resolves.toMatchObject({ reason: '', done: [2, 1, 0] })
+    await expect(service.remove(plan.reviewId, [3])).rejects.toThrow()
+    for (const path of [child, file(root), join(root, 'local'), join(root, '.git')]) {
+      await expect(realpath(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    expect(await readFile(join(nested, 'keep'), 'utf8')).toBe('preserved')
+    expect(await readFile(join(legacy, 'draft'), 'utf8')).toBe('original')
+    expect(await realpath(file(child))).toBe(file(child))
+    expect((await read('projects.json')).projects.map((p: { cwd: string }) => p.cwd)).toEqual([nested])
+    expect((await read('pion-session-organization.json')).sessions[0].archived).toBe(true)
+    expect((await read('native-drafts/journal.json')).records[0].snapshot.text).toBe('草稿')
+  } finally { await service.shutdown(); await rm(base, { recursive: true, force: true }) }
+})
+
+it('preserves unselected sessions and the Git metadata needed by retained checkouts', async () => {
+  const { base, root, child, file, git, read, open } = await fixture()
+  await writeFile(join(root, 'remove'), 'local')
+  const external = join(base, 'external')
+  git(root, 'worktree', 'add', '-q', '-b', 'outside', external)
+  const service = await open()
+  try {
+    const plan = await service.review()
+    expect(plan.items.map(row => row.cwd)).toContain(external)
+    expect(await service.remove(plan.reviewId, [0])).toMatchObject({ done: [0], reason: '' })
+    await expect(realpath(join(root, 'remove'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(git(child, 'branch', '--show-current')).toBe('topic')
+    expect(git(external, 'branch', '--show-current')).toBe('outside')
+    for (const cwd of [root, child]) expect(await realpath(file(cwd))).toBe(file(cwd))
+    expect((await read('projects.json')).projects[0].cwd).toBe(root)
+  } finally { await service.shutdown(); await rm(base, { recursive: true, force: true }) }
+})
+
+it('deletes one of two identical titles without selecting its directory or the other session', async () => {
+  const { base, root, file, open, read } = await fixture()
+  const other = join(dirname(file(root)), 'other.jsonl')
+  const original = await readFile(file(root), 'utf8')
+  await writeFile(other, original.replace('"id":"before"', '"id":"other"'))
+  const service = await open()
+  try {
+    const plan = await service.review()
+    const choices = plan.items.filter(i => i.kind === 'session')
+    expect(choices).toHaveLength(2)
+    expect(choices[0].name).toBe(choices[1].name)
+    const index = plan.items.findIndex(i => i.sessionPath === other)
+    expect(await service.remove(plan.reviewId, [index])).toMatchObject({ done: [index], removed: [], reason: '' })
+    await expect(realpath(other)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(file(root), 'utf8')).toBe(original)
+    expect((await read('projects.json')).projects[0].cwd).toBe(root)
+    const second = await service.review()
+    await writeFile(file(root), original.replace('"id":"before"', '"id":"replacement"'))
+    expect(await service.remove(second.reviewId, [1])).toMatchObject({ done: [], reason: 'session' })
+    expect(await readFile(file(root), 'utf8')).toContain('"id":"replacement"')
+  } finally { await service.shutdown(); await rm(base, { recursive: true, force: true }) }
+})
+
+it('leaves nested profile and SDK directories intact when clearing a standalone project', async () => {
+  const { base, root, file, open, save, read, registration } = await fixture()
+  await save('projects.json', { projects: [registration(base), registration(root)] })
+  const local = join(base, 'remove.txt')
+  await writeFile(local, 'local')
+  const service = await open()
+  try {
+    const { reviewId } = await service.ask('project.delete', { projectCwd: base, cwd: base, branch: null, confirmed: false }) as { reviewId: string }
+    expect(await service.remove(reviewId, [0])).toMatchObject({ done: [0], removed: [base], reason: '' })
+    await expect(realpath(local)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await realpath(file(root))).toBe(file(root))
+    expect((await read('pion-session-organization.json')).sessions[0].archived).toBe(true)
+    expect((await read('projects.json')).projects).toEqual([registration(root)])
+    expect(await realpath(join(root, '.git'))).toBe(join(root, '.git'))
+  } finally { await service.shutdown(); await rm(base, { recursive: true, force: true }) }
+})
+
+it('excludes newly archived sessions at commit and rejects changed identities', async () => {
+  const { base, root, child, file, open, save, read } = await fixture()
+  const service = await open()
+  try {
+    const plan = await service.review()
+    const organizer = await read('pion-session-organization.json')
+    organizer.sessions.push({ cwd: root, path: file(root), archived: true })
+    await save('pion-session-organization.json', organizer)
+    expect(await service.remove(plan.reviewId, [0, 1])).toMatchObject({ done: [], reason: 'archived' })
+    expect(await realpath(file(root))).toBe(file(root))
+    expect((await service.review()).items.every(row => row.kind !== 'session')).toBe(true)
+    expect(() => service.review(root, 'main')).toThrow()
+    await expect(service.review(child, 'wrong')).rejects.toThrow()
+    const branch = await service.review(child, 'topic')
+    expect(await service.remove(branch.reviewId, [1])).toMatchObject({ reason: 'changed', done: [] })
+    expect(await realpath(child)).toBe(child)
+  } finally { await service.shutdown(); await rm(base, { recursive: true, force: true }) }
+})
+
+it('keeps the selected worktree and refuses a directory replaced since the review', async () => {
+  const { base, root, child, file, open, git, registration, save } = await fixture()
+  const notes = join(base, 'notes')
+  await mkdir(notes)
+  await save('projects.json', { projects: [root, notes].map(registration) })
+  const service = await open()
+  try {
+    const target = { cwd: child, sessionPath: file(child), sessionId: 'topic', selectionRevision: 1 }
+    await expect(service.ask('conversation.select', { target, viewEpoch: 1 })).resolves.toMatchObject({ phase: 'accepted' })
+    const branch = await service.review(child, 'topic')
+    expect(await service.remove(branch.reviewId, [0])).toMatchObject({ reason: 'active', done: [], removed: [] })
+    expect(git(child, 'branch', '--show-current')).toBe('topic')
+    const { reviewId } = await service.ask('project.delete', { projectCwd: notes, cwd: notes, branch: null, confirmed: false }) as { reviewId: string }
+    await rename(notes, join(base, 'old'))
+    await mkdir(notes)
+    await writeFile(join(notes, 'new'), 'do not remove')
+    expect(await service.remove(reviewId, [0])).toMatchObject({ reason: 'changed', done: [], removed: [] })
+    expect(await readFile(join(notes, 'new'), 'utf8')).toBe('do not remove')
+  } finally { await service.shutdown(); await rm(base, { recursive: true, force: true }) }
+})
+
+it('reports non-force Git refusal and partial removal without deleting the surviving ref or history', async () => {
+  const { base, root, child, file, git, open } = await fixture()
+  const service = await open()
+  try {
+    await writeFile(join(child, 'untracked'), 'local')
+    const dirty = await service.review(child, 'topic')
+    expect(await service.remove(dirty.reviewId, [0])).toMatchObject({ done: [], reason: 'git' })
+    git(child, 'add', 'untracked')
+    git(child, '-c', 'user.name=test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'unmerged')
+    const plan = await service.review(child, 'topic')
+    expect(await service.remove(plan.reviewId, [0])).toMatchObject({ removed: [child], reason: 'branchKept' })
+    expect(git(root, 'branch', '--list', 'topic')).toBe('topic')
+    expect(await realpath(file(child))).toBe(file(child))
+  } finally { await service.shutdown(); await rm(base, { recursive: true, force: true }) }
+})
 
 it('repairs nested links, renames both kinds of checkout and retains exact session data after reopen', async () => {
   const { base, root, child, file, git, read, body, open, save, registration } = await fixture()

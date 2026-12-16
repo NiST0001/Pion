@@ -1,7 +1,7 @@
 //! Shared live mode intents for Composer commands and session controls.
 //! Retiring UI authority never drops a wire flight.
 use super::{App, DraftReceipt, Entity, MainView, OwnerEvent, Selection, Window, Workspace};
-use crate::backend_workspace::slash_business::CommandView;
+use crate::{backend_chat::SwitchPreview, backend_workspace::slash_business::CommandView};
 use gpui::FocusHandle;
 use pion_native_dev::{
     business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
@@ -128,6 +128,17 @@ impl Workspace {
             }
         } else if verb == "plan" { "用法：/plan [start|on|exit|off]" } else { "用法：/yolo [on|start|off|exit]" };
         self.command_notice = Some(notice.into());
+    }
+
+    pub(super) fn status_preview(&self, selection: &Selection) -> Option<SwitchPreview> {
+        // The setter owns its preview even if another drawer takes focus.
+        if let Some(target) = self.chat.switch_preview() { return Some(target); }
+        // Entering Plan first reads the backend. Light that button during the read too.
+        let Operation { intent, phase: Phase::Read | Phase::ReadReady(_) } = self.slash_modes.operation.as_ref()? else { return None; };
+        (matches!(intent.origin, Origin::Status { .. }) && intent.command.kind == Kind::Plan
+            && &intent.selection == selection
+            && mode_backend_current((&intent.backend.0, intent.backend.1), self.chat.slash_mode_backend(), false))
+            .then_some(SwitchPreview::Plan(intent.command.enabled?))
     }
 
     pub(super) fn status_mode_target(&mut self, selection: Selection, current: ConversationMode,

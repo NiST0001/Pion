@@ -102,7 +102,7 @@ pub struct HistoryLive {
     /// Retain proven bindings across pages. Positions belong to one disk revision.
     bindings: Frozen<BTreeMap<u64, String>>,
     positions: Frozen<BTreeMap<String, Option<u64>>>,
-    pub(super) output_ticket: Option<u64>,
+    pub(super) disclosures: super::tool_outputs::Disclosures,
     window_rows: window_rows::WindowRows,
     pending_probes: Option<PageProbes>,
     transfer_evidence: Vec<PageEvidence>,
@@ -172,20 +172,21 @@ impl HistoryLive {
             serial: 0,
             bindings: Frozen::default(),
             positions: Frozen::default(),
-            output_ticket: None, window_rows: Default::default(),
+            disclosures: Default::default(), window_rows: Default::default(),
             pending_probes: None,
             transfer_evidence: Vec::new(),
         })
     }
     pub fn activate(&mut self, epoch: u64, selection: u64) -> Result<(), &'static str> {
         self.disk.activate(epoch, selection)?;
-        self.output_ticket = None;
+        self.disclosures.ticket = None;
         if !self.disk.is_complete_mode() && self.disk.loaded() { self.disk.invalidate_source(); }
         self.retire_page_images();
         if let Some((projection, _)) = &mut self.live {
             projection.retire();
         }
         if self.scope.connection != epoch {
+            self.disclosures = Default::default();
             self.times.clear();
         }
         self.scope.connection = epoch;
@@ -216,7 +217,7 @@ impl HistoryLive {
         let live = (self.scope.connection == epoch).then(|| {
             self.closed = true;
             self.last_changed_card_root = None;
-            (self.take_page_images(), self.worker_deltas.take(), self.live.take())
+            (self.take_page_images(), self.worker_deltas.take(), self.live.take(), std::mem::take(&mut self.disclosures))
         });
         (disk, live)
     }
@@ -312,7 +313,7 @@ impl HistoryLive {
             times: self.times.clone(), user_images: self.user_images.clone(), tool_images: self.tool_images.clone(),
             keys: self.keys.clone(), disk_keys: self.disk_keys.clone(), live_keys: self.live_keys.clone(),
             serial: self.serial, bindings: self.bindings.clone(), positions: self.positions.clone(),
-            output_ticket: self.output_ticket, window_rows: self.window_rows.clone(), pending_probes: None, transfer_evidence: Vec::new() }
+            disclosures: Default::default(), window_rows: self.window_rows.clone(), pending_probes: None, transfer_evidence: Vec::new() }
     }
     /// Export the small prepared preview without moving the ongoing transfer.
     pub(super) fn context_publication(&self) -> Self {
@@ -372,6 +373,11 @@ impl HistoryLive {
         use std::mem::swap;
         let evidence = (self.source_backend != front.source_backend).then(|| self.take_evidence());
         self.disk.keep_context_index(&mut front.disk);
+        // Disclosures may finish while the worker projects a page. Move the
+        // front cache only when the accepted document still has that source.
+        if self.disk.source_revision() == front.disk.source_revision() {
+            swap(&mut self.disclosures, &mut front.disclosures);
+        }
         swap(&mut self.live, &mut front.live);
         let deltas = front.worker_deltas.take();
         swap(&mut self.publication_deltas, &mut front.publication_deltas);
@@ -521,9 +527,7 @@ impl HistoryLive {
             self.user_images.retain(|id, _| matches!(id, EntryId::Sdk(id) if self.disk.physical_position(id).is_some_and(|p| p < prefix)));
             self.tool_images.retain(|id, _| self.disk.physical_position(id).is_some_and(|p| p < prefix));
         }
-        if !self.disk.is_complete_mode() && (new_revision || self.output_ticket.is_none()) {
-            self.output_ticket = self.disk.completed_read_ticket();
-        }
+        if new_revision { self.disclosures = Default::default(); }
         if let Some(page_ticket) = self.disk.image_page_ticket() {
             for images in self.user_images.values_mut() { images.page_ticket = page_ticket; }
             for images in self.tool_images.values_mut() { images.slots.page_ticket = page_ticket; }
@@ -608,6 +612,11 @@ impl HistoryLive {
     }
 
     pub(super) fn tool_image_branch(&self) -> u64 { self.scope.branch }
+    /// A live append or cold preview can precede its image strip.
+    pub(crate) fn user_media_known(&self, sdk: &str) -> bool {
+        self.disk.image_page_ticket().is_some()
+            && self.keys.get(&EntryId::Sdk(sdk.into())).is_some_and(|row| row.unique_disk_user)
+    }
     pub fn history_user_images(&self, id: &EntryId) -> Option<&HistoryUserImages> {
         if !self.active || self.closed || !matches!(id, EntryId::Sdk(_)) { return None; }
         let images = self.user_images.get(id)?;
@@ -698,14 +707,16 @@ impl HistoryLive {
         {
             return Err(LiveError::InvalidSource);
         }
-        let backend = id(&info["liveState"]["backendId"]).ok_or(LiveError::InvalidSource)?;
-        let mut bounded = info.clone();
-        if let Some(events) = bounded["liveState"]["events"].as_array_mut() {
-            for event in events {
+        let state = &info["liveState"];
+        let backend = id(&state["backendId"]).ok_or(LiveError::InvalidSource)?;
+        let scope = &self.scope;
+        let replayed = self.live.as_ref().is_some_and(|(p, _)| p.replay_applied(scope, state));
+        let mut bounded = Cow::Borrowed(info);
+        if !replayed && state["events"].as_array().is_some_and(|events| !events.is_empty()) {
+            for event in bounded.to_mut()["liveState"]["events"].as_array_mut().unwrap() {
                 strict_identity(event);
             }
         }
-        let scope = &self.scope;
         let replacing = self.source_backend.as_deref().is_some_and(|source| source != backend)
             || self.live.as_ref().is_some_and(|(projection, _)| projection.backend_id() != backend);
         let outcome = match &mut self.live {
@@ -752,7 +763,13 @@ impl HistoryLive {
                 || (self.disk.is_context_preview() && !self.disk.wants_context_preview());
             if replacing || !current_read { self.invalidate_source(); }
         }
-        self.invalidate_publication(deferred, self.disk.can_newer());
+        // The original text is already mounted. Renew the producer on any
+        // concurrent page worker, without rebuilding those rows on the UI thread.
+        if replayed && self.disk.awaiting_window_confirmation() && self.groups_retired && self.tool_groups.is_empty() {
+            self.live_stamp += 1;
+        } else {
+            self.invalidate_publication(deferred, self.disk.can_newer());
+        }
         Ok(outcome)
     }
     #[cfg(test)]

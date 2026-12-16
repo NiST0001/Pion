@@ -1,49 +1,71 @@
-//! Two adjacent pages on one host-clock axis. Only the destination gets an
-//! interactive tree; the previous page is reconstructed from paint data.
+//! Status drawer pages share one host-clock translation. A change of direction
+//! starts at the displayed coordinates, including a third click mid-slide.
 use super::*;
-use gpui::{ContentMask, DispatchPhase, Div, Hitbox, HitboxBehavior, ScrollEvent, ScrollHandle, point};
+use gpui::{ContentMask, DispatchPhase, Div, Hitbox, HitboxBehavior, ScrollEvent, point};
 use crate::controls::SmoothScrollHandle;
 use super::command_drawer::{ModelCards, PickerCopy};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DrawerPage { Model, Thinking, Queue, Activity }
+
+impl From<ModelSearchKind> for DrawerPage {
+    fn from(kind: ModelSearchKind) -> Self {
+        match kind { ModelSearchKind::Model => Self::Model, ModelSearchKind::Thinking => Self::Thinking }
+    }
+}
+
+impl DrawerPage {
+    const ALL: [Self; 4] = [Self::Model, Self::Thinking, Self::Queue, Self::Activity];
+
+    fn viewport_id(self) -> &'static str {
+        match self {
+            Self::Model | Self::Thinking => "chat-command-detail",
+            Self::Queue => "chat-queue-detail",
+            Self::Activity => "chat-activity-detail",
+        }
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Motion {
-    target: Option<ModelSearchKind>,
+struct Motion {
+    target: Option<DrawerPage>,
+    // Positions are measured in viewport widths, not control indices.
+    starts: [Option<f32>; DrawerPage::ALL.len()],
     curve: ScalarTransition,
-    position: f32,
+    shift: f32,
     moving: bool,
 }
 
 impl Motion {
-    pub(super) fn advance(&mut self, page: Option<ModelSearchKind>, now: f64, immediate: bool) -> (bool, bool) {
-        let old = (self.target, self.position, self.moving);
-        let Some(page) = page else {
-            *self = Self::default();
-            return (old.0.is_some(), false);
-        };
-        let end = if page == ModelSearchKind::Model { 0. } else { 1. };
-        if immediate || self.target.is_none() {
-            self.curve = ScalarTransition::new(end);
-        } else if self.target != Some(page) {
-            // Start at the last displayed pose, not at an unpresented sample.
-            self.curve = ScalarTransition::new(self.position);
-            self.curve.retarget(now, end, 0.20 * f64::from((end - self.position).abs()).sqrt());
-        }
-        self.target = Some(page);
-        self.position = self.curve.sample(now);
-        self.moving = self.curve.active(now);
-        (old != (self.target, self.position, self.moving), self.moving)
+    fn offset(&self, page: DrawerPage) -> Option<f32> {
+        self.starts[page as usize].map(|x| x + self.shift)
     }
 
-    pub(super) fn offsets(&self, page: ModelSearchKind) -> Option<(f32, f32)> {
-        if !self.moving || self.target != Some(page) { return None; }
-        let model = -self.position;
-        let thinking = 1. - self.position;
-        Some(if page == ModelSearchKind::Model { (model, thinking) } else { (thinking, model) })
+    fn advance(&mut self, page: DrawerPage, now: f64, immediate: bool) -> (bool, bool) {
+        let old = (self.target, self.shift, self.moving);
+        if immediate || self.target.is_none() {
+            self.starts.fill(None);
+            self.starts[page as usize] = Some(0.);
+            self.curve = ScalarTransition::new(0.);
+        } else if self.target != Some(page) {
+            // Keep just the visible strip. A reversal reuses the old position;
+            // a new page joins the nearest edge with no intervening tabs.
+            self.starts = DrawerPage::ALL.map(|p| self.offset(p).filter(|x| x.abs() < 1.));
+            let direction = if Some(page) > self.target { 1. } else { -1. };
+            let edge = self.starts.iter().flatten().map(|x| direction * x).fold(f32::NEG_INFINITY, f32::max);
+            let start = *self.starts[page as usize].get_or_insert(direction * (edge + 1.));
+            self.curve = ScalarTransition::new(0.);
+            self.curve.retarget(now, -start, 0.20 * f64::from(start.abs()).sqrt());
+        }
+        self.target = Some(page);
+        self.shift = self.curve.sample(now);
+        self.moving = self.curve.active(now);
+        (old != (self.target, self.shift, self.moving), self.moving)
     }
 }
 
 #[derive(Default)]
-pub(super) struct Presentation {
+pub(crate) struct Presentation {
     motion: Motion,
     scroll: Option<SmoothScrollHandle>,
     wheel_epoch: Rc<Cell<u64>>,
@@ -94,9 +116,9 @@ impl InteractionPanel {
 }
 
 impl Presentation {
-    pub(super) fn attach_scroll(&mut self, scroll: ScrollHandle) {
+    pub(super) fn attach_scroll(&mut self, scroll: SmoothScrollHandle) {
         self.retire_scroll();
-        self.scroll = Some(SmoothScrollHandle::new(scroll));
+        self.scroll = Some(scroll);
     }
 
     pub(super) fn retire_scroll(&self) {
@@ -132,7 +154,7 @@ impl Presentation {
     pub(super) fn change_page(&mut self, page: Option<ModelSearchKind>) {
         self.cursor = None;
         self.grid = None;
-        let Some(page) = page else { self.suspend(); return; };
+        let Some(page) = page else { self.reset_picker(); return; };
         self.retire_scroll();
         let index = |page| if page == ModelSearchKind::Thinking { 1 } else { 0 };
         if let Some((kind, outgoing)) = self.last.take() {
@@ -146,9 +168,8 @@ impl Presentation {
         self.snapshot_dirty = true;
     }
 
-    pub(super) fn suspend(&mut self) {
+    fn reset_picker(&mut self) {
         self.retire_scroll();
-        self.motion = Motion::default();
         self.last = None;
         self.search_labels.clear();
         self.cursor = None;
@@ -158,18 +179,22 @@ impl Presentation {
         self.snapshot_dirty = true;
     }
 
-    pub(super) fn advance(&mut self, page: Option<ModelSearchKind>, scroll_admitted: bool, now: f64, immediate: bool) -> (bool, bool) {
-        if page.is_none() {
+    pub(super) fn suspend(&mut self) {
+        self.reset_picker();
+        self.motion = Motion::default();
+    }
+
+    pub(super) fn advance(&mut self, page: Option<DrawerPage>, scroll_admitted: bool, now: f64, immediate: bool) -> (bool, bool) {
+        let Some(page) = page else {
             let changed = self.motion.target.is_some();
-            self.suspend();
+            if changed { self.suspend(); }
             return (changed, false);
-        }
-        if !scroll_admitted {
-            // An interaction pause keeps the outgoing copy, offsets, and
-            // host-clock pose. Only real presentation loss resets them.
+        };
+        if self.motion.target != Some(page) || !scroll_admitted {
             self.retire_scroll();
-        } else if let Some(scroll) = &self.scroll {
-            scroll.set_animation_enabled(page == Some(ModelSearchKind::Model) && !immediate);
+        }
+        if let Some(scroll) = &self.scroll {
+            scroll.set_animation_enabled(scroll_admitted && page == DrawerPage::Model && !immediate);
         }
         let (changed, moving) = self.motion.advance(page, now, immediate);
         if !moving { self.ghost = None; }
@@ -184,28 +209,40 @@ impl Presentation {
         self.last.as_ref().unwrap().1.cards.clone()
     }
 
-    pub(super) fn render(&self, active: AnyElement, palette: NativePalette, blocked: bool) -> Div {
-        let wheel = self.scroll.as_ref();
-        let fresh = wheel.filter(|_| !blocked).map(|_| (self.wheel_epoch.clone(), self.wheel_epoch.get()));
-        let active = div().relative().min_w_0().w_full().flex().flex_col()
-            .children(wheel.map(|scroll| scroll.wheel_listener_in_bounds(blocked, |_| Some(px(16.)))))
-            .child(active);
-        let mut active = Aperture { child: active.into_any_element(), offset: 0., frozen_y: None, fresh };
-        let mut pages = div().relative().min_w_0().w_full();
-        if let Some((old_page, ghost, y)) = &self.ghost
-            && let Some((page, _)) = &self.last
-            && old_page != page
-            && let Some((incoming, outgoing)) = self.motion.offsets(*page)
-        {
-            active.offset = incoming;
-            // The native viewport moves both siblings vertically. Pin the
-            // passive copy to its old Y; only the target affects the extent.
-            pages = pages.child(div().absolute().left_0().top_0().w_full().child(Aperture {
-                child: ghost.render(palette, self.slider_space).into_any_element(), offset: outgoing,
-                frozen_y: wheel.map(|scroll| (scroll.native(), *y)), fresh: None,
-            }));
+    pub(crate) fn outgoing(&self, page: DrawerPage, other: DrawerPage) -> Option<f32> {
+        if !self.motion.moving || self.motion.target != Some(page) || page == other { return None; }
+        self.motion.offset(other).filter(|x| x.abs() < 1.)
+    }
+
+    pub(super) fn picker_copy(&self, page: DrawerPage) -> Option<(Pixels, &PickerCopy)> {
+        if let Some((kind, copy)) = &self.last && DrawerPage::from(*kind) == page {
+            let y = self.scroll.as_ref().map_or(px(0.), |scroll| scroll.native().offset().y);
+            return Some((y, copy));
         }
-        pages.child(active)
+        self.ghost.as_ref().filter(|(kind, _, _)| DrawerPage::from(*kind) == page)
+            .map(|(_, copy, y)| (*y, copy))
+    }
+
+    pub(crate) fn viewport(&self, page: DrawerPage, wheel: &SmoothScrollHandle, active: impl IntoElement,
+        interactive: bool, mut copy: impl FnMut(DrawerPage) -> Option<(Pixels, Div)>,
+    ) -> Div {
+        let offset = if self.motion.target == Some(page) { self.motion.offset(page).unwrap_or_default() } else { 0. };
+        let scroll = wheel.native();
+        let mut pages = div().relative().flex_1().min_w_0().min_h_0().overflow_hidden();
+        for other in DrawerPage::ALL {
+            if let Some(x) = self.outgoing(page, other) && let Some((y, body)) = copy(other) {
+                // Copies have neither a tracked scroll extent nor a wheel writer.
+                pages = pages.child(Aperture::new(div().absolute().top(y).w_full().child(body), x));
+            }
+        }
+        // The wheel covers the exposed viewport even for an empty or short
+        // page. Neither it nor the scrollbar contributes to the content height.
+        let mut input = Aperture::new(div().absolute().inset_0()
+            .child(wheel.wheel_listener_in_bounds(!interactive, |_| Some(px(16.))))
+            .when(interactive, |d| d.child(gpui_base::Scrollbar::vertical(&scroll).viewport_from_layout())), offset);
+        if interactive { input.fresh = Some((self.wheel_epoch.clone(), self.wheel_epoch.get())); }
+        pages.child(div().id(page.viewport_id()).size_full().overflow_hidden().track_scroll(&scroll)
+            .child(Aperture::new(active, offset))).child(input)
     }
 }
 
@@ -214,8 +251,12 @@ impl Presentation {
 struct Aperture {
     child: AnyElement,
     offset: f32,
-    frozen_y: Option<(ScrollHandle, Pixels)>,
     fresh: Option<(Rc<Cell<u64>>, u64)>,
+}
+impl Aperture {
+    fn new(child: impl IntoElement, offset: f32) -> Self {
+        Self { child: child.into_any_element(), offset, fresh: None }
+    }
 }
 impl IntoElement for Aperture {
     type Element = Self;
@@ -233,7 +274,7 @@ impl Element for Aperture {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Self::PrepaintState {
         let mask = window.content_mask().bounds;
         let delta = bounds.size.width * self.offset;
-        let shift = point(delta, self.frozen_y.as_ref().map_or(px(0.), |(scroll, y)| *y - scroll.offset().y));
+        let shift = point(delta, px(0.));
         let mut clip = mask;
         let left = bounds.left().max(bounds.left() + delta);
         let right = bounds.right().min(bounds.right() + delta);
@@ -280,21 +321,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn picker_reversal_uses_displayed_coordinates_and_static_paths_snap() {
-        use ModelSearchKind::{Model, Thinking};
+    fn drawer_switches_any_pair_and_reverses_from_displayed_coordinates() {
+        for from in DrawerPage::ALL {
+            for to in DrawerPage::ALL.into_iter().filter(|&page| page != from) {
+                let mut motion = Motion::default();
+                assert_eq!(motion.advance(from, 0., false), (true, false));
+                assert_eq!(motion.advance(to, 1., false), (true, true));
+                motion.advance(to, 1.08, false);
+                let poses = DrawerPage::ALL.map(|page| motion.offset(page));
+                let (a, b) = (motion.offset(from).unwrap(), motion.offset(to).unwrap());
+                assert!(a * b < 0. && ((a - b).abs() - 1.).abs() < 1e-6);
+                assert_eq!(motion.advance(from, 1.09, false), (true, true));
+                assert_eq!(DrawerPage::ALL.map(|page| motion.offset(page)), poses);
+                motion.advance(from, 1.12, false);
+                assert!(motion.offset(from).unwrap().abs() < a.abs());
+                assert_eq!(motion.advance(to, 1.13, true), (true, false));
+                assert_eq!(motion.offset(to), Some(0.));
+                assert!(motion.offset(from).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn third_page_keeps_the_visible_strip_until_it_slides_out() {
+        use DrawerPage::*;
         let mut motion = Motion::default();
-        assert_eq!(motion.advance(Some(Model), 0., false), (true, false));
-        assert_eq!(motion.advance(Some(Thinking), 1., false), (true, true));
-        motion.advance(Some(Thinking), 1.08, false);
-        let (thinking, model) = motion.offsets(Thinking).unwrap();
-        assert!(thinking > 0. && model < 0.);
-        assert_eq!(motion.advance(Some(Model), 1.09, false), (true, true));
-        assert_eq!(motion.offsets(Model), Some((model, thinking)));
-        motion.advance(Some(Model), 1.12, false);
-        assert!(motion.offsets(Model).unwrap().0 > model);
-        assert_eq!(motion.advance(Some(Thinking), 1.13, true), (true, false));
-        assert!(motion.offsets(Thinking).is_none());
-        motion.advance(None, 1.14, false);
-        assert_eq!(motion.advance(Some(Model), 20., false), (true, false));
+        motion.advance(Activity, 0., false);
+        motion.advance(Model, 1., false);
+        motion.advance(Model, 1.08, false);
+        let x = |motion: &Motion| [Activity, Model].map(|p| motion.offset(p).unwrap());
+        let before = x(&motion);
+        motion.advance(Queue, 1.09, false);
+        assert_eq!(x(&motion), before);
+        assert!(motion.offset(Queue).unwrap() > 1.);
+        assert_eq!(motion.advance(Queue, 1.5, false), (true, false));
+        assert_eq!(motion.offset(Queue), Some(0.));
     }
 }

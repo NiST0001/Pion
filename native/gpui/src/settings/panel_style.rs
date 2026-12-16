@@ -68,19 +68,43 @@ pub fn action(
     generation: u64, palette: NativePalette, window: &mut Window, cx: &mut App,
 ) -> Projected<gpui_base::Button> {
     let id = id.into();
-    let button = super::controls::button(id.clone(), label, palette).disabled(!enabled)
-        .h(px(40.)).px_4().rounded_full().text_size(px(18.))
-        .when(enabled, |b| b.cursor_pointer());
+    let button = action_button(id.clone(), label, enabled, palette);
     card_feedback(button, id, generation, enabled, 20., palette, window, cx)
+}
+
+fn action_button(id: ElementId, label: impl Into<gpui::SharedString>, enabled: bool, palette: NativePalette) -> gpui_base::Button {
+    super::controls::button(id, label, palette).disabled(!enabled)
+        .h(px(40.)).px_4().rounded_full().text_size(px(18.))
+        .when(enabled, |b| b.cursor_pointer())
+}
+
+/// Keep the label and the single measured face on the same hover clock, including inside a popup.
+pub fn action_on(layer: Option<&ButtonLayer>, id: impl Into<ElementId>, label: impl Into<gpui::SharedString>,
+    enabled: bool, generation: u64, palette: NativePalette, window: &mut Window, cx: &mut App,
+) -> Projected<gpui_base::Button> {
+    let id = id.into();
+    let button = action_button(id.clone(), label, enabled, palette);
+    let (button, lift) = feedback(button, id, generation, enabled, palette, window, cx);
+    let button = button.text_color(hover_ink(palette, palette.colors().text, lift));
+    Projected(if palette == NativePalette::Contrast { button }
+        else if let Some(layer) = layer { button.relative().child(layer(20., lift)) }
+        else { floating(button, 20., lift, cx) })
+}
+
+pub fn hover_ink(palette: NativePalette, base: u32, lift: f32) -> gpui::Rgba {
+    let target = if base == palette.selection_ink() { palette.colors().warm } else { palette.selection_ink() };
+    rgb(base).blend(rgb(target).opacity(lift))
 }
 
 pub fn settings_hint(text: &str, palette: NativePalette) -> Div {
     div().text_size(px(18.)).line_height(px(26.)).text_color(rgb(palette.colors().muted)).child(text.to_owned())
 }
 
+pub type ButtonLayer = std::rc::Rc<dyn Fn(f32, f32) -> AnyElement>;
+
 pub struct PickerGlass {
     pub plate: AnyElement,
-    pub option: std::rc::Rc<dyn Fn(f32, f32) -> AnyElement>,
+    pub option: ButtonLayer,
 }
 
 pub struct PanelGlass {
@@ -105,7 +129,8 @@ pub fn menu_feedback(button: gpui_base::Button, id: ElementId, generation: u64, 
     palette: NativePalette, window: &mut Window, cx: &mut App) -> Projected<gpui_base::Button> {
     let (button, lift) = feedback(button, id, generation, enabled, palette, window, cx);
     let layer = cx.try_global::<PanelGlass>().filter(|_| palette != NativePalette::Contrast && lift > 0.);
-    Projected(button.relative().children(layer.map(|g| (g.menu_item)(12., lift))))
+    Projected(button.relative().text_color(hover_ink(palette, palette.colors().text, lift))
+        .children(layer.map(|g| (g.menu_item)(12., lift))))
 }
 
 pub struct PanelLight(pub fn(&Window, gpui::Point<Pixels>, Option<gpui::Point<Pixels>>, f32, f32, [f32; 3]));
@@ -237,6 +262,27 @@ pub fn floating<E: Styled + ParentElement>(element: E, radius: f32, lift: f32, c
     element.relative().children(cx.try_global::<PanelGlass>().map(|glass| (glass.regular)(radius, lift)))
 }
 
+/// The selected color continues through the write, independent of pointer admission.
+pub(crate) fn selection_gain(id: ElementId, selected: bool, palette: NativePalette, window: &mut Window, cx: &mut App) -> f32 {
+    let now = cx.background_executor().now();
+    let immediate = palette == NativePalette::Contrast || cx.reduce_motion() || !window.is_window_active() || !window.is_visible();
+    let fade = window.use_keyed_state((id, "selection-gain"), cx, |_, _| {
+        let mut fade = pion_ui::animation::SelectionFade::default();
+        fade.advance(0., selected, true);
+        (now, fade)
+    });
+    let (value, moving) = fade.update(cx, |(start, fade), _| {
+        fade.advance(now.saturating_duration_since(*start).as_secs_f64(), selected, immediate)
+    });
+    if moving { window.request_animation_frame(); }
+    value
+}
+
+pub(crate) fn selection_text(id: impl Into<ElementId>, selected: bool, palette: NativePalette, window: &mut Window, cx: &mut App) -> gpui::Rgba {
+    let gain = selection_gain(id.into(), selected, palette, window, cx);
+    rgb(palette.colors().text).blend(rgb(palette.selection_ink()).opacity(gain))
+}
+
 /// Shared geometry and selection semantics for settings grids.
 pub fn selection_card(button: gpui_base::Button, selected: bool, palette: NativePalette) -> gpui_base::Button {
     button.aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
@@ -275,6 +321,15 @@ pub fn glass_feedback<E: Styled + StatefulInteractiveElement + ParentElement>(
     if selected || lift > 0. { element.relative().child(glass(lift)) } else { element }
 }
 
+fn pointer_state(id: ElementId, window: &mut Window, cx: &mut App) -> gpui::Entity<PanelPointer> {
+    window.use_keyed_state((id, "panel-feedback"), cx, |_, _| PanelPointer::default())
+}
+
+/// A selected or accented label may override its base ink after the face was mounted.
+pub fn displayed_lift(id: ElementId, window: &mut Window, cx: &mut App) -> f32 {
+    pointer_state(id, window, cx).read(cx).fade.as_ref().map_or(0., |f| f.displayed)
+}
+
 pub fn feedback<E: Styled + StatefulInteractiveElement>(
     element: E, id: ElementId, incarnation: u64, enabled: bool,
     palette: NativePalette, window: &mut Window, cx: &mut App,
@@ -282,7 +337,7 @@ pub fn feedback<E: Styled + StatefulInteractiveElement>(
     let live = enabled && window.is_window_active() && window.is_visible() && !cx.has_active_drag();
     let animated = live && palette != NativePalette::Contrast && !cx.reduce_motion();
     let now = animated.then(|| cx.background_executor().now());
-    let pointer = window.use_keyed_state((id, "panel-feedback"), cx, |_, _| PanelPointer::default());
+    let pointer = pointer_state(id, window, cx);
     let (lift, moving) = pointer.update(cx, |state, _| state.sample(now, incarnation));
     if moving { window.request_animation_frame(); }
     let element = if live && !animated { element.hover(|s| s.underline()) } else { element };

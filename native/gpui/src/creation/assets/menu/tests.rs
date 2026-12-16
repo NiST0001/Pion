@@ -1,10 +1,11 @@
 use super::*;
+use crate::controls::content_glass::{self, Frame, SurfaceLevel};
+use pion_raytrace_lab::ui_material::{UiLightShape, corner_light_plane};
 use gpui::{AnyWindowHandle, Bounds, Keystroke, MouseButton, MouseUpEvent, PlatformInput, WindowBounds, WindowOptions, bounds};
 use std::cell::RefCell;
 
 #[derive(Default)]
 struct Faces {
-    cards: RefCell<Vec<Bounds<Pixels>>>,
     menu: Cell<Option<Bounds<Pixels>>>,
     buttons: RefCell<Vec<Bounds<Pixels>>>,
 }
@@ -12,13 +13,21 @@ impl gpui::Global for Faces {}
 
 #[test]
 fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
+    struct Host(Entity<CreationPanel>, Frame);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            content_glass::collect(self.0.clone(), self.1.clone(), true)
+        }
+    }
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
+        let frame = Frame::default();
+        frame.borrow_mut().lighting = true;
         cx.set_global(Faces::default());
         cx.set_global(style::PanelGlass {
             regular: |_, _| div().absolute().into_any_element(),
-            selection: |_, _| canvas(|b, _, cx| cx.global::<Faces>().cards.borrow_mut().push(b), |_, _, _, _| ())
-                .absolute().inset_0().size_full().into_any_element(),
+            // Force a tilted card even on the inactive headless platform.
+            selection: |radius, _| content_glass::selection_card(radius, 1., false).into_any_element(),
             picker: |_, _, _| Some(style::PickerGlass {
                 plate: div().absolute().into_any_element(),
                 option: Rc::new(|_, _| canvas(|b, _, cx| cx.global::<Faces>().buttons.borrow_mut().push(b), |_, _, _, _| ())
@@ -39,16 +48,20 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
                 p.enabled = true;
                 p.settings = json!({"installed":true,"enabled":true});
                 p.page = CreationPage::Assets;
-                p.data = json!({"project":{"id":"p","name":"海","revision":3,"assets":[
+                p.data = json!({"assetFolders":[{"id":"image","name":"图像"},{"id":"video:a","name":"视频/海"}],
+                    "project":{"id":"p","name":"海","revision":3,"assets":[
                     {"id":"sky","name":"天空.png","kind":"image","path":"assets/a.png"},
                     {"id":"sea","name":"海浪.01.png","kind":"image","path":"assets/b.png"},
                     {"id":"music","name":"主题曲","kind":"audio","path":"assets/c.wav"}
                 ]}});
+                p.data["project"]["assets"].as_array_mut().unwrap().extend((0..16)
+                    .map(|i| json!({"id":format!("extra-{i}"), "name":"远景", "kind":"image"})));
                 p.form["assetIds"] = json!({"sky":true,"sea":true});
                 p
             });
             view = Some(panel.clone());
-            cx.new(|cx| gpui_base::Root::new(panel, window, cx))
+            let host = cx.new(|_| Host(panel, frame.clone()));
+            cx.new(|cx| gpui_base::Root::new(host, window, cx))
         }).unwrap();
         let win = AnyWindowHandle::from(win);
         let panel = view.unwrap();
@@ -66,7 +79,6 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         };
         let draw = |cx: &mut App| win.update(cx, |_, window, cx| {
             let faces = cx.global::<Faces>();
-            faces.cards.borrow_mut().clear();
             faces.buttons.borrow_mut().clear();
             faces.menu.set(None);
             window.refresh();
@@ -81,9 +93,10 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
                 keystroke: Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false,
             }), cx);
         }).unwrap();
+        let card = |i: usize| content_glass::visible_bounds(frame.borrow().surfaces[i].0).unwrap();
         let menu = |i: usize, cx: &mut App| {
             draw(cx);
-            let at = cx.global::<Faces>().cards.borrow()[i].center();
+            let at = card(i).center();
             click(MouseButton::Right, at, cx);
             draw(cx);
             assert!(requests.borrow().is_empty());
@@ -101,7 +114,100 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
             input.update(cx, |s, cx| s.replace_text_in_range(None, text, window, cx));
         }).unwrap();
 
+        draw(cx);
+        let sky = card(0);
+        let sea = card(1);
+        {
+            let frame = frame.borrow();
+            assert!(frame.poses[0].1.lifted());
+            assert_eq!(frame.lights.len(), 8);
+            let plane = corner_light_plane(SurfaceLevel::Raised.depth().unwrap(), 880.);
+            for (face, lamps) in [sky, sea].into_iter().zip(frame.lights.chunks_exact(4)) {
+                let expected = crate::controls::orange_corner_lights(face, px(9.), face, size(px(1080.), px(880.)), 0, 1.);
+                for (lamp, corner) in lamps.iter().zip(expected) {
+                    assert_eq!((lamp.center, lamp.color, lamp.power), (corner.center, corner.color, corner.power));
+                    assert!(matches!(lamp.shape, UiLightShape::MountedSegment { plane_z, .. } if plane_z == plane));
+                }
+            }
+        }
+        let wheel = |position, delta, modifiers, cx: &mut App| {
+            win.update(cx, |_, window, cx| {
+                window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position, delta, modifiers, ..Default::default() }), cx);
+            }).unwrap();
+            draw(cx);
+        };
+        let ctrl = gpui::Modifiers::control();
+        let larger = ScrollDelta::Lines(point(0., 1.));
+        let grid = |cx: &App| panel.read(cx).asset_grid.measured.unwrap().0;
+        let before = grid(cx);
+        let position = point(before.bounds(7).center().x, px(440.));
+        panel.read(cx).scroll.set_offset(point(px(0.), position.y - before.bounds(7).center().y));
+        draw(cx);
+        wheel(position, larger, ctrl, cx);
+        let enlarged = grid(cx);
+        assert!(enlarged.columns < before.columns && enlarged.bounds(0).size.width > before.bounds(0).size.width);
+        assert!((enlarged.bounds(7).center().y - position.y).abs() <= px(1.));
+        let half = ScrollDelta::Pixels(point(px(0.), px(-16.)));
+        wheel(position, half, ctrl, cx);
+        assert_eq!(grid(cx).columns, enlarged.columns);
+        wheel(position, half, ctrl, cx);
+        assert_eq!(grid(cx).bounds(0).size, before.bounds(0).size);
+        let prior = panel.read(cx).scroll.offset().y;
+        wheel(position, half, Default::default(), cx);
+        assert!(panel.read(cx).scroll.offset().y < prior);
+        assert_eq!(grid(cx).bounds(0).size, before.bounds(0).size);
+        assert_eq!(panel.read(cx).selected_assets(), ["sky", "sea"]);
+
+        panel.read(cx).scroll.set_offset(Point::default());
+        draw(cx);
+        let smaller = ScrollDelta::Lines(point(0., -1.));
+        wheel(sky.center(), smaller, ctrl, cx);
+        let small = card(0);
+        assert!(small.size.width < sky.size.width && grid(cx).columns > before.columns);
+        wheel(small.center(), smaller, ctrl, cx);
+        let smallest = card(0);
+        assert!(smallest.size.width < small.size.width);
+        assert_eq!(frame.borrow().lights.len(), 8);
+        wheel(smallest.center(), smaller, ctrl, cx);
+        assert_eq!(card(0), smallest);
+        wheel(smallest.center(), larger, ctrl, cx);
+        assert_eq!(card(0).size, small.size);
+        wheel(card(0).center(), larger, ctrl, cx);
+        assert_eq!(grid(cx).bounds(0).size, before.bounds(0).size);
+
+        panel.read(cx).scroll.set_offset(point(px(0.), -sky.top() - px(40.)));
+        draw(cx);
+        assert_eq!(frame.borrow().lights.len(), 4, "only the two bottom corners of each selected asset remain");
+        panel.read(cx).scroll.set_offset(Point::default());
+        draw(cx);
+        click(MouseButton::Left, sky.center(), cx);
+        draw(cx);
+        assert_eq!(panel.read(cx).selected_assets(), ["sea"]);
+        assert_eq!(frame.borrow().lights.len(), 4);
+        click(MouseButton::Left, card(0).center(), cx);
+        frame.borrow_mut().lighting = false;
+        draw(cx);
+        assert!(frame.borrow().lights.is_empty());
+        frame.borrow_mut().lighting = true;
+
+        let blank_menu = |at, cx: &mut App| {
+            click(MouseButton::Right, at, cx);
+            draw(cx);
+            assert!(panel.read(cx).asset_menu.as_ref().unwrap().target.is_none());
+            cx.global::<Faces>().menu.get().unwrap()
+        };
+        let gap = point((sky.right() + sea.left()) * 0.5, sky.center().y);
+        blank_menu(gap, cx);
+        key("f2", cx);
+        assert!(!panel.read(cx).fields.contains_key(QUICK));
+        key("escape", cx);
+        assert!(panel.read(cx).asset_menu.is_none());
+        assert_eq!(panel.read(cx).selected_assets(), ["sky", "sea"]);
+
         let rect = menu(1, cx);
+        wheel(rect.center(), larger, ctrl, cx);
+        assert_eq!(grid(cx).bounds(0).size, before.bounds(0).size);
+        assert_eq!(frame.borrow().lights.len(), 8);
         assert!(!panel.read(cx).fields.contains_key("creation-transfer"));
         choose(rect, 0, cx);
         let input = panel.read(cx).fields[QUICK].clone();
@@ -154,6 +260,18 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         assert_eq!(panel.read(cx).value(QUICK, cx), "海边");
         click(MouseButton::Left, point(px(2.), px(2.)), cx);
         assert!(panel.read(cx).asset_menu.is_none());
+        for field in ["link", "unlink"] {
+            choose(menu(1, cx), -5, cx);
+            assert_eq!(panel.read(cx).form["creation-transfer"]["links"], true);
+            let at = cx.global::<Faces>().buttons.borrow()[0].center();
+            click(MouseButton::Left, at, cx);
+            for asset in &mut project["assets"].as_array_mut().unwrap()[..2] {
+                asset["links"] = if field == "link" { json!(["image"]) } else { Value::Null };
+            }
+            finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sky","sea"], (field):"image"}),
+                json!({"project":project}), cx);
+            assert_eq!(panel.read(cx).selected_assets(), ["sky", "sea"]);
+        }
         choose(menu(1, cx), -1, cx);
         assert_eq!(panel.read(cx).form["creation-transfer"]["args"], json!({"assetIds":["sky","sea"]}));
         key("escape", cx);
@@ -167,9 +285,37 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         assert_eq!(panel.read(cx).form["assetReference"], "sky");
         assert_eq!(panel.read(cx).form["assetPanel"], "references");
         choose(menu(1, cx), 1, cx);
-        finish("open", json!({"projectId":"p"}), json!({"project":project}), cx);
+        project["assets"][1]["links"] = json!(["image"]);
+        finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sea"],"link":"image"}), json!({"project":project}), cx);
         assert_eq!(panel.read(cx).page(), CreationPage::Images);
         assert_eq!(panel.read(cx).selected, "sea");
+
+        // The hit area extends to the bottom of an empty library, even before any grid rows exist.
+        panel.update(cx, |p, _| {
+            p.switch_page(CreationPage::Assets, "", None);
+            p.data["project"]["assets"] = json!([]);
+        });
+        draw(cx);
+        let blank = point(px(760.), px(820.));
+        choose(blank_menu(blank, cx), -2, cx);
+        key("enter", cx);
+        assert!(requests.borrow().is_empty());
+        type_text("  远景  ", cx);
+        key("enter", cx);
+        finish("assets.createFolder", json!({"projectId":"p","revision":4,"name":"远景"}), json!({
+            "project":{"id":"p","name":"海","revision":5,"assets":[],"libraryFolders":["远景"]},
+            "assetFolders":[{"id":"folder:远景","name":"远景"}]
+        }), cx);
+        assert!(panel.read(cx).asset_menu.is_none());
+        assert_eq!(panel.read(cx).form["assetFolder"], "folder:远景");
+        use crate::system::file_picker::{LocalFilePicker, Mode, WindowPicker};
+        let picker = Rc::new(RefCell::new(LocalFilePicker::default()));
+        cx.set_global(WindowPicker(picker.clone()));
+        draw(cx);
+        choose(blank_menu(blank, cx), -1, cx);
+        assert!(panel.read(cx).asset_menu.is_none() && requests.borrow().is_empty());
+        assert!(matches!(picker.borrow().pending(), Some((_, Mode::Files))));
+        picker.borrow_mut().begin_close();
         cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
     });
 }

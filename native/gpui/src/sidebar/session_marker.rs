@@ -494,7 +494,7 @@ fn document_strokes(slot: Bounds<Pixels>, outline: Pixels, lines: Pixels) -> [(P
         .map(|(x, y, u, v, half)| (at(x, y), at(u, v), half))
 }
 
-pub(super) fn file_icon() -> impl IntoElement {
+pub(super) fn file_icon() -> impl IntoElement + gpui::Styled {
     canvas(|slot, _, _| document_strokes(slot, px(0.5), px(0.5)), |_, strokes, window, _| {
         for (start, end, half) in strokes {
             window.paint_quad(fill(Bounds::from_corners(start, end).dilate(half), rgb(0xeff5f8)));

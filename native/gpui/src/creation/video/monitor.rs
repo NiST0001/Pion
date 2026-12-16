@@ -60,7 +60,8 @@ impl VideoState {
 
     fn movie<'a>(&self, data: &'a Value, use_proxies: bool) -> Option<&'a Value> {
         self.source(data, "playback").filter(|s| (s["useProxies"] == true) == use_proxies
-            && label(&s["compositionId"]) == self.switcher)
+            && label(&s["compositionId"]) == self.switcher
+            && (!s["live"].is_object() || self.playback.requested_start().is_none_or(|at| frame(&s["live"]["start"]) == at)))
     }
 
     fn preview_file<'a>(&self, data: &'a Value) -> Option<&'a str> {
@@ -72,14 +73,13 @@ impl VideoState {
 }
 
 impl CreationPanel {
-    // One recipe covers every playhead position in this revision. A drag can
-    // replace the requested frame without waiting for the read to finish.
+    // Still and play share a recipe at the same frame. Later seeks supersede an in-flight read.
     fn live_owner(&self) -> Option<Value> {
+        let start = self.video.playback.requested_start()?;
         let proxies = self.form["useProxies"] == true;
-        (self.ready() && self.page == CreationPage::Video && self.video.playback.needs_source()
-            && self.video.movie(&self.data, proxies).is_none()).then(|| {
+        (self.ready() && self.page == CreationPage::Video && self.video.movie(&self.data, proxies).is_none()).then(|| {
             let mut owner = json!({"projectId":self.video.project, "revision":self.data["project"]["revision"],
-                "sequenceId":self.video.sequence, "useProxies":proxies});
+                "sequenceId":self.video.sequence, "useProxies":proxies, "start":start});
             if !self.video.switcher.is_empty() { owner["compositionId"] = json!(self.video.switcher); }
             owner
         })
@@ -325,7 +325,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_live_recipe_serves_latest_seek_and_does_not_cross_revisions_or_resume_after_stop() {
+    fn live_recipe_follows_the_latest_seek_and_is_shared_with_play_at_that_frame() {
         let mut panel = CreationPanel::new(Default::default());
         panel.wire.set_scope(BusinessScope { epoch: 1, active: true, target: None, selection: 0 });
         panel.enabled = true;
@@ -334,11 +334,18 @@ mod tests {
         panel.video.project = "p".into();
         panel.video.sequence = "s".into();
         panel.video.seek(12);
-        let key = panel.live_owner().unwrap();
-        let mut movie = key.clone();
-        movie["live"] = json!({"width":16, "height":8, "video":{"sources":[], "graph":"color=red:s=16x8"}});
+        let old = panel.live_owner().unwrap();
+        assert_eq!(old["start"], 12);
         panel.video.seek(21);
+        let key = panel.live_owner().unwrap();
+        assert_eq!(key["start"], 21);
+        panel.live_reply(&old, json!({"playback":{"live":{"start":12}}}));
+        assert!(panel.data["playback"].is_null());
+        let mut movie = key.clone();
+        movie["live"] = json!({"start":21, "width":16, "height":8, "video":{"sources":[], "graph":"color=red:s=16x8,setpts=N+21"}});
         panel.live_reply(&key, json!({"playback":movie}));
+        panel.video.playback.start(21, None);
+        assert!(panel.live_owner().is_none());
         assert_eq!(panel.video.movie(&panel.data, false), Some(&movie));
         assert_eq!(panel.video.cursor, 21);
         panel.video.switcher = "take".into();
@@ -347,6 +354,9 @@ mod tests {
         panel.video.switcher.clear();
         panel.live_reply(&switcher, json!({"playback": switcher}));
         assert_eq!(panel.video.movie(&panel.data, false), Some(&movie));
+        panel.video.playback.pause();
+        panel.video.playback.start(28, None);
+        assert_eq!(panel.live_owner().unwrap()["start"], 28);
         panel.data["project"]["revision"] = json!(8);
         panel.live_reply(&key, json!({"error":"old"}));
         assert!(panel.error.is_none() && panel.video.movie(&panel.data, false).is_none());
@@ -355,7 +365,10 @@ mod tests {
         panel.live_reply(&pending, json!({"error":"stopped"}));
         assert!(panel.error.is_none() && panel.live_owner().is_none());
         panel.video.seek(7);
-        panel.live_reply(&pending, json!({"error":"素材已离线"}));
+        panel.live_reply(&pending, json!({"error":"旧位置已失效"}));
+        assert!(panel.error.is_none());
+        let current = panel.live_owner().unwrap();
+        panel.live_reply(&current, json!({"error":"素材已离线"}));
         assert_eq!(panel.error.as_deref(), Some("素材已离线"));
         assert!(panel.live_owner().is_none());
     }

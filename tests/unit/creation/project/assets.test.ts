@@ -48,12 +48,19 @@ it('imports same-name originals, organizes a batch and relinks one ID without ov
   await applyAssetEdit(open, 'assets.update', { ids: [a.id, b.id], tags: ['雨', ' 夜 ', '雨'], folder: '序章/夜' })
   await applyAssetEdit(open, 'assets.update', { ids: [a.id], name: '夜景' })
   expect(b).toMatchObject({ name: 'ref.png', tags: ['雨', '夜'], folder: '序章/夜' })
+  const beforeLinks = a.updatedAt
+  for (const link of ['image', 'folder:', 'folder:序章/夜']) await applyAssetEdit(open, 'assets.update', { ids: [a.id, b.id], link })
+  expect(a.links).toEqual(['image', 'folder:'])
+  expect(a.updatedAt).toBe(beforeLinks)
+  await applyAssetEdit(open, 'assets.update', { ids: [b.id], folderId: 'image' })
+  expect(b).toMatchObject({ folder: '图像', folderId: 'image', links: ['folder:'] })
   a.height = 10
   await expect(applyAssetEdit(open, 'assets.relink', { id: a.id, path: wrongKind })).rejects.toThrow('类型')
   expect(open.project.assets[0]).toBe(a)
   await applyAssetEdit(open, 'assets.relink', { id: a.id, path: replacement })
   const updated = open.project.assets[0]
   expect(updated).toMatchObject({ id: a.id, name: '夜景', width: 7, tags: ['雨', '夜'], folder: '序章/夜' })
+  expect(updated.links).toEqual(['image', 'folder:'])
   expect(updated.height).toBeUndefined()
   expect(updated.path).not.toBe(a.path)
   expect(await readFile(join(root, 'film', updated.path), 'utf8')).toBe('new.png')
@@ -201,6 +208,11 @@ it('transfers cyclic job, timeline and entity dependencies once, rewrites links 
     ]
   })
   video.jobId = 'render'
+  await applyAssetEdit(source, 'assets.update', { ids: [video.id], folderId: 'video:seq' })
+  await applyAssetEdit(source, 'assets.update', { ids: [still.id], folderId: 'canvas:default', link: 'video:seq' })
+  await applyAssetEdit(source, 'assets.update', { ids: [still.id], link: 'image' })
+  await expect(applyAssetEdit(source, 'assets.update', { ids: [guide.id, voice.id], link: 'image' })).rejects.toThrow('只接收图片')
+  expect(guide.links).toBeUndefined()
   source.project.jobs.push({ id: 'render', createdAt: 1, status: 'done', outputId: video.id,
     input: { provider: 'dreamina', kind: 'video', prompt: '入场', assetIds: [still.id], entities: [ref], sequenceId: 'seq', trackId: 'ai' } })
   target.project.types.push({ id: 'person', name: '另一种角色', fields: [] })
@@ -217,6 +229,9 @@ it('transfers cyclic job, timeline and entity dependencies once, rewrites links 
     expect(await readFile(join(root, 'to', copied.path), 'utf8')).toBe(copied.name)
   }
   expect(await readFile(join(root, 'to', asset(cover.name).thumbnail!), 'utf8')).toBe('from/Cache/thumb.png')
+  expect(asset(video.name).folderId).toBe(`video:${seq.id}`)
+  expect(asset(still.name)).toMatchObject({ folder: '', links: [`video:${seq.id}`, 'image'] })
+  expect(asset(still.name).folderId).toBeUndefined()
   expect(hero.coverId).toBe(asset(cover.name).id)
   expect(seq.coverId).toBe(hero.coverId)
   expect(hero.values.原文).toBe(cover.id)

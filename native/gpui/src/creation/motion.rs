@@ -9,8 +9,10 @@ pub(super) use crate::controls::motion_timing as timing;
 pub(super) fn tone(mut button: style::Projected<Button>, selected: bool, [idle, active]: [u32; 2], p: NativePalette,
     window: &mut Window, cx: &mut App) -> style::Projected<Button> {
     let key = button.interactivity().element_id.clone().unwrap();
+    let lift = style::displayed_lift(key.clone(), window, cx);
     let gain = transition((key, "active"), if selected { 1_f32 } else { 0. }, timing(160, p, window, cx), window, cx);
-    button.selected(selected).text_color(rgb(idle).blend(rgb(active).opacity(gain)))
+    let ink = style::hover_ink(p, idle, lift).blend(style::hover_ink(p, active, lift).opacity(gain));
+    button.selected(selected).text_color(ink)
 }
 
 #[derive(Clone, Copy, PartialEq)]

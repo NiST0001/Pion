@@ -122,32 +122,26 @@ impl CommandDrawer {
             panel.retire_command_drawer();
         });
     }
-}
 
-/// Host layout for the model/thinking drawer only. The retained native handle
-/// still measures and clips; the destination page owns the only wheel writer.
-pub(crate) struct PickerSurface;
-
-impl PickerSurface {
     /// In the fully expanded viewport, the heading precedes the first card
     /// (or slider). The card itself takes input only inside its prepaint clip.
-    pub(crate) fn first_control_top(window: &Window) -> f32 {
+    pub(crate) fn first_picker_control_top(window: &Window) -> f32 {
         [COMMAND_PADDING, PICKER_HEADING_HEIGHT, PICKER_GAP].into_iter()
             .map(|part| window.pixel_snap(px(part)).as_f32()).sum()
     }
+}
 
-    pub(crate) fn present(panel: &Entity<InteractionPanel>, cx: &App) -> bool {
-        panel.read(cx).controls.as_ref().is_some_and(WorkspaceControls::picker_open)
+impl InteractionPanel {
+    pub(crate) fn picker_copy(&self, page: DrawerPage, height: f32) -> Option<(Pixels, Div)> {
+        let (y, copy) = self.picker_presentation.picker_copy(page)?;
+        let palette = if self.forced_colors { NativePalette::Contrast } else { self.palette };
+        Some((y, command_body(palette).child(copy.render(palette, height - PICKER_CHROME))))
     }
+}
 
-    /// The host also occludes the enclosing clipped drawer (including its
-    /// spacers) so packets outside the destination cannot reach the transcript.
-    pub(crate) fn viewport(id: &'static str, scroll: &gpui::ScrollHandle, content: impl IntoElement, interactive: bool) -> Div {
-        let viewport = div().id(id).w_full().flex_1().min_h(px(0.))
-            .overflow_hidden().track_scroll(scroll).child(content);
-        div().relative().w_full().flex_1().min_h(px(0.)).overflow_hidden().flex().flex_col()
-            .child(viewport).when(interactive, |view| view.child(gpui_base::Scrollbar::vertical(scroll).viewport_from_layout()))
-    }
+fn command_body(palette: NativePalette) -> Div {
+    div().w_full().min_w_0().flex().flex_col().gap_2().p(px(COMMAND_PADDING))
+        .text_size(px(12.)).text_color(rgb(palette.colors().text))
 }
 
 impl RenderOnce for CommandDrawer {
@@ -303,7 +297,7 @@ impl Body {
     }
 
     pub(super) fn render(self, controls: &WorkspaceControls, clone_label: Option<&SharedString>, palette: NativePalette,
-        interactive: bool, choices: Option<AnyElement>, slider: Option<SliderPaint>, presentation: &super::picker_motion::Presentation,
+        choices: Option<AnyElement>, slider: Option<SliderPaint>,
     ) -> Div {
         let Self { model_actions, mode_actions, warning, clone_actions, resume_rows, resume_cancel, history_recovery } = self;
         if choices.is_none() && mode_actions.is_empty() && clone_actions.is_empty()
@@ -312,8 +306,7 @@ impl Body {
         let heading = |label: String| div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(label);
         let row = |buttons: Vec<AnyElement>| div().min_w_0().flex().flex_wrap().gap_2().children(buttons);
         // The host supplies the glass and the native scroll viewport.
-        let mut body = div().w_full().min_w_0().flex().flex_col().gap_2().p(px(COMMAND_PADDING))
-            .text_size(px(12.)).text_color(rgb(c.text));
+        let mut body = command_body(palette);
         if !history_recovery.is_empty() {
             body = body.child(div().id("backend-history-recovery").min_w_0().flex().flex_col().gap_1()
                 .child(div().child("历史读取失败"))
@@ -326,7 +319,7 @@ impl Body {
         if let Some(choices) = choices {
             let active = picker(controls.model_label.as_deref().unwrap_or("模型与思考等级"), palette,
                 choices, model_actions, slider).id("backend-model-picker").key_context(MODEL_KEYS);
-            body = body.child(presentation.render(active.into_any_element(), palette, !interactive));
+            body = body.child(active);
         }
         if let Some(label) = &controls.resume_label {
             body = body.child(div().id("backend-resume-picker").key_context(RESUME_KEYS)

@@ -137,19 +137,24 @@ export function selectExistingNativeBackend<T extends { cwd: string; sessionPath
 
 export interface SessionBranchMembership {
   path: string
-  manager: SessionManager
   count: number
   leafId: string | null
   branch: SessionEntry[]
   mode?: AgentMode
+  history?: { signature: string; snapshot: SessionHistorySnapshot }
 }
 
-export function captureSessionBranch(prior: SessionBranchMembership | undefined, path: string, manager: SessionManager,
-  leafId: string | null, count: number): SessionBranchMembership {
-  if (prior?.path === path && prior.manager === manager && prior.leafId === leafId && prior.count === count) return prior
+export function captureSessionBranch(cache: WeakMap<SessionManager, SessionBranchMembership>, path: string,
+  manager: SessionManager): SessionBranchMembership {
+  const prior = cache.get(manager)
+  const leafId = manager.getLeafId()
+  const count = manager.getEntryCount()
+  if (prior?.path === path && prior.leafId === leafId && prior.count === count) return prior
   const branch = manager.getBranch() // SDK returns a fresh membership array; entries are borrowed.
   Object.freeze(branch)
-  return { path, manager, leafId, count, branch }
+  const membership = { path, leafId, count, branch }
+  cache.set(manager, membership)
+  return membership
 }
 
 export type SessionHistorySnapshot = NativeHistorySourceSnapshot & { readonly contextEntries: readonly SessionEntry[] }

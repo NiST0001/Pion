@@ -58,7 +58,7 @@ impl Search {
                 self.scanned.min(rows.len().saturating_sub(1))
             } else {
                 self.rows.iter().zip(rows.iter()).take(self.scanned)
-                    .take_while(|(a, b)| a.user == b.user && a.text == b.text).count()
+                    .take_while(|(a, b)| a.same_body(b)).count()
             };
             let keep = marks.hits.partition_point(|h| (h.order >> 32) < common as u64);
             marks.hits.truncate(keep);
@@ -75,7 +75,9 @@ impl Search {
                 order += 1;
             };
             if plain_user(row) { visit(&row.text); }
-            else if !row.text.is_empty() { native_markdown_blocks::visit_display_text(&row.text, visit); }
+            else if row.has_body() {
+                native_markdown_blocks::visit_display_text(&row.text, row.tool_group.as_deref(), visit);
+            }
             self.scanned += 1;
             if self.scanned < rows.len() && start.elapsed() >= Duration::from_millis(2) { return (true, None); }
         }

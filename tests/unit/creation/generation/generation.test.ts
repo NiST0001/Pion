@@ -53,6 +53,42 @@ beforeEach(async () => {
     remote: { ...job.remote, threadId: 'test', runId: job.id, ...(action === 'status' && { ready: 'true' }) } }))
 })
 
+it('图像页单次生成直接提交，保留原件、任务与结果，不写待确认草案', async () => {
+  open = await projects.edit(open.entry.id, 1, 'window', p => {
+    p.assets.push({ id: 'ref', kind: 'image', name: '鹤', path: 'assets/ref.png', folder: '', tags: [], updatedAt: 1 })
+    p.entities.push({ id: 'bird', typeId: 'character', name: '白鹤', description: '白羽', values: {}, assetIds: ['ref'], variants: [], updatedAt: 1 })
+  })
+  const editor = new CreationWorkspace(profile, join(root, 'sdk'))
+  const args = { projectId: open.entry.id, revision: open.project.revision,
+    image: { ...image, prompt: '@白鹤 飞过芦苇', size: '1024x1024', quality: 'high' } }
+  await expect(call('confirm', args, 'session:one')).rejects.toThrow('窗口')
+  const submit = () => editor.run({ op: 'generate.confirm', args }, () => {})
+  codex.mockImplementationOnce(async (view, job) => {
+    expect(view.project.assets.map(a => a.id)).toEqual(['ref'])
+    expect((await persisted()).project.jobs).toMatchObject([{ id: job.id, status: 'unknown' }])
+    return saveImage(view, job)
+  })
+  const result = await submit()
+  const { project } = await persisted()
+  expect(result).toMatchObject({ notice: '已生成图像并加入素材库', imageOutputId: project.jobs[0].outputId })
+  expect(project.revision).toBe(args.revision + 2)
+  expect(project.jobs).toMatchObject([{ status: 'done', origin: 'window', input: {
+    prompt: expect.stringContaining('白羽'), assetIds: ['ref'], size: '1024x1024', quality: 'high' } }])
+  expect(project.assets.at(-1)).toMatchObject({ id: project.jobs[0].outputId, folderId: 'image' })
+  await expect(submit()).rejects.toThrow('版本')
+  expect(codex).toHaveBeenCalledTimes(1)
+
+  open = await persisted()
+  await expect(call('confirm', { image: { ...dream, prompt: '' } })).rejects.toThrow('描述')
+  expect(visual).not.toHaveBeenCalled()
+  const remote = await call('confirm', { image: dream })
+  expect(remote.jobs.at(-1)).toMatchObject({ status: 'submitted', input: dream })
+  visual.mockResolvedValueOnce({ status: 'draft', error: '上传失败' })
+  const failed = await call('confirm', { image: dream })
+  expect(failed.jobs.map(j => j.status)).toEqual(['done', 'submitted', 'failed'])
+  expect(visual).toHaveBeenCalledTimes(2)
+})
+
 it('本地固定实体、请求参数和原件；批量确认逐项收口，重开、撤销及重复 ID 均保留结果', async () => {
   const source = { id: 'cover', kind: 'image' as const, path: 'assets/old.png', name: '原图', updatedAt: 1, tags: [], folder: '' }
   await writeFile(join(work, source.path), 'first')
@@ -83,7 +119,7 @@ it('本地固定实体、请求参数和原件；批量确认逐项收口，重�
   expect(codex.mock.calls[0][1].input.prompt).toContain('银色')
   expect(result.jobs[0]).toMatchObject({ status: 'failed', error: '额度不足' })
   expect(result.jobs[1]).toMatchObject({ status: 'done', outputId: result.assets[1].id })
-  expect(result.assets[1]).toMatchObject({ path: `assets/${second}.png`, jobId: second, width: 120, height: 80 })
+  expect(result.assets[1]).toMatchObject({ path: `assets/${second}.png`, jobId: second, width: 120, height: 80, folderId: 'image' })
   const cancelled = await call('cancel', { ids: [first, second, third] })
   expect(cancelled.jobs.map(job => job.id)).toEqual([first, second])
   open = await projects.undo(open.entry.id, cancelled.revision)
@@ -360,7 +396,7 @@ it('本地预演只做一次，一条多镜轨使用一个请求；原任务查�
   expect(result.jobs).toHaveLength(1)
   expect(result.jobs[0]).toMatchObject({ status: 'done', outputId: result.assets[1].id,
     remote: { delivery: 'manual', ready: 'true', runId: draft.id } })
-  expect(result.assets[1]).toMatchObject({ kind: 'video', jobId: draft.id })
+  expect(result.assets[1]).toMatchObject({ kind: 'video', jobId: draft.id, folderId: 'video:s', folder: '视频/雨' })
   expect(await readFile(join(work, result.assets[1].path), 'utf8')).toBe('manual export')
   await expect(call('attach', attach)).rejects.toThrow()
   expect(visual).toHaveBeenCalledTimes(2)

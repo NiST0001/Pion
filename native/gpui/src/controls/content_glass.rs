@@ -217,14 +217,17 @@ pub(crate) fn star(bounds: Bounds<Pixels>, window: &Window) {
     snapshot.pending_poses.push((face, GlassPose::STAR));
 }
 
+pub(super) fn light_frame(window: &Window) -> Option<Frame> {
+    current(window)?.active_frame(window).filter(|frame| frame.borrow().lighting)
+}
+
 /// Measured foreground lights share the window's normal light table and crop.
 pub(crate) fn light(window: &Window, start: gpui::Point<Pixels>, end: Option<gpui::Point<Pixels>>,
     diameter: f32, power: f32, color: [f32; 3]) {
     use pion_raytrace_lab::ui_material::{UiLight, UiLightShape};
-    let Some(lease) = current(window) else { return; };
-    let Some(frame) = lease.frame.upgrade() else { return; };
+    if power <= 0. { return; }
+    let Some(frame) = light_frame(window) else { return; };
     let mut frame = frame.borrow_mut();
-    if !frame.lighting || !frame.accepting || power <= 0. { return; }
     let viewport = window.viewport_size();
     let mask = window.content_mask().bounds;
     let shape = match end {

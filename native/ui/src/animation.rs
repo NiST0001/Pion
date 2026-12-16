@@ -61,6 +61,32 @@ impl Default for ScalarTransition {
     fn default() -> Self { Self::new(0.0) }
 }
 
+/// Selected glyphs, fills and lights share the same reversible brightness curve.
+#[derive(Default)]
+pub struct SelectionFade {
+    selected: bool,
+    displayed: f32,
+    curve: ScalarTransition,
+}
+
+impl SelectionFade {
+    pub fn displayed(&self) -> f32 { self.displayed }
+
+    pub fn advance(&mut self, now: f64, selected: bool, immediate: bool) -> (f32, bool) {
+        let target = if selected { 1. } else { 0. };
+        if immediate {
+            self.curve = ScalarTransition::new(target);
+        } else if self.selected != selected {
+            // Start at the last rendered amount, even if the next frame is late.
+            self.curve = ScalarTransition::new(self.displayed);
+            self.curve.retarget(now, target, if selected { 0.160 } else { 0.220 });
+        }
+        self.selected = selected;
+        self.displayed = self.curve.sample(now);
+        (self.displayed, self.curve.active(now))
+    }
+}
+
 /// A fold pose advanced only by the frame time admitted by its host.
 #[derive(Clone, Debug, Default)]
 pub struct Disclosure {

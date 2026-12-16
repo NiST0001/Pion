@@ -18,23 +18,18 @@ impl PreferencesPanel {
         cx: &mut Context<Self>,
     ) -> panel_style::Projected<Button> {
         let id = id.into();
-        let button = self.action_button(id.clone(), label, enabled, selected, action, cx);
-        panel_style::panel_feedback(button, id, Rc::as_ptr(&self.stamp) as usize as u64,
-            enabled, selected, self.palette, window, cx)
-    }
-
-    fn action_button(&self, id: ElementId, label: impl Into<gpui::SharedString>, enabled: bool, selected: bool,
-        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &Context<Self>) -> Button {
         let stamp = self.stamp.clone();
-        controls::button(id, label, self.palette).disabled(!enabled)
+        let button = controls::button(id.clone(), label, self.palette).disabled(!enabled)
             .h(px(38.)).text_size(px(17.)).font_weight(gpui::FontWeight::MEDIUM)
-            .when(selected, |b| b.text_color(rgb(self.palette.selection_ink()))
-                .styles(|s| s.disabled(|d| d.opacity(1.))))
+            .text_color(panel_style::selection_text(id.clone(), selected, self.palette, window, cx))
+            .when(selected, |b| b.styles(|s| s.disabled(|d| d.opacity(1.))))
             .on_click(cx.listener(move |panel, _, window, cx| {
                 if enabled && panel.scope.active && Rc::ptr_eq(&stamp, &panel.stamp) {
                     action(panel, window, cx);
                 }
-            }))
+            }));
+        panel_style::panel_feedback(button, id, Rc::as_ptr(&self.stamp) as usize as u64,
+            enabled, selected, self.palette, window, cx)
     }
     fn choice(
         &self,
@@ -108,11 +103,12 @@ impl PreferencesPanel {
                     .unwrap_or(true),
             ),
         ] {
+            let shown = self.state.pending_args("display.set").and_then(|a| a["patch"][key].as_bool()).unwrap_or(value);
             metrics = metrics.child(row(label, "", p).child(self.action(
                 ("preferences-metric", index as usize),
-                if self.preview_about.is_some() { "仅供预览" } else if value { "开启" } else { "关闭" },
+                if self.preview_about.is_some() { "仅供预览" } else if shown { "开启" } else { "关闭" },
                 enabled,
-                self.display.is_some() && value,
+                self.display.is_some() && shown,
                 move |panel, _, cx| panel.submit("display.set", json!({"patch":{key:!value}}), cx),
                 window,
                 cx,
@@ -271,15 +267,16 @@ impl PreferencesPanel {
                 self.session.as_ref().and_then(|s| s.auto_retry),
             ),
         ] {
+            let shown = self.state.pending_args("session.set").and_then(|a| a["patch"][key].as_bool()).or(value);
             behavior = behavior.child(row(label, "", p).child(self.action(
                 ("preferences-session-bool", index as usize),
-                match value {
+                match shown {
                     Some(true) => "开启",
                     Some(false) => "关闭",
                     None => "未提供",
                 },
                 enabled && value.is_some(),
-                value == Some(true),
+                shown == Some(true),
                 move |panel, _, cx| {
                     if let Some(value) = value {
                         panel.session_patch(key, json!(!value), cx);

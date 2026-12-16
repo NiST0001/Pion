@@ -5,11 +5,13 @@ use pion_native_dev::agent_wire::AgentMethod;
 use std::cell::RefCell;
 
 #[derive(Default)]
-struct Faces(RefCell<Vec<(bool, Bounds<Pixels>)>>);
+struct Faces(RefCell<Vec<(bool, Bounds<Pixels>, gpui::Hsla)>>);
 impl gpui::Global for Faces {}
 
 fn face(option: bool) -> gpui::AnyElement {
-    canvas(move |bounds, _, cx| cx.global::<Faces>().0.borrow_mut().push((option, bounds)), |_, _, _, _| {})
+    canvas(move |bounds, window, cx| {
+        cx.global::<Faces>().0.borrow_mut().push((option, bounds, window.text_style().color));
+    }, |_, _, _, _| {})
         .absolute().inset_0().into_any_element()
 }
 
@@ -61,7 +63,9 @@ fn local_instances_join_all_profile_choices_without_blocking_or_overwriting_the_
         respond(json!({"models":[{"provider":"pion-lmstudio-local","id":"stale"}]}), cx);
         assert_eq!(panel.read(cx).models.explicit.len(), 1);
         assert_eq!(panel.read(cx).models.flight, Some((3, CHAT_PORT)));
-        let trigger = draw(cx).into_iter().find(|(option, _)| !option).unwrap().1;
+        let accent = gpui::Hsla::from(gpui::rgb(panel.read(cx).palette.selection_ink()));
+        let (_, trigger, ink) = draw(cx).into_iter().find(|(option, ..)| !option).unwrap();
+        assert_eq!(ink, accent);
         click(trigger, cx);
         assert!(panel.read(cx).picker.is_open("/model"));
         respond(json!({"models":[local],"embeddings":[]}), cx);
@@ -72,10 +76,12 @@ fn local_instances_join_all_profile_choices_without_blocking_or_overwriting_the_
         assert_eq!(p.models.inherited[1].value, local);
         assert_eq!(p.form["model"], remote);
         assert!(p.picker.is_open("/model"));
-        let faces = draw(cx);
-        let first = faces.iter().filter(|(option,b)| *option && b.size.height == px(46.))
-            .map(|(_,b)| *b).min_by_key(|b| b.top()).expect("visible model");
-        click(first, cx);
+        let mut choices: Vec<_> = draw(cx).into_iter().filter(|(option,b,_)| *option && b.size.height == px(46.)).collect();
+        choices.sort_by_key(|(_, b, _)| b.top());
+        // A new first row has the keyboard cursor; only the saved provider is orange.
+        assert_ne!(choices[0].2, accent);
+        assert_eq!(choices[1].2, accent);
+        click(choices[0].1, cx);
         assert_eq!(panel.read(cx).form["model"], local);
         assert!(!panel.read(cx).picker.is_open("/model"));
         panel.update(cx, |p, cx| p.models.refresh(CHAT_PORT, cx));
@@ -85,6 +91,14 @@ fn local_instances_join_all_profile_choices_without_blocking_or_overwriting_the_
         assert_eq!(p.form["model"], local);
         assert_eq!(p.form["name"], "草稿");
         assert!(p.ready());
+        assert_eq!(draw(cx).into_iter().find(|(option, ..)| !option).unwrap().2, accent);
+
+        panel.update(cx, |p, cx| { p.form["model"] = Value::Null; cx.notify(); });
+        let (_, trigger, ink) = draw(cx).into_iter().find(|(option, ..)| !option).unwrap();
+        assert_ne!(ink, accent);
+        click(trigger, cx);
+        let (_, _, ink) = draw(cx).into_iter().find(|(option,b,_)| *option && b.size.height == px(46.)).unwrap();
+        assert_ne!(ink, accent);
         cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
     });
 }

@@ -62,6 +62,33 @@ impl BackendChat {
         self.drafts.iter().filter(|(_, t)| t.cwd == self.cwd && t.session_path.is_none()).map(|(route, _)| route.as_str())
     }
 
+    /// Retire the old list and host route before asking for the next registered
+    /// project. Late list responses belong to the removed worktree's visibility.
+    pub(crate) fn leave_removed_project(&mut self) {
+        self.discover_startup_project();
+        self.reload_project_selection(None);
+    }
+
+    // A retained checkout still owns its sessions, but the directory operation
+    // stopped its SDK writers. Register the same route under a fresh revision.
+    pub(crate) fn reopen_retained_project(&mut self) {
+        let next = self.selected.clone().map(|s| (s.route, s.target));
+        self.reload_project_selection(next);
+    }
+
+    fn reload_project_selection(&mut self, next: Option<(String, ConversationTarget)>) {
+        self.visibility += 1;
+        self.catalog_only = None;
+        self.listed = false;
+        self.list_failed = false;
+        if let Some((route, target)) = &next && target.session_path.is_none() {
+            self.draft_starts.remove(route);
+        }
+        if let Err(reason) = self.activate(next) { self.error = Some(reason); }
+        else { self.prepare_selected_session(); }
+        if self.active && let Err(reason) = self.refresh_list() { self.error = Some(reason); }
+    }
+
     /// Only an explicit successful host rename can relocate a selection. Discovery
     /// (including seeing a familiar branch in another directory) never calls this.
     pub(crate) fn apply_project_rename(&mut self, cwd: &str, moved: &BTreeMap<String, String>,
@@ -80,10 +107,6 @@ impl BackendChat {
         if !retired.is_empty() { self.drop_history(retired); }
         let Some(next_cwd) = moved.get(&self.cwd).cloned().or_else(||
             (moved.is_empty() && self.cwd == cwd).then(|| self.cwd.clone())) else { return false; };
-        self.catalog_only = None;
-        self.visibility += 1;
-        self.listed = false;
-        self.list_failed = false;
         self.cwd = next_cwd;
         let next = self.selected.clone().and_then(|source| {
             let mut next = source.clone();
@@ -95,14 +118,10 @@ impl BackendChat {
                     next.route = session_route(dest, next.target.session_id.as_deref()?);
                     self.adopt_migration(&source, &next);
                 }
-            } else {
-                self.draft_starts.remove(&source.route);
             }
             Some((next.route, next.target))
         });
-        if let Err(reason) = self.activate(next) { self.error = Some(reason); }
-        else { self.prepare_selected_session(); }
-        let _ = self.refresh_list();
+        self.reload_project_selection(next);
         true
     }
 

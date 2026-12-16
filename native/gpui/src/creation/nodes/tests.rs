@@ -10,7 +10,11 @@ struct Faces {
     editor: Cell<Option<Bounds<Pixels>>>,
     menu: Cell<Option<Bounds<Pixels>>>,
     choices: RefCell<Vec<Bounds<Pixels>>>,
+    under_plate: Cell<bool>,
+    triggers: RefCell<Vec<Bounds<Pixels>>>,
     buttons: RefCell<Vec<Bounds<Pixels>>>,
+    tools: RefCell<Vec<Bounds<Pixels>>>,
+    canvases: RefCell<Vec<Bounds<Pixels>>>,
 }
 impl gpui::Global for Faces {}
 
@@ -21,7 +25,8 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
         cx.set_global(Faces::default());
         cx.set_global(style::PanelGlass {
             regular: |_, _| canvas(|b, _, cx| {
-                if b.size.height == px(28.) && b.size.width > px(28.) { cx.global::<Faces>().choices.borrow_mut().push(b); }
+                if b.size.height == px(34.) { cx.global::<Faces>().tools.borrow_mut().push(b); }
+                if b.size.height == px(28.) { cx.global::<Faces>().under_plate.set(true); }
             }, |_, _, _, _| ()).absolute().inset_0().size_full().into_any_element(),
             selection: |_, _| canvas(|b, _, cx| {
                 // Searchable picker triggers share the card material.
@@ -31,7 +36,10 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
                 plate: canvas(|b, _, cx| cx.global::<Faces>().editor.set(Some(b)), |_, _, _, _| ())
                     .absolute().inset_0().size_full().into_any_element(),
                 option: Rc::new(|r, _| canvas(move |b, _, cx| {
+                    if r == 20. && b.size.height == px(28.) && b.size.width > px(28.) { cx.global::<Faces>().choices.borrow_mut().push(b); }
+                    if r == 10. { cx.global::<Faces>().triggers.borrow_mut().push(b); }
                     if r == 19. { cx.global::<Faces>().buttons.borrow_mut().push(b); }
+                    if r == 15. { cx.global::<Faces>().canvases.borrow_mut().push(b); }
                 }, |_, _, _, _| ()).absolute().inset_0().size_full().into_any_element()),
             }),
             menu: |_, _, _| Some(canvas(|b, _, cx| cx.global::<Faces>().menu.set(Some(b)), |_, _, _, _| ())
@@ -72,8 +80,12 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
                 cx.global::<Faces>().editor.set(None);
                 cx.global::<Faces>().menu.set(None);
                 cx.global::<Faces>().choices.borrow_mut().clear();
+                cx.global::<Faces>().triggers.borrow_mut().clear();
+                cx.global::<Faces>().under_plate.set(false);
                 cx.global::<Faces>().cards.borrow_mut().clear();
                 cx.global::<Faces>().buttons.borrow_mut().clear();
+                cx.global::<Faces>().tools.borrow_mut().clear();
+                cx.global::<Faces>().canvases.borrow_mut().clear();
                 window.refresh(); window.draw(cx).clear(cx);
                 let viewport = panel.read(cx).board.rect.get();
                 cx.global::<Faces>().cards.take().into_iter().filter(|b| viewport.contains(&b.center())).collect::<Vec<_>>()
@@ -116,6 +128,11 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
                 }), cx);
             }).unwrap();
             let drag = |a, b, cancel, cx: &mut App| gesture(MouseButton::Left, a, b, cancel, cx);
+            let key = |key, cx: &mut App| win.update(cx, |_, window, cx| {
+                window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false,
+                }), cx);
+            }).unwrap();
             let pan = |a, b, cx: &mut App| gesture(MouseButton::Middle, a, b, false, cx);
             draw(cx);
             let cards = draw(cx);
@@ -129,7 +146,35 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             drag(out, input, true, cx);
             assert!(requests.borrow().is_empty());
             draw(cx);
-            drag(out, input, false, cx);
+            let follow = |from, to, cx: &mut App| {
+                drag(from, from, false, cx);
+                draw(cx);
+                win.update(cx, |_, window, cx| {
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                        position: to, pressed_button: None, ..Default::default()
+                    }), cx);
+                }).unwrap();
+                draw(cx);
+                assert!(cx.global::<Faces>().editor.get().is_none());
+                assert!(requests.borrow().is_empty());
+                let lines = panel.read(cx).wiring();
+                assert_eq!(lines.len(), 1);
+                let tip = if from == out { lines[0].1 } else { lines[0].0 };
+                assert_eq!(tip, to - rect.origin);
+            };
+            let blank = rect.origin + point(px(16.), px(16.));
+            follow(out, blank, cx);
+            drag(blank, blank, false, cx);
+            assert!(panel.read(cx).wiring().is_empty());
+            assert!(requests.borrow().is_empty());
+            draw(cx);
+            if w > 800. {
+                drag(out, input, false, cx);
+            } else {
+                follow(input, out, cx);
+                drag(out, out, false, cx);
+            }
+            assert!(panel.read(cx).board.drag.is_none());
             let link = take("nodes.edit");
             assert_eq!(link.params["args"]["edits"], json!([{"op":"connect", "from":"i", "id":"v"}]));
             let mut project = panel.read(cx).data["project"].clone();
@@ -144,6 +189,8 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             assert!((popup.center().x - cards[1].center().x).abs() < px(2.));
             let choices = cx.global::<Faces>().choices.take();
             assert_eq!(choices.len(), 4, "{choices:?}");
+            assert!(!cx.global::<Faces>().under_plate.get());
+            assert_eq!(cx.global::<Faces>().triggers.borrow().len(), 4, "service, model, connections and output");
             let draft = choices[3].center();
             assert!(popup.contains(&draft));
             drag(draft, draft, false, cx);
@@ -174,6 +221,7 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             assert_eq!(panel.read(cx).selected, "i");
             let k = panel.read(cx).board.camera.scale;
             wheel(popup.center(), cx);
+            key("f", cx);
             assert_eq!(panel.read(cx).board.camera.scale, k);
             let type_text = |s, cx: &mut App| win.update(cx, |_, window, cx| {
                 editor.update(cx, |input, cx| input.replace_text_in_range(None, s, window, cx));
@@ -216,8 +264,10 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             assert!(zoomed.size.width > first.size.width, "{rect:?}: {first:?} -> {zoomed:?}");
             assert!((zoomed.center().x - first.center().x).abs() < px(2.));
             let popup = editor_bounds(cx);
-            assert!((popup.top() - zoomed.bottom() - px(10.)).abs() < px(2.));
-            let empty = rect.origin + point(px(20.), px(20.));
+            let gap = (popup.top() - zoomed.bottom()).max(zoomed.top() - popup.bottom());
+            assert!((gap - px(10.)).abs() < px(2.), "{popup:?} {zoomed:?} {rect:?}");
+            // The editor can flip above the enlarged card; pan from the free top edge.
+            let empty = rect.origin + point(rect.size.width / 2., px(4.));
             pan(empty, empty + point(px(12.), px(17.)), cx);
             let panned = draw(cx).pop().unwrap();
             assert!((panned.left() - zoomed.left() - px(12.)).abs() < px(2.));
@@ -239,6 +289,14 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             assert_eq!(panel.read(cx).selected_ids().collect::<Vec<_>>(), ["i", "v"]);
             assert_eq!(draw(cx), cards);
             assert!(cx.global::<Faces>().editor.get().is_none());
+            key("f", cx);
+            let focused = draw(cx);
+            let group = focused[0].union(&focused[1]);
+            assert!((group.center().x - rect.center().x).abs() < px(1.));
+            assert!((group.center().y - rect.center().y).abs() < px(1.));
+            assert!(focused[0].size.width > cards[0].size.width);
+            key("0", cx);
+            assert_eq!(draw(cx), cards);
             let start = cards[1].center();
             let step = point(px(8.), px(14.));
             gesture(MouseButton::Middle, start, start + step, true, cx);
@@ -329,8 +387,8 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             let audio = &add.params["args"]["edits"][0];
             assert_eq!(audio["kind"], "audio");
             assert_eq!(audio["folderId"], child["id"]);
-            assert_eq!(audio["x"], -22.);
-            assert_eq!(audio["y"], -28.);
+            assert_eq!(audio["x"], -11.);
+            assert_eq!(audio["y"], -14.);
             finish(add, json!({"project":project}), cx);
 
             // Job navigation must enter the right folder, and a node moved back out
@@ -366,6 +424,188 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             let delete = take("nodes.edit");
             let ids = rows(&delete.params["args"]["edits"]).iter().map(id).collect::<BTreeSet<_>>();
             assert_eq!(ids, BTreeSet::from(["a", "v", label(&folder)]));
+
+            // Same coordinates on two canvases: hits, connections, selection and camera are local.
+            let scene = json!({"id":"project","revision":8,"assets":[
+                    {"id":"one","kind":"image","folderId":"canvas:default"},
+                    {"id":"both","kind":"image","folderId":"canvas:b","links":["canvas:default"]},
+                    {"id":"outside","kind":"image","folderId":"image"}],"jobs":[],
+                "nodeCanvases":[{"id":"default","name":"原稿"},{"id":"b","name":"副本"}],
+                "nodeFolders":[{"id":"box","kind":"folder","canvasId":"b","name":"特写","x":0,"y":0}],
+                "nodes":[{"id":"first","kind":"image","inputs":[],"x":0,"y":0,"prompt":"","settings":{"provider":"codex"}},
+                    {"id":"second","kind":"image","canvasId":"b","folderId":"box","inputs":[],"x":0,"y":0,
+                     "prompt":"","settings":{"provider":"codex"}}]});
+            finish(delete, json!({"project":scene}), cx);
+            panel.update(cx, |p, cx| {
+                p.locate_node("first", cx);
+                assert_eq!(p.page_assets().map(|(_, a)| id(a)).collect::<Vec<_>>(), ["one", "both"]);
+                p.fit_nodes();
+                p.zoom_board(0.7);
+                let scale = p.board.camera.scale;
+                p.choose_canvas("b", cx);
+                assert_eq!(p.visible_items().map(|(_, n)| id(n)).collect::<Vec<_>>(), ["box"]);
+                assert_eq!(p.node_list().map(id).collect::<Vec<_>>(), ["second"]);
+                p.locate_node("second", cx);
+                assert_eq!(p.board.folder, "box");
+                assert_eq!(p.asset_folder().as_deref(), Some("canvas:b"));
+                assert_eq!(p.page_assets().map(|(_, a)| id(a)).collect::<Vec<_>>(), ["both"]);
+                p.fit_nodes();
+                p.choose_canvas("default", cx);
+                assert_eq!(p.board.camera.scale, scale);
+                assert_eq!(p.selected, "first");
+                assert_eq!(p.visible_items().count(), 1);
+                p.choose_canvas("b", cx);
+                assert_eq!((&*p.board.folder, &*p.selected), ("box", "second"));
+                p.add_node("image", cx);
+            });
+            let added = take("nodes.edit");
+            let item = &added.params["args"]["edits"][0];
+            assert_eq!(item["canvasId"], "b");
+            assert_eq!(item["folderId"], "box");
+            finish(added, json!({"project":scene}), cx);
+            panel.update(cx, |p, cx| p.locate_node("first", cx));
+            assert_eq!(panel.read(cx).board.canvas, "default");
+            assert!(requests.borrow().is_empty());
+
+            let click = |b: Bounds<Pixels>, cx: &mut App| { drag(b.center(), b.center(), false, cx); draw(cx); };
+            let before = draw(cx)[0];
+            click(before, cx);
+            let start = before.origin + point(px(5.), px(5.));
+            let shift = point(px(28.), px(22.));
+            drag(start, start + shift, true, cx);
+            assert!(requests.borrow().is_empty());
+            assert_eq!(draw(cx)[0], before);
+            drag(start, start + shift, false, cx);
+            let resize = take("nodes.edit");
+            let edit = &resize.params["args"]["edits"][0];
+            assert_eq!(edit["id"], "first");
+            assert_eq!(edit["op"], "move");
+            let resized = draw(cx)[0];
+            assert!((resized.left() - before.left() - shift.x).abs() < px(1.));
+            assert!((resized.top() - before.top() - shift.y).abs() < px(1.));
+            assert!((resized.right() - before.right()).abs() < px(1.));
+            assert!((resized.bottom() - before.bottom()).abs() < px(1.));
+            let mut scene = scene;
+            for k in ["x", "y", "width", "height"] { scene["nodes"][0][k] = edit[k].clone(); }
+            scene["assets"] = json!([
+                {"id":"left","kind":"image","name":"初版","jobId":"legacy"},
+                {"id":"mid","kind":"image","name":"定稿 2"},
+                {"id":"right","kind":"image","name":"定稿 1"}
+            ]);
+            scene["jobs"] = json!([
+                {"id":"legacy","nodeId":"first","status":"done","createdAt":10,"input":{"kind":"image","prompt":"旧稿"}},
+                {"id":"pair","nodeId":"first","status":"done","createdAt":20,"outputId":"right","outputIds":["right","mid"],
+                    "input":{"kind":"image","prompt":"海","provider":"codex","model":"demo"}},
+                {"id":"other","nodeId":"second","status":"done","createdAt":30,"outputId":"mid"},
+                {"id":"rejected","nodeId":"first","status":"failed","createdAt":40,"outputId":"left"}
+            ]);
+            finish(resize, json!({"project":scene,"nodeOutputs":{"first":"right"}}), cx);
+            assert_eq!(draw(cx)[0], resized);
+            let rect = panel.read(cx).board.rect.get();
+            let at = rect.origin + point(px(10.), px(10.));
+            pan(at, at - point(px(w), px(0.)), cx);
+            assert!(draw(cx).is_empty());
+            key("f", cx);
+            let focused = draw(cx)[0];
+            assert!((focused.center().x - rect.center().x).abs() < px(1.));
+            assert!(focused.bottom() < editor_bounds(cx).top() && focused.top() >= rect.top());
+            assert!(requests.borrow().is_empty());
+            let tool = |i: usize, cx: &mut App| {
+                draw(cx);
+                // Take the row from the first toolbar action. Focus styling can inset the trigger's glass.
+                let tools = cx.global::<Faces>().tools.take();
+                let at = if i == 0 { point(px(26.), tools[5].center().y) }
+                    else { tools[5..].iter().find(|b| b.left() > px(40.)).unwrap().center() };
+                drag(at, at, false, cx);
+                draw(cx);
+            };
+            let button = |i: usize, cx: &mut App| {
+                let b = cx.global::<Faces>().buttons.borrow()[i];
+                click(b, cx);
+            };
+            // Open the selected node's own takes. A selection only previews; only pinning writes.
+            choose(context(focused.center(), cx), 4, cx);
+            assert!(panel.read(cx).board.history.is_some());
+            assert_eq!(cx.global::<Faces>().buttons.borrow().len(), 2, "close and job; newest take is already the output");
+            key("down", cx);
+            draw(cx);
+            assert!(requests.borrow().is_empty());
+            assert_eq!(cx.global::<Faces>().buttons.borrow().len(), 3);
+            button(2, cx);
+            let pin = take("nodes.edit");
+            assert_eq!(pin.params["args"]["edits"], json!([{"op":"set","id":"first","assetId":"mid"}]));
+            assert!(panel.read(cx).board.history.is_none());
+            scene["nodes"][0]["assetId"] = json!("mid");
+            finish(pin, json!({"project":scene,"nodeOutputs":{"first":"mid"}}), cx);
+            draw(cx);
+            button(0, cx); // History is available while the node has a fixed output.
+            assert!(panel.read(cx).board.history.is_some());
+            let row = cx.global::<Faces>().canvases.borrow()[1];
+            click(row, cx);
+            assert_eq!(cx.global::<Faces>().buttons.borrow().len(), 2);
+            key("escape", cx);
+            draw(cx);
+            assert!(panel.read(cx).board.history.is_none());
+            assert_eq!(panel.read(cx).selected, "first");
+            assert!(requests.borrow().is_empty());
+
+            let enter = |field: &str, text, cx: &mut App| {
+                win.update(cx, |_, window, cx| {
+                    let input = panel.read(cx).fields[field].clone();
+                    assert!(input.focus_handle(cx).is_focused(window));
+                    input.update(cx, |s, cx| s.replace_text_in_range(None, text, window, cx));
+                    window.refresh(); window.draw(cx).clear(cx);
+                    window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: Keystroke::parse("enter").unwrap(), is_held: false, prefer_character_input: false,
+                    }), cx);
+                }).unwrap();
+                draw(cx);
+            };
+            tool(0, cx);
+            assert_eq!(cx.global::<Faces>().canvases.borrow().len(), 2);
+            tool(0, cx);
+            assert!(!panel.read(cx).video.browsing());
+            tool(0, cx);
+            enter("video-catalog-search", "副本", cx);
+            assert_eq!(panel.read(cx).board.canvas, "b");
+            assert!(requests.borrow().is_empty());
+            tool(0, cx);
+            let card = cx.global::<Faces>().canvases.borrow()[0];
+            click(card, cx);
+            assert_eq!(panel.read(cx).board.canvas, "default");
+            tool(1, cx);
+            enter("canvas-name", "剪影", cx);
+            let create = take("nodes.edit");
+            let add = create.params["args"]["edits"][0].clone();
+            assert_eq!(add["op"], "canvas.add");
+            assert_eq!(add["name"], "剪影");
+            let mut updated = scene.clone();
+            updated["nodeCanvases"].as_array_mut().unwrap().push(add.clone());
+            finish(create, json!({"project":updated}), cx);
+            assert_eq!(panel.read(cx).board.canvas, id(&add));
+            assert_eq!(panel.read(cx).visible_items().count(), 0);
+            tool(0, cx);
+            button(1, cx); // New, then Manage on the first card.
+            enter("canvas-name", "日出", cx);
+            let rename = take("nodes.edit");
+            assert_eq!(rename.params["args"]["edits"][0], json!({"op":"canvas.rename","id":"default","name":"日出"}));
+            updated["nodeCanvases"][0]["name"] = json!("日出");
+            finish(rename, json!({"project":updated}), cx);
+            tool(0, cx);
+            button(1, cx);
+            button(1, cx);
+            enter("canvas-name", "黄昏", cx);
+            let duplicate = take("nodes.edit");
+            assert_eq!(duplicate.params["args"]["edits"][0]["from"], "default");
+            finish(duplicate, json!({"error":"复制未完成"}), cx);
+            assert_eq!(panel.read(cx).board.canvas, id(&add));
+            tool(0, cx);
+            button(1, cx);
+            button(2, cx);
+            assert!(requests.borrow().is_empty());
+            button(1, cx);
+            let delete = take("nodes.edit");
+            assert_eq!(delete.params["args"]["edits"][0], json!({"op":"canvas.remove","id":"default"}));
         }
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });

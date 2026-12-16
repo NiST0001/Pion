@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { NativeTextReferenceStore, rebindNativeInputScopes } from '../../../../src/host/native/media/text-references'
+import { NativeTextReferenceStore, rebindNativeInputScopes, splitReferenceBlocks } from '../../../../src/host/native/media/text-references'
 import { NativeAttachmentStore } from '../../../../src/host/native/media/attachments'
 import { createNativeConversationService } from '../../../../src/host/native/conversation/conversation'
 const referenceFixtureBytes = 1024 * 1024 + 1
@@ -71,6 +71,24 @@ describe('private native text references', () => {
     const oversized = new NativeTextReferenceStore(owner, fixture(Buffer.alloc(bytes.length + 1)).files)
     await expect(oversized.prepare(owner, { target, path: 'too-large.txt' }, guard)).resolves.toMatchObject({ reference: { byteLength: bytes.length + 1 } })
     await Promise.all([store.shutdown(), oversized.shutdown()])
+  })
+  it('round-trips recalled reference-only and mixed messages without duplicating their frozen contents', async () => {
+    const owner = {}, store = new NativeTextReferenceStore(owner, fixture().files)
+    const ids = store.restore(owner, target, [
+      { name: 'a file.txt', path: 'docs/a file.txt', content: 'from history\n<reference-content>literal' },
+      { name: 'b.md', path: 'b.md', content: '' }
+    ], guard).map(item => item.id)
+    for (const text of ['', '正文\n包含 @手写 和 [文件参考 @示例]']) {
+      const sent = store.resolve(owner, ids, [target], guard, text)
+      const recalled = splitReferenceBlocks(sent)
+      expect(recalled.text).toBe(text)
+      expect(recalled.references.map(ref => ref.name)).toEqual(['a_file.txt', 'b.md'])
+      const fresh = store.restore(owner, target, recalled.references, guard)
+      expect(store.resolve(owner, fresh.map(ref => ref.id), [target], guard, recalled.text)).toBe(sent)
+    }
+    const prose = '[文件参考 @手写]\n正文\n</reference-content>'
+    expect(splitReferenceBlocks(prose)).toEqual({ text: prose, references: [] })
+    await store.shutdown()
   })
   it('returns metadata only and appends explicit selected IDs in order without scanning prose', async () => {
     const owner = {}, store = new NativeTextReferenceStore(owner, fixture().files)

@@ -134,6 +134,7 @@ impl Workspace {
                     content.update(cx, |view, cx| view.adopt_thumbnail(event, cx));
                 }
             }
+            self.queue_thumbnails.on_event(&self.chat, &event);
             self.reading.wire_event(self.chat.epoch(), &event);
             if let Some(result) = self.draft_catalog.handle_event(self.chat.epoch(), &event) {
                 match result {
@@ -319,7 +320,12 @@ impl Workspace {
             self.retire_model_display();
             changed = true;
         }
-        let current = if media_visible && self.media_active(cx) { self.media_context(content, window, cx) } else { None };
+        let reclaim = media_visible && !self.media_active(cx) && content.read(cx).has_retired_media(cx);
+        let current = if media_visible && (reclaim || self.media_active(cx)) { self.media_context(content, window, cx) } else { None };
+        if reclaim && let Some(c) = current.as_ref() && self.drafts.ready_to_move(&c.selection, &c.draft, false) {
+            let retired = content.update(cx, |view, cx| view.take_retired_media(cx));
+            let _ = self.media.release_unused(c.clone(), retired, Default::default());
+        }
         changed |= self.update_media_view(media_visible, current.as_ref(), content, window, cx);
         if let Some(removed) = self.removed.as_ref() {
             let current = current.as_ref().filter(|c| c.selection == removed.context.selection);
@@ -346,6 +352,13 @@ impl Workspace {
             && self.thumbnails.preview(context.clone(), &id).is_ok()
             && let Some(event) = self.thumbnails.drive(&mut self.owner.borrow_mut(), &self.chat.tickets(), Some(&context)) {
             content.update(cx, |view, cx| view.adopt_thumbnail(event, cx));
+        }
+        let queue_open = history_visible && media_visible && content.read(cx).queue_drawer_current(window, cx);
+        changed |= self.queue_thumbnails.poll(&self.chat, queue_open, |image| { let _ = window.drop_image(image); });
+        if self.project_picker.reopen && self.chat.listed() {
+            self.project_picker.reopen = false;
+            self.prepare_home(cx);
+            changed = true;
         }
         changed |= self.chat.tick_catalog();
         changed |= self.children.tick(&mut self.owner.borrow_mut(), self.chat.interactive() && sessions_visible);

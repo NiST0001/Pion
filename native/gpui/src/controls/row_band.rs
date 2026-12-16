@@ -8,6 +8,7 @@ use std::ops::Range;
 pub struct RowGrid {
     pub columns: usize,
     left: Pixels,
+    width: Pixels,
     device_top: f32,
     scale: f32,
     offset: Pixels,
@@ -20,6 +21,24 @@ impl RowGrid {
         let x = self.left + px((index % self.columns) as f32 * self.pitch / self.scale);
         let y = self.row_top(index / self.columns);
         Bounds::new(point(x, y), self.cell)
+    }
+
+    /// Predict the next layout in the current scroll space, including device-pixel rounding.
+    pub fn resized_squares(&self, side: f32, gap: f32) -> Self {
+        let (side, gap) = row_metrics(side, gap, self.scale);
+        let (columns, card) = grid(self.width, side, gap, self.scale);
+        let edge = px(card / self.scale);
+        Self { columns, pitch: card + gap, cell: size(edge, edge), ..*self }
+    }
+
+    /// The nearest occupied slot, including gaps and the incomplete last row.
+    pub fn nearest(&self, at: gpui::Point<Pixels>, count: usize) -> Option<usize> {
+        let last = count.checked_sub(1)?;
+        let first = self.bounds(0).center();
+        let step = |delta: Pixels| (delta.as_f32() * self.scale / self.pitch).round().max(0.) as usize;
+        let row = step(at.y - first.y).min(last / self.columns);
+        let col = step(at.x - first.x).min(self.columns - 1);
+        Some((row * self.columns + col).min(last))
     }
 
     fn row_top(&self, row: usize) -> Pixels {
@@ -53,12 +72,12 @@ where F: FnMut(Range<usize>, RowGrid, &mut Window, &mut App) -> Vec<AnyElement> 
     pub fn aspect(ratio: f32, build: F) -> Self {
         Self { shape: Shape::Aspect(ratio), ..Self::new(1, 0., 0., build) }
     }
+}
 
-    fn row_metrics(&self, scale: f32) -> (f32, f32) {
-        // GPUI snaps the explicit height and the flex gap independently.
-        let snap = |logical: f32| (logical * scale - 0.5_f32).ceil();
-        (snap(self.height), snap(self.gap))
-    }
+fn row_metrics(height: f32, gap: f32, scale: f32) -> (f32, f32) {
+    // GPUI snaps the explicit height and the flex gap independently.
+    let snap = |logical: f32| (logical * scale - 0.5_f32).ceil();
+    (snap(height), snap(gap))
 }
 
 // Use device pixels for both the height calculation and per-card placement.
@@ -101,7 +120,7 @@ where F: FnMut(Range<usize>, RowGrid, &mut Window, &mut App) -> Vec<AnyElement> 
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, LayoutId) {
         let scale = window.scale_factor();
-        let (card, gap) = self.row_metrics(scale);
+        let (card, gap) = row_metrics(self.height, self.gap, scale);
         let count = self.count;
         let height = move |columns: usize, side: f32| {
             let rows = count.div_ceil(columns);
@@ -130,7 +149,7 @@ where F: FnMut(Range<usize>, RowGrid, &mut Window, &mut App) -> Vec<AnyElement> 
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut LayoutId, window: &mut Window, cx: &mut App) -> Self::PrepaintState {
         let scale = window.scale_factor();
-        let (card, gap) = self.row_metrics(scale);
+        let (card, gap) = row_metrics(self.height, self.gap, scale);
         let (columns, card) = match self.shape {
             Shape::Rows => (1, card),
             Shape::Squares => grid(bounds.size.width, card, gap, scale),
@@ -143,7 +162,7 @@ where F: FnMut(Range<usize>, RowGrid, &mut Window, &mut App) -> Vec<AnyElement> 
         let device_top = (origin.top().as_f32() * scale).round();
         let clip = window.content_mask().bounds;
         let height = px(card / scale);
-        let grid = RowGrid { columns, left: bounds.left(), device_top, scale, offset, pitch: card + gap,
+        let grid = RowGrid { columns, left: bounds.left(), width: bounds.size.width, device_top, scale, offset, pitch: card + gap,
             cell: size(if matches!(self.shape, Shape::Squares) { height } else { bounds.size.width }, height) };
         let visible = if height > px(0.) && clip.size.height.as_f32().is_finite()
             && clip.size.width.as_f32().is_finite() && !bounds.intersect(&clip).is_empty() {

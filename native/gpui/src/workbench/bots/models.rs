@@ -25,6 +25,7 @@ pub(super) struct ModelDirectory {
     reads: PanelReadQueue,
     flight: Option<(u64, u16)>,
     pub(super) sdk: Vec<Value>,
+    pub(super) providers: embeddings::EmbeddingCatalog,
     local: Vec<Value>,
     explicit: Rc<[PickerChoice<Value>]>,
     inherited: Rc<[PickerChoice<Value>]>,
@@ -37,7 +38,7 @@ pub(super) struct ModelDirectory {
 impl ModelDirectory {
     pub(super) fn new(tickets: Rc<Cell<u64>>) -> Self {
         Self { wire: BusinessPanelState::new("bots", tickets), reads: PanelReadQueue::new(), flight: None,
-            sdk: vec![], local: vec![], explicit: Rc::from([]), inherited: Rc::from([]), embeddings: vec![],
+            sdk: vec![], providers: embeddings::EmbeddingCatalog::new(&[]), local: vec![], explicit: Rc::from([]), inherited: Rc::from([]), embeddings: vec![],
             catalog_error: None, chat_error: None, embedding_error: None }
     }
     pub(super) fn close_profile(&mut self) {
@@ -106,7 +107,7 @@ impl BotPanel {
             if self.embedding_port(cx) == Some(port) {
                 self.models.embeddings = rows(&data["embeddings"]).to_vec();
                 self.models.embedding_error = error.clone().or_else(|| self.models.embeddings.is_empty()
-                    .then(|| "未发现支持的嵌入模型".into()));
+                    .then(|| "LM Studio 未返回嵌入模型".into()));
             }
             if port == CHAT_PORT {
                 self.models.local = rows(&data["models"]).to_vec();
@@ -129,6 +130,7 @@ impl BotPanel {
         models.inherited = std::iter::once(inherit).chain(explicit.iter().map(|m|
             PickerChoice { label: m.label.clone(), value: m.value.clone() })).collect();
         models.explicit = explicit;
+        models.providers = embeddings::EmbeddingCatalog::new(&models.sdk);
         self.picker.choices_changed();
     }
     pub(super) fn refresh_button(&self, embedding: bool, window: &mut Window, cx: &mut Context<Self>) -> style::Projected<gpui_base::Button> {
@@ -158,22 +160,28 @@ impl BotPanel {
     pub(super) fn pick(&mut self, path: &'static str, title: &str, model: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let v = self.form.pointer(path).unwrap_or(&Value::Null);
         let required = path == "/model" || (path == "/settings/memoryProfile/model" && self.form["settings"]["mode"] == "direct");
-        let text = if v.is_object() { model_name(v) } else if v.is_string() { label(v).into() }
-            else if required { "选择模型".into() } else if model { "沿用主模型".into() } else { "默认".into() };
-        let choices = if model {
-            if required { self.models.explicit.clone() } else { self.models.inherited.clone() }
+        let (text, choices) = if matches!(path, embeddings::SOURCE | embeddings::MODEL) {
+            self.models.providers.choices(path, &self.form)
         } else {
-            let mut levels = vec![PickerChoice { label: "默认".into(), value: Value::Null }];
-            levels.extend(["off", "minimal", "low", "medium", "high", "xhigh", "max"].map(|s| PickerChoice { label: s.into(), value: json!(s) }));
-            levels.into()
+            let text = if v.is_object() { model_name(v) } else if v.is_string() { label(v).into() }
+                else if required { "选择模型".into() } else if model { "沿用主模型".into() } else { "默认".into() };
+            let choices = if model {
+                if required { self.models.explicit.clone() } else { self.models.inherited.clone() }
+            } else {
+                let mut levels = vec![PickerChoice { label: "默认".into(), value: Value::Null }];
+                levels.extend(["off", "minimal", "low", "medium", "high", "xhigh", "max"].map(|s| PickerChoice { label: s.into(), value: json!(s) }));
+                levels.into()
+            };
+            (text, choices)
         };
         let enabled = self.ready();
         let focus = self.focus.entry(path).or_insert_with(|| cx.focus_handle());
-        let trigger = self.picker.render_with_search(PickerView { kind: path, id: path, title: text, choices,
-            enabled, focus, palette: self.palette, group: provider_name }, model.then_some("搜索模型或提供商"),
+        let selection = (!required || !v.is_null()).then_some(v);
+        let trigger = self.picker.render_with_selection(PickerView { kind: path, id: path, title: text, choices,
+            enabled, focus, palette: self.palette, group: provider_name }, model.then_some("搜索模型或提供商"), Some(selection),
             |p: &mut Self| p.ready().then_some(&mut p.picker), |_| {},
             move |p, value, cx| {
-                *p.form.pointer_mut(path).unwrap() = value;
+                p.select_profile_value(path, value);
                 p.picker.retire();
                 cx.notify();
             }, window, cx);

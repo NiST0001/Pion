@@ -18,7 +18,7 @@ import { encodeHistoryRow, historyFrameBudget, registerEncodedHistoryIndex, regi
 import { scanHistoryBranch, type HistoryAncestry } from './history-branch'
 import { batchHistory, historyCheckpoint, type HistoryCheckpoint } from './history-work'
 import { assistantErrorKind, historyAssistantErrors } from './assistant-error'
-import { historyImageField, type HistoryJpegEncoder } from './history-user-images'
+import { historyImageField, historyUserDraft, type HistoryJpegEncoder } from './history-user-images'
 import type { HistoryAssistantImagePrivacy } from './history-tool-images'
 import { captureHistoryFileChange, markFileChangeHistoryPage, scanHistoryTools, type HistoryToolLink } from './history-file-changes'
 import { historyToolInput, historyToolSummary, privateToolDisplay } from './tool-summary'
@@ -275,7 +275,9 @@ export class NativeHistoryReader {
   // One fully verified source; raw SDK entries stay private to projections.
   // Every request still opens/rechecks/closes the actual source.
   private cachedSnapshot: CachedSnapshot | undefined
-  private cachedSdkSnapshot?: { source: NativeHistorySourceSnapshot; key: string; snapshot: Snapshot }
+  // Pure indexes follow the immutable SDK snapshot. Transfers, publication
+  // guards and completed baselines below still belong to one selection.
+  private sdkSnapshots = new WeakMap<NativeHistorySourceSnapshot, { cwd: string; sessionPath: string; snapshot: Snapshot }>()
   // Undefined is standalone/legacy mode; null is a real choice with no file.
   private sdkSelection: { key: string | null | undefined; current: boolean } = { key: undefined, current: true }
   private transfer: HistoryTransfer | undefined
@@ -294,7 +296,6 @@ export class NativeHistoryReader {
     if (key === this.sdkSelection.key) return
     this.sdkSelection.current = false
     this.sdkSelection = { key, current: true }
-    if (this.cachedSdkSnapshot?.key !== key) this.cachedSdkSnapshot = undefined
     if (this.transfer?.key !== key) this.transfer = undefined
     this.completion = {}
     if (this.transferRequest?.key !== key) this.transferRequest = undefined
@@ -305,7 +306,7 @@ export class NativeHistoryReader {
   }
 
   retire(): void {
-    this.life.retired = true; this.cachedSnapshot = undefined; this.cachedSdkSnapshot = undefined
+    this.life.retired = true; this.cachedSnapshot = undefined; this.sdkSnapshots = new WeakMap()
     this.transfer = undefined; this.completion = {}; this.transferRequest = undefined
   }
 
@@ -776,6 +777,21 @@ export class NativeHistoryReader {
     }, assertCurrent)
   }
 
+  /** Only an explicit composer recall materializes originals, never a page or thumbnail. */
+  recall(target: NativeHistoryTarget, entryId: string, assertCurrent: () => void) {
+    return this.run(async check => {
+      const snapshot = await this.snapshot(target, check)
+      const checkpoint = historyCheckpoint(check)
+      const { positions, firstPosition, edited } = await this.ancestry(snapshot, check, checkpoint)
+      const position = positions.get(entryId)
+      if (position === undefined || firstPosition(entryId) !== position || edited.has(entryId)) return fail()
+      const branch = await this.displayBranch(snapshot, check, checkpoint)
+      check()
+      if (snapshot.displayEdits?.has(entryId)) return fail()
+      return historyUserDraft(branch[position]!) ?? fail()
+    }, assertCurrent)
+  }
+
   private run<T>(operation: (check: () => void) => Promise<T>, assertCurrent: () => void): Promise<T> {
     // Image receipts and publication checks may outlive this request. Capture
     // the reader's liveness bits, not its active operation or cached SDK graph.
@@ -801,13 +817,13 @@ export class NativeHistoryReader {
       // Only the SDK seam promises stable membership and immutable bodies.
       // Custom sources may reuse and mutate both arrays and their shared rows.
       if (source.immutableEntries !== true) return structuredClone({ entries, branch, contextEntries, leafId, sourceRevision })
-      const key = historyKey(target)
-      const cached = this.cachedSdkSnapshot
-      if (cached?.source === source && cached.key === key) return cached.snapshot
+      const { cwd, sessionPath } = target
+      const selected = this.canKeepSdkSource(historyKey(target))
+      const cached = selected && this.sdkSnapshots.get(source)
+      // Live identity evidence also depends on the exact worktree and path.
+      if (cached && cached.cwd === cwd && cached.sessionPath === sessionPath) return cached.snapshot
       const snapshot = { entries, branch, contextEntries, leafId, sourceRevision }
-      // Compatibility text reads remain available, but a non-selected read
-      // can neither retain a lost source nor displace the selected projections.
-      if (this.canKeepSdkSource(key)) this.cachedSdkSnapshot = { source, key, snapshot }
+      if (selected) this.sdkSnapshots.set(source, { cwd, sessionPath, snapshot })
       return snapshot
     }
     for (let attempt = 0; ; attempt++) {

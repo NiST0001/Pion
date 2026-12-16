@@ -42,7 +42,7 @@ function projectItems({ project }: OpenProject): Recent[] {
   const preview = (id?: string) => id && previews.get(id)
   for (const asset of project.assets) {
     if (asset.thumbnail) previews.set(asset.id, asset.thumbnail)
-    if (asset.kind === 'image') add('image', asset, asset.thumbnail)
+    if (asset.kind === 'image' && (asset.folderId === 'image' || asset.links?.includes('image'))) add('image', asset, asset.thumbnail)
   }
   // Video cards open editable sequences, not video files or generation tasks.
   for (const sequence of project.sequences) {

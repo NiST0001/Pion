@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
-import { extract, type Hindsight, type Meter } from '../memory/hindsight'
+import { extract, type Meter } from '../memory/extract'
+import type { OrdinaryMemory } from '../memory/ordinary'
 import { digest } from './postgres-schema'
 import type { BotRepository } from './repository'
 
 // Ordinary Bot only. The fixed profile and UTC day belong to SOUL, independent
 // of the configured collector and its local-day history cursor.
-export async function distillSoul(repo: BotRepository, memory: Hindsight, agentDir: string, meter: Meter[]) {
+export async function distillSoul(repo: BotRepository, memory: OrdinaryMemory, agentDir: string, meter: Meter[]) {
   const policy = await repo.soulPolicy(), day = Math.floor(Date.now() / 86_400_000)
   if (!policy.enabled || (policy.lastDay ?? -1) >= day) return
   const bot = await repo.read()

@@ -90,7 +90,7 @@ impl MainView {
             let height = self.content_height(window);
             let picker = self.model_picker_requested(cx);
             let (_, mut space) = self.status_space_with_picker(height, header, window, picker);
-            if action == StatusAction::Detail && picker {
+            if picker && matches!(action, StatusAction::Detail | StatusAction::Queue) {
                 space.detail = space.picker_detail;
             }
             ChatView::status_action_fits(space, action)
@@ -102,25 +102,12 @@ impl MainView {
         if !self.chat_visible() || self.panel_open || self.pane_too_short()
             || self.composer.read(cx).active_backend_route() != Some(route)
             || !self.chat.open_command_drawer(route, cx) { return false; }
-        if let Some(panel) = &self.backend_panel {
-            let scroll = self.chat.command_scroll();
-            panel.update(cx, |panel, _| panel.bind_picker_scroll(scroll));
-        }
         // Transfer the slash completion's ownership without moving editor focus.
         self.composer.update(cx, |view, cx| { if view.slash.dismiss() { cx.notify(); } });
         self.status_press = None;
         self.chat_scope = self.chat_scope.wrapping_add(1);
         cx.notify();
         true
-    }
-
-    pub(crate) fn toggle_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_slash(window, cx);
-        self.chat.retire_drawer_focus(false, window, cx);
-        self.chat.toggle_queue();
-        self.status_press = None;
-        self.chat_scope = self.chat_scope.wrapping_add(1);
-        cx.notify();
     }
 
     pub(crate) fn queue_drawer_current(&self, window: &Window, cx: &App) -> bool {

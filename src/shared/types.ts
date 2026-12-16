@@ -63,6 +63,8 @@ export interface QueuedMessagesSnapshot {
   nativeFollowUpCount: number
   /** Parallel to followUp; native or unsupported entries have null identity. */
   followUpRunIds?: (string | null)[]
+  /** Parallel to followUp. Only identified, unsent local runs have preview slots. */
+  followUpImageCounts?: number[]
   admissionErrors?: QueuedMessageAdmissionError[]
   /** Main-owned queue revision, independent of root SDK event revisions. */
   queueScope?: { backendId: string; revision: number; cwd: string; sessionPath?: string }

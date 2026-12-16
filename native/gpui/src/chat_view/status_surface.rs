@@ -2,7 +2,32 @@
 
 use super::*;
 
+impl RouteView {
+    fn scroll_for_page(&mut self, page: DrawerPage) -> &SmoothScrollHandle {
+        match page {
+            DrawerPage::Model | DrawerPage::Thinking => &self.command_scroll,
+            DrawerPage::Queue => &self.queue_scroll,
+            DrawerPage::Activity => self.activity_scroll.get_or_insert_with(|| SmoothScrollHandle::new(self.detail.clone())),
+        }
+    }
+}
+
 impl ChatView {
+    #[cfg(test)]
+    pub(crate) fn drawer_scroll(&mut self, page: DrawerPage) -> ScrollHandle {
+        self.view().scroll_for_page(page).native()
+    }
+
+    /// Non-picker commands and slash completions retain their own content.
+    pub(crate) fn drawer_page(&self, cx: &App) -> Option<DrawerPage> {
+        if self.backend.is_none() || self.slash_detail_requested() { return None; }
+        if self.command_drawer_present(cx) {
+            let panel = self.queue_slot.as_ref()?;
+            return panel.read(cx).model_search(&self.route).map(|search| search.kind.into());
+        }
+        Some(if self.detail_page() == DetailPage::Queue { DrawerPage::Queue } else { DrawerPage::Activity })
+    }
+
     pub(super) fn backend_activity_body(&mut self, shown: bool, enabled: bool, forced: bool, cx: &mut App) -> Entity<BackendActivityBody> {
         let backend = self.backend.as_ref().filter(|_| shown);
         let snapshot = BackendActivityBody {
@@ -46,14 +71,18 @@ impl ChatView {
         let queue_slot = self.queue_slot.clone().filter(|_| backend.is_some() && !self.bot_mode);
         let completing = completion.is_some();
         let command = !completing && self.command_drawer_present(cx);
-        let queue_present = queue_slot.as_ref().is_some_and(|slot| crate::backend_interactions::QueueDrawer::present(slot, cx));
-        let queue_summary = queue_slot.as_ref().and_then(|slot| crate::backend_interactions::QueueDrawer::summary(slot, cx));
+        let page = if completing { None } else { self.drawer_page(cx) };
+        let queue_present = queue_slot.as_ref().is_some_and(|slot| QueueDrawer::present(slot, cx));
+        let queue_summary = queue_slot.as_ref().and_then(|slot| QueueDrawer::summary(slot, cx));
         let has_activity = backend.as_ref().is_none_or(|(_, _, len)| *len != 0);
         let can_disclose = Self::status_action_fits(space, StatusAction::Detail);
-        let activity_visible = !completing && !command && backend.is_some() && can_disclose && self.view().disclosure.amount > 0.;
-        let activity_enabled = activity_visible && !blocked && drawer_effects && self.view().disclosure.open && self.view().disclosure.amount == 1.;
-        let queue_selected = self.queue_selected();
-        let activity_body = self.backend_activity_body(activity_visible && !queue_selected, activity_enabled && !queue_selected, forced, cx);
+        let queue_selected = page == Some(DrawerPage::Queue);
+        let activity_selected = page == Some(DrawerPage::Activity);
+        let activity_visible = can_disclose && self.view().disclosure.amount > 0. && (activity_selected
+            || page.zip(queue_slot.as_ref()).is_some_and(|(page, panel)|
+                panel.read(cx).picker_presentation.outgoing(page, DrawerPage::Activity).is_some()));
+        let page_enabled = !blocked && drawer_effects && can_disclose && self.view().disclosure.open && self.view().disclosure.amount == 1.;
+        let activity_body = self.backend_activity_body(activity_visible, page_enabled && activity_selected, forced, cx);
         let bot = self.bot_mode;
         let immediate = self.status_immediate;
         let sample = Sample::for_route(bot, &self.route);
@@ -70,7 +99,7 @@ impl ChatView {
                 .focus_visible(|s| s.border_0().underline())
                 .on_click(move |event, window, cx| activate(action, event, window, cx))
         };
-        let picker = command && queue_slot.as_ref().is_some_and(|panel| PickerSurface::present(panel, cx));
+        let picker = matches!(page, Some(DrawerPage::Model | DrawerPage::Thinking));
         let expanded = self.view().disclosure.open && can_disclose;
         let context = self.session_controls.as_ref().map(|c| (c.context, c.palette));
         let session_row = self.session_controls.as_ref().map(|controls| {
@@ -100,9 +129,8 @@ impl ChatView {
         // The header stays in the hit area from the first frame of opening,
         // before the clipped drawer's mutation buttons can take input.
         let view = self.view();
-        if let Some(scroll) = &view.activity_scroll {
-            scroll.set_animation_enabled(activity_enabled && !immediate && !forced);
-        }
+        if (!activity_selected || !page_enabled) && let Some(scroll) = &view.activity_scroll { scroll.cancel(); }
+        if !queue_selected || !page_enabled { view.queue_scroll.cancel(); }
         let amount = if can_disclose { view.disclosure.amount } else { 0. };
         let selected = backend.is_none() && !bot && view.selected_record.is_some() && amount > 0.;
         let interactive = !blocked && expanded && amount == 1.;
@@ -175,7 +203,7 @@ impl ChatView {
             .truncate().text_center().text_color(ink(forced, MUTED)).child(count));
         let controls = div().h_full().flex_1().min_w_0().flex().items_center().gap(px(2.)).overflow_hidden();
         let queue_button = context.filter(|_| queue_slot.is_some()).map(|(_, palette)| {
-            let enabled = !blocked && can_disclose && !command;
+            let enabled = !blocked && can_disclose && (!command || picker);
             let id: ElementId = "chat-queue-toggle".into();
             let selected = queue_selected && expanded;
             let color = if forced { 0xffffff } else if selected || queue_present { crate::theme::SIGNAL_ORANGE } else { crate::theme::WHITE };
@@ -222,15 +250,17 @@ impl ChatView {
             .flex_shrink_1().flex().flex_col().child(wheel_listener).child(header);
         if detail_height > 0. {
             let viewport_height = (space.detail - CAP_CLEARANCE).max(0.);
+            let queue = |interactive| div().w_full().child(div().id("composer-status-queue-slot").w_full().flex_none()
+                .children(queue_slot.as_ref().filter(|_| queue_present).map(|panel|
+                    QueueDrawer { panel: panel.clone(), interactive })));
+            let activity = || div().w_full().child(activity_body.clone());
             let body = if completing {
-                // Preserve the activity/record state and scroll handles while
-                // the edit-owned completion list temporarily takes this lane.
-                div().child(div().absolute().w(px(0.)).h(px(0.)).child(activity_body))
+                div()
             } else if let Some(panel) = queue_slot.as_ref().filter(|_| command) {
                 // Give command options the whole scroll lane; keep the activity
                 // offset intact for when the command surface closes.
                 div().w_full().min_w_0().flex_none()
-                    .when(interactive && drawer_effects, |body| body.capture_any_mouse_down(move |event, window, cx| {
+                    .when(page_enabled, |body| body.capture_any_mouse_down(move |event, window, cx| {
                         if event.button != gpui::MouseButton::Left { return; }
                         // Preserve editor focus; check preedit before mouse-down can end it.
                         let admitted = command_owner.as_ref().is_some_and(|owner| owner.update(cx, |view, cx| {
@@ -239,49 +269,50 @@ impl ChatView {
                         window.prevent_default();
                         if !admitted { cx.stop_propagation(); }
                     }))
-                    .child(CommandDrawer { panel: panel.clone(), interactive: interactive && drawer_effects, viewport_height })
-                    .child(div().absolute().w(px(0.)).h(px(0.)).child(activity_body))
-            } else if backend_status && queue_selected {
-                div().child(div().id("composer-status-queue-slot").w_full().flex_none()
-                    .children(queue_slot.filter(|_| queue_present).map(|panel|
-                        crate::backend_interactions::QueueDrawer { panel, interactive: interactive && drawer_effects })))
+                    .child(CommandDrawer { panel: panel.clone(), interactive: page_enabled, viewport_height })
+            } else if queue_selected {
+                queue(page_enabled)
             } else if backend_status {
-                div().w_full().child(activity_body)
+                activity()
             } else if bot {
                 div().w_full().flex_shrink_0().px(px(4.)).py(px(6.)).text_size(px(16.)).line_height(px(24.))
                     .text_color(ink(forced, FOREGROUND)).child(description)
             } else { session_activity_view::body(&view.activity, view.selected_record, interactive, forced, button,
                 &mut view.focus, &view.detail, space.detail - CAP_CLEARANCE, window, cx) };
-            let (scroll_id, scroll) = if command {
-                ("chat-command-detail", &view.command_scroll)
-            } else if backend_status {
-                ("chat-activity-detail", &view.detail)
-            } else if !bot && view.selected_record.is_some() {
-                ("session-record-detail", &view.record_scroll)
-            } else { ("chat-detail", &view.detail) };
-            // Anchor the full scroll viewport to the editor's top, with clearance
-            // inside the status section. Reveal only changes the clip and opacity.
+            // Each destination keeps its own scroll position. Passive pages
+            // only contribute paint at the previously displayed vertical offset.
             let scroll_body = if let Some(completion) = completion {
-                completion.panel.child(body.absolute().w(px(0.)).h(px(0.))).into_any_element()
-            } else if picker {
-                PickerSurface::viewport(scroll_id, scroll, body, interactive && drawer_effects).into_any_element()
-            } else if backend_status && !command {
-                let smooth = view.activity_scroll.get_or_insert_with(|| SmoothScrollHandle::new(scroll.clone()));
-                smooth.set_animation_enabled(activity_enabled && !immediate && !forced);
-                div().relative().flex_1().min_w_0().min_h_0().overflow_hidden()
-                    .child(smooth.vertical_viewport(scroll_id, !activity_enabled).size_full().child(body))
-                    .when(activity_enabled, |d| d.child(Scrollbar::vertical(scroll).viewport_from_layout()))
-                    .into_any_element()
+                completion.panel.into_any_element()
+            } else if let Some(page) = page {
+                let panel = queue_slot.as_ref().map(|panel| panel.read(cx));
+                let local;
+                let presentation = if let Some(panel) = panel { &panel.picker_presentation } else {
+                    local = DrawerPresentation::default();
+                    &local
+                };
+                let wheel = view.scroll_for_page(page).clone();
+                wheel.set_animation_enabled(page_enabled && !immediate && !forced && page != DrawerPage::Thinking);
+                presentation.viewport(page, &wheel, body, page_enabled, |old| match old {
+                    DrawerPage::Model | DrawerPage::Thinking => panel?.picker_copy(old, viewport_height),
+                    DrawerPage::Activity => Some((view.detail.offset().y, activity())),
+                    DrawerPage::Queue => Some((view.queue_scroll.native().offset().y, queue(false))),
+                }).into_any_element()
             } else {
+                let (scroll_id, scroll) = if command {
+                    ("chat-command-detail", &view.command_scroll.native())
+                } else if !bot && view.selected_record.is_some() {
+                    ("session-record-detail", &view.record_scroll)
+                } else { ("chat-detail", &view.detail) };
                 scroll_region(scroll_id, scroll, !interactive || command && !drawer_effects, body)
                     .flex_1().min_w_0().min_h(px(0.)).into_any_element()
             };
             let detail = div().absolute().left_0().right_0().bottom(px(CAP_CLEARANCE))
                 .h(px(viewport_height)).flex().opacity(amount)
-                .when(picker, |detail| detail.occlude())
+                .when(page.is_some(), |detail| detail.occlude())
                 .child(spacer()).child(scroll_body).child(spacer());
             status = status.child(div().relative().w_full().min_h(px(0.)).flex_1().overflow_hidden().child(detail));
-        } else if backend_status {
+        }
+        if backend_status && !activity_visible {
             status = status.child(div().absolute().w(px(0.)).h(px(0.)).child(activity_body));
         }
         status.child(wheel_witness)

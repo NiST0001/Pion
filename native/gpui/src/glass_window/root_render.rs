@@ -99,7 +99,10 @@ impl Render for RootView {
         };
         let oneiron = self.graphics.borrow().oneiron;
         let creation_available = oneiron && self.creation_panel(cx).is_some_and(|panel| panel.read(cx).available());
-        if !creation_available { self.creation_page = None; }
+        self.dock.set_creation_available(creation_available);
+        if !creation_available && self.topbar.read(cx).selected_tab().creation().is_some() {
+            self.topbar.update(cx, |bar, cx| bar.select(TabId::Chat, window, cx));
+        }
         let media_open = self.media_dialog_open(cx);
         if !self.resume_drawer_allowed(window, cx) && let Some(backend) = &mut self.backend {
             backend.retire_resume_drawer();
@@ -129,7 +132,6 @@ impl Render for RootView {
         if let Some(section) = refresh_section {
             sidebar.borrow_mut().section = section;
         }
-        let creation = self.creation_page.filter(|_| !self.settings_open);
         let full_page = self.full_page();
         let (dialog_blocked, project_glass) = {
             let g = self.graphics.borrow();
@@ -183,7 +185,8 @@ impl Render for RootView {
         });
         let tab_keys = !self.sidebar.read(cx).row_menu_open()
             && self.owns_tab_keys(window, cx) && self.workspace_tab_scope(window, cx);
-        let title = if creation.is_some() { "创作" } else { crate::sidebar::section_title(sidebar.borrow().section) };
+        let title = crate::sidebar::section_title(sidebar.borrow().section);
+        let creation = self.topbar.read(cx).selected_tab().creation().filter(|_| !self.settings_open);
         let bot_target = self.sidebar.read(cx).bot_target();
         if !full_page && self.topbar.read(cx).selected_tab() != TabId::Chat {
             self.dock.set_home(false);
@@ -283,7 +286,7 @@ impl Render for RootView {
             && gpui_base::active_focus_trap(window, cx).is_none();
         self.sync_terminal_surface(terminal_input, window, cx);
         // Reuse the existing single-page host. The underlying Dock selection and layout stay parked.
-        let destination = self.hosted_destination();
+        let destination = self.settings_destination();
         let body = destination.and_then(|_| self.backend.as_ref()?.workbench()).cloned();
         let reserve = px(crate::topbar::TOPBAR_HEIGHT);
         let panels = self.dock.projection().panels();
@@ -423,6 +426,7 @@ impl Render for RootView {
             let surfaces = dock_view::PaneSurfaces {
                 bots: workbench.as_ref().filter(|_| bot_directory).map(|view| view.read(cx).bots.clone()),
                 memory: workbench.as_ref().map(|view| view.read(cx).memory.clone()),
+                creation: workbench.as_ref().map(|view| view.read(cx).creation_panes()).unwrap_or_default(),
                 tasks: workbench.as_ref().map(|view| view.read(cx).tasks()),
                 metrics,
                 terminal: Some(self.terminal_pane()),
@@ -433,7 +437,7 @@ impl Render for RootView {
                 &divider_glass, &close_lights, &mut self.divider_focus, cx);
             div().relative().size_full().flex().flex_col().child(workspace).children(recents)
         };
-        let sidebar_mounted = !home && creation.is_none();
+        let sidebar_mounted = !home && (self.settings_open || !self.dock.creation_only());
         self.sidebar.update(cx, |view, cx| view.set_mounted(sidebar_mounted, window, cx));
         if !sidebar_mounted { self.graphics.borrow().session_card_glass.borrow_mut().clear(); }
         // One pair of Topbar markers spans only the panes that scroll behind 3003.

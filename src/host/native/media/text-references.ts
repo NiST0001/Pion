@@ -21,8 +21,30 @@ function target(value: NativeConversationTarget): NativeConversationTarget {
   if (!isAbsolute(result.cwd) || resolve(result.cwd) !== result.cwd || (result.sessionPath !== null && !isAbsolute(result.sessionPath))) fail()
   return result
 }
+const referenceStart = '[文件参考 @'
+const referenceBody = ']\n<reference-content>\n'
+const referenceEnd = '\n</reference-content>'
 function block(entry: Pick<Entry, 'receipt' | 'content'>): string {
-  return `[文件参考 @${entry.receipt.name.replace(/\s+/g, '_')}]\n<reference-content>\n${entry.content}\n</reference-content>`
+  return referenceStart + entry.receipt.name.replace(/\s+/g, '_') + referenceBody + entry.content + referenceEnd
+}
+
+/** Invert the exact suffix written by resolve(). History holds the display
+ * basename and frozen text, not the original directory. Never reopen a path. */
+export function splitReferenceBlocks(text: string): { text: string; references: NativeTextReferenceSnapshot[] } {
+  const plain = { text, references: [] }
+  if (!text.endsWith(referenceEnd)) return plain
+  const prefix = text.startsWith(referenceStart) ? referenceStart : '\n\n' + referenceStart
+  const start = text.indexOf(prefix)
+  if (start < 0) return plain
+  const payload = text.slice(start + prefix.length, -referenceEnd.length)
+  const references: NativeTextReferenceSnapshot[] = []
+  for (const item of payload.split(referenceEnd + '\n\n' + referenceStart)) {
+    const body = item.indexOf(referenceBody)
+    const name = item.slice(0, body)
+    if (body < 1 || /[\s/]/u.test(name) || !isNativeReferencePath(name)) return plain
+    references.push({ name, path: name, content: item.slice(body + referenceBody.length) })
+  }
+  return { text: text.slice(0, start), references }
 }
 
 /** Private Node snapshots. Metadata receipts carry no source text.

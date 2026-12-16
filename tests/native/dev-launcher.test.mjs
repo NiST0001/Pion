@@ -268,8 +268,17 @@ linuxTest('local GPUI install replaces only the active program, preserves versio
     const version = value => JSON.stringify({ name: 'oneiron', productName: 'Oneiron', version: value, dependencies: {} })
     await put(join(root, 'package.json'), version('0.2.0'))
     await put(join(root, 'package-lock.json'), JSON.stringify({ packages: {
-      [sdkPath]: { version: '1' }, 'node_modules/vite': { dev: true }, 'node_modules/absent': { optional: true }
+      [sdkPath]: { version: '1' }, 'node_modules/vite': { dev: true }, 'node_modules/absent': { optional: true },
+      'node_modules/pg': { version: '1', dependencies: { 'pg-pool': '2' } }, 'node_modules/pg-pool': { version: '2' }
     } }))
+    const bot = join(root, '.pion-worktrees/Pion-feature-bot')
+    await put(join(bot, 'node_modules/pg/package.json'), '{"version":"1"}')
+    await put(join(bot, 'node_modules/pg-pool/package.json'), '{"version":"2"}')
+    const assets = 'runtime-assets/stage2'
+    await put(join(bot, assets, 'postgres/bin/initdb'), 'initdb')
+    await put(join(bot, assets, 'postgres/share/extension/vector.control'), 'vector')
+    await put(join(bot, assets, 'hindsight-facts-v1-dev4/service/pion-hindsight.py'), 'memory')
+    await put(join(bot, assets, 'hindsight-old/test'), 'skip')
     await put(join(root, sdkPath, 'package.json'), '{"type":"module","version":"1"}')
     for (const path of ['LICENSE', 'native/gpui/fonts/OFL.txt', 'native/licenses/notice', 'native/gpui/icons/lily.png']) {
       await put(join(root, path), path)
@@ -299,7 +308,10 @@ linuxTest('local GPUI install replaces only the active program, preserves versio
     const current = join(versions, '0.2.1'), service = join(current, 'service')
     assert.deepEqual((await readdir(versions)).sort(), ['0.2.1', 'unrelated'])
     assert.deepEqual((await readdir(service)).sort(), [...entryFiles(releaseInputs), sharedChunk, 'node_modules'].sort())
-    assert.deepEqual(await readdir(join(service, 'node_modules')), ['@earendil-works'])
+    assert.deepEqual((await readdir(join(service, 'node_modules'))).sort(), ['@earendil-works', 'pg', 'pg-pool'])
+    assert.deepEqual((await readdir(join(current, assets))).sort(), ['hindsight-facts-v1-dev4', 'postgres'])
+    assert.equal(await readFile(join(current, assets, 'postgres/bin/initdb'), 'utf8'), 'initdb')
+    assert.equal(await readFile(join(current, assets, 'postgres/share/extension/vector.control'), 'utf8'), 'vector')
     assert.equal((await run('--version')).stdout.trim(), 'Oneiron 0.2.1')
     await mkdir(root)
     await run('--probe-only')

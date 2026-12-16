@@ -530,11 +530,15 @@ mod tests {
             let mut params = json!({"domain":"capabilities","operation":operation,"intentRevision":ticket,"target":target,"args":args});
             assert!(chat.workbench_request_admitted(&BusinessRequest { ticket, method:Method::BusinessRequest, params:params.clone() }));
             assert!(!chat.can_send() && !chat.can_toggle_subagents());
+            assert_eq!(chat.switch_preview(), Some(if operation == "yolo.set" {
+                SwitchPreview::Yolo(true)
+            } else { SwitchPreview::Subagents(true) }));
             assert_eq!(chat.status_mode(), Some(ConversationMode::Build));
             params.as_object_mut().unwrap().remove("args");
             params["payload"] = json!({"backendId":"backend-1","active":true,"mode":null,"yolo":true,
                 "subagents":operation == "subagents.set"});
             chat.handle_event(reply(ticket, Method::BusinessRequest, params));
+            assert_eq!(chat.switch_preview(), None);
             assert_eq!(chat.current_yolo(), Some(true));
             assert_eq!(chat.status_subagents(), Some(operation == "subagents.set"));
             assert!(chat.can_send());
@@ -570,6 +574,8 @@ mod tests {
         assert!(chat.workbench_request_admitted(&request));
         let state = chat.refresh_state().unwrap();
         chat.handle_event(reply(state, Method::State, info()));
+        assert_eq!(chat.switch_preview(), Some(SwitchPreview::Plan(true)));
+        assert_eq!(chat.status_mode(), Some(ConversationMode::Build));
         assert!(chat.workbench_plan.contains_key(&ticket));
         assert!(chat.current_mode().is_none() && !chat.can_send());
         wire.borrow_mut().clear();
@@ -720,6 +726,65 @@ mod tests {
         sample["isCompacting"] = json!(false);
         assert!(chat.hydrate(&sample, true));
         assert!(chat.occupancy().compacting_since.is_none());
+    }
+
+    #[test]
+    fn switch_preview_reverts_on_failure_and_never_follows_a_new_owner() {
+        for (operation, enabled, target) in [
+            ("yolo.set", false, SwitchPreview::Yolo(false)),
+            ("subagents.set", true, SwitchPreview::Subagents(true)),
+        ] {
+            let (mut chat, _, _) = with_metrics();
+            let scope = chat.selection().unwrap().clone();
+            let begin = |chat: &mut BackendChat| {
+                let ticket = chat.next_ticket().unwrap();
+                assert!(chat.workbench_request_admitted(&BusinessRequest { ticket, method: Method::BusinessRequest, params: json!({
+                    "domain":"capabilities", "operation":operation, "intentRevision":ticket,
+                    "target":scope.target.wire(scope.revision), "args":{"expectedBackendId":"backend-1","enabled":enabled}
+                }) }));
+                assert_eq!(chat.switch_preview(), Some(target));
+                assert_eq!((chat.status_yolo(), chat.status_subagents()), (Some(true), Some(false)));
+                assert!(!chat.can_send());
+                ticket
+            };
+            let ticket = begin(&mut chat);
+            chat.handle_event(OwnerEvent::Rejected { ticket });
+            assert!(chat.switch_preview().is_none() && chat.can_send());
+            let ticket = begin(&mut chat);
+            chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: ticket, ticket,
+                method: Method::BusinessRequest, result: Err("failed".into()) }));
+            assert!(chat.switch_preview().is_none() && chat.can_send());
+            assert_eq!((chat.current_yolo(), chat.status_subagents()), (Some(true), Some(false)));
+
+            let ticket = begin(&mut chat);
+            chat.live.as_mut().unwrap().backend = "other".into();
+            chat.mark_runtime_changed();
+            assert_eq!(chat.switch_preview(), None);
+            chat.handle_event(reply(ticket, Method::BusinessRequest, json!({"domain":"capabilities",
+                "operation":operation,"intentRevision":ticket,"target":scope.target.wire(scope.revision),
+                "payload":{"backendId":"backend-1","active":true,"mode":"build","yolo":false,"subagents":true}})));
+            assert_eq!((chat.status_yolo(), chat.status_subagents()), (Some(true), Some(false)));
+        }
+    }
+
+    #[test]
+    fn switch_preview_leaves_with_the_session_even_if_success_arrives_late() {
+        let (mut chat, _, _) = with_metrics();
+        let scope = chat.selection().unwrap();
+        let target = scope.target.wire(scope.revision);
+        let ticket = chat.next_ticket().unwrap();
+        let mut params = json!({"domain":"capabilities", "operation":"yolo.set", "intentRevision":ticket,
+            "target":target, "args":{"expectedBackendId":"backend-1","enabled":false}});
+        assert!(chat.workbench_request_admitted(&BusinessRequest { ticket, method:Method::BusinessRequest, params:params.clone() }));
+        assert_eq!(chat.switch_preview(), Some(SwitchPreview::Yolo(false)));
+        let next = "local-draft:12345678-1234-4abc-8def-1234567890cd";
+        chat.select_new_draft(next).unwrap();
+        assert!(chat.switch_preview().is_none() && chat.workbench_plan.contains_key(&ticket));
+        params.as_object_mut().unwrap().remove("args");
+        params["payload"] = json!({"backendId":"backend-1","active":true,"mode":"build","yolo":false});
+        chat.handle_event(reply(ticket, Method::BusinessRequest, params));
+        assert_eq!(chat.route(), Some(next));
+        assert!(chat.workbench_plan.is_empty() && chat.status_yolo().is_none());
     }
 
     #[test]

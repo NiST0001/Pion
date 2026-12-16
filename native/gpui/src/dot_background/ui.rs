@@ -309,7 +309,7 @@ impl WallpaperEditor {
         let mut body = panel_style::settings_surface(p, cx);
         for (target, id, name, hint) in [
             (FontTarget::Ui, "font-apply", "界面字体", "系统字体名称或本机文件路径，留空恢复默认"),
-            (FontTarget::Code, "code-font-apply", "代码字体", "用于代码块和差异预览，留空恢复 Maple Mono"),
+            (FontTarget::Code, "code-font-apply", "代码字体", "用于代码块、差异预览和终端，留空恢复 Maple Mono"),
             (FontTarget::Emoji, "emoji-font-apply", "Emoji 字体", "留空恢复内置 Noto Color Emoji"),
         ] {
             let action = panel_style::action(id, "应用", self.active && self.fonts.open(), 0, p, window, cx)

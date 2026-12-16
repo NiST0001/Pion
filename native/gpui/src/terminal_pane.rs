@@ -6,7 +6,8 @@ use gpui::{prelude::*, Bounds, ClipboardItem, ElementInputHandler, EntityInputHa
     UTF16Selection, Window, canvas, div, px, rgb};
 use pion_native_dev::{agent_wire::{AgentMethod, AgentMode}, read_only_owner::{OwnerEvent, OwnerState, ReadOnlyOwner}};
 
-use crate::{backend_terminal::{Availability, TerminalModel}, p6_terminal_state::key, theme::NativePalette};
+use crate::{backend_terminal::{Availability, TerminalModel}, controls::{StatusHint, content_glass},
+    p4_models::panel_style, p6_terminal_state::key, theme::{NativePalette, SIGNAL_ORANGE}};
 
 #[path = "terminal_paint.rs"]
 mod paint;
@@ -32,6 +33,12 @@ impl TerminalPane {
             viewport: Default::default(), selecting: false, clipboard_read: None, marked: String::new(), wheel: 0. }
     }
 
+    pub(crate) fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.enter();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     /// Called by the window each time the dock projects its real leaves.
     pub(crate) fn set_surface(&mut self, exposed: bool, enabled: bool, forced: bool, cx: &mut Context<Self>) {
         let enabled = enabled && exposed;
@@ -44,7 +51,7 @@ impl TerminalPane {
     pub(crate) fn set_scope(&mut self, scope: Option<(u64, &str)>, window: &mut Window, cx: &mut Context<Self>) {
         if self.scope.as_ref().map(|(revision, cwd)| (*revision, cwd.as_str())) == scope { return; }
         self.retire_input();
-        if self.focus.is_focused(window) { window.blur(cx); }
+        if self.scope.is_some() && self.focus.is_focused(window) { window.blur(cx); }
         self.scope = scope.map(|(revision, cwd)| (revision, cwd.to_owned()));
         cx.notify();
     }
@@ -133,61 +140,65 @@ impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cwd = self.cwd();
         let session = cwd.and_then(|cwd| self.model.current(cwd));
+        let failed = self.model.open_error.as_deref().is_some_and(|path| Some(path) == cwd);
         let status = match self.model.availability {
             Availability::Unavailable => Some("当前工作区的终端服务不可用".to_owned()),
             Availability::Checking => None,
             Availability::Failed => Some("终端服务未获确认".to_owned()),
             Availability::Ready if cwd.is_none() => Some("请先选择项目或工作树".to_owned()),
-            Availability::Ready if self.model.open_error.as_deref().is_some_and(|path| Some(path) == cwd) =>
+            Availability::Ready if failed =>
                 Some("终端打开失败 · 请检查工作目录、Shell 和 node-pty".to_owned()),
-            Availability::Ready => Some(match session {
-                Some(s) if s.vt.closed => "终端已关闭".to_owned(),
-                Some(s) if s.notice.is_some() => s.notice.unwrap().to_owned(),
-                Some(s) if s.vt.meta.exit_code.is_some() => format!("进程已退出 ({})", s.vt.meta.exit_code.unwrap()),
-                Some(s) if s.vt.lost => "部分输出已丢失 · 已重放可用内容".to_owned(),
-                Some(s) => format!("{} · {} × {}", s.vt.meta.shell, s.vt.size.columns, s.vt.size.rows),
-                None => "终端以当前系统用户权限运行".to_owned(),
+            Availability::Ready => session.and_then(|s| {
+                if s.vt.closed { Some("终端已关闭".to_owned()) }
+                else if let Some(notice) = s.notice { Some(notice.to_owned()) }
+                else if let Some(code) = s.vt.meta.exit_code { Some(format!("进程已退出 ({code})")) }
+                else { s.vt.lost.then(|| "部分输出已丢失 · 已重放可用内容".to_owned()) }
             }),
         };
-        let palette = if self.forced { NativePalette::Contrast } else { Default::default() };
-        let available = self.enabled && matches!(self.model.availability, Availability::Ready | Availability::Failed) && cwd.is_some();
-        let active = session.is_some_and(|s| !s.finished());
-        let expected = self.scope.clone();
-        let mut header = div().flex().gap_2().items_center().px_2().flex_none()
-            .child(div().flex_1().min_w(px(0.)).truncate().child(session.map(|s| s.vt.meta.cwd.as_str())
-                .or(cwd).unwrap_or("终端").to_owned()));
-        if active {
-            header = header.child(crate::workbench_controls::button("terminal-close", "结束终端", palette)
-                .disabled(!available || session.is_some_and(|s| s.vt.close_requested))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.enabled && this.scope == expected && let Some(cwd) = this.cwd().map(str::to_owned) {
-                        this.model.request_close(&cwd);
+        let forced = self.forced;
+        let palette = if forced { NativePalette::Contrast } else { NativePalette::default() };
+        let colors = palette.colors();
+        let code = panel_style::CodeFont::family(cx);
+        let directory = session.map(|s| s.vt.meta.cwd.as_str()).or(cwd);
+        let mut header = div().flex().items_center().gap_3().h(px(40.)).flex_none()
+            .child(div().font_family(code.clone()).text_size(px(20.)).flex_none()
+                .text_color(rgb(if forced { colors.text } else { SIGNAL_ORANGE })).child(">_"))
+            .when_some(directory, |bar, dir| {
+                let name = std::path::Path::new(dir).file_name().and_then(|s| s.to_str()).unwrap_or(dir);
+                let path = gpui::SharedString::from(dir.to_owned());
+                bar.child(div().id("terminal-directory").flex_1().min_w_0().truncate().text_size(px(19.))
+                    .child(name.to_owned()).tooltip(move |_, cx| cx.new(|_| StatusHint(path.clone(), forced)).into()))
+            })
+            .when_some(session, |bar, s| {
+                let shell = s.vt.meta.shell.rsplit('/').next().unwrap_or_default();
+                bar.child(div().min_w_0().truncate().font_family(code).text_size(px(14.)).text_color(rgb(colors.muted))
+                    .child(format!("{shell}  ·  {} × {}", s.vt.size.columns, s.vt.size.rows)))
+            });
+        let retry = failed || self.model.availability == Availability::Failed;
+        if let Some(expected) = self.scope.clone() && (session.is_some() || retry) {
+            let close = !retry && session.is_some_and(|s| !s.finished());
+            let (id, label) = if close { ("terminal-close", "结束终端") }
+                else if retry { ("terminal-retry", "重试") } else { ("terminal-open", "重新打开") };
+            let enabled = self.enabled && matches!(self.model.availability, Availability::Ready | Availability::Failed)
+                && (close || !self.model.opening()) && !session.is_some_and(|s| s.vt.close_requested);
+            header = header.child(panel_style::action(id, label, enabled, expected.0, palette, window, cx).flex_none()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !this.enabled || this.scope.as_ref() != Some(&expected) { return; }
+                    if close {
+                        this.model.request_close(&expected.1);
                         this.clipboard_read = None;
                         this.marked.clear();
                         cx.notify();
-                    }
-                })));
-        } else if matches!(self.model.availability, Availability::Ready | Availability::Failed) {
-            let label = if session.is_some() { "重新打开终端" } else { "打开终端" };
-            header = header.child(crate::workbench_controls::button("terminal-open", label, palette)
-                .disabled(!available || self.model.opening())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.enabled && this.scope == expected && let Some(cwd) = this.cwd().map(str::to_owned)
-                        && let Some(viewport) = this.viewport.get() {
-                        this.model.request_open(&cwd, viewport.size);
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    }
+                    } else { this.activate(window, cx); }
                 })));
         }
         let grid = session.map(|s| s.vt.grid());
         let cursor = self.can_input(window);
-        let forced = self.forced;
         let measure = self.viewport.clone();
         let focus = self.focus.clone();
         let entity = cx.entity();
         let marked = self.marked.clone();
-        let cells = paint::Cells::new(window);
+        let cells = paint::Cells::new(window, cx);
         let metrics = cells.clone();
         let surface = canvas(move |bounds, _, _| {
             measure.set(Some(metrics.fit(bounds)));
@@ -195,12 +206,14 @@ impl Render for TerminalPane {
             if cursor { window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx); }
             if let Some(grid) = grid { cells.paint(bounds, grid, cursor, forced, &marked, window, cx); }
         }).size_full();
-        div().size_full().overflow_hidden().flex().flex_col().text_color(rgb(0xffffff))
-            .when(forced, |el| el.bg(rgb(0x000000)))
+        div().size_full().overflow_hidden().flex().flex_col().p_3().gap_2().text_color(rgb(colors.text))
+            .when(forced, |el| el.bg(rgb(colors.background)))
             .child(header)
-            .when_some(status, |pane, status| pane.child(div().px_2().text_size(px(12.)).truncate().flex_none().child(status)))
-            .child(div().id("terminal-grid").relative().flex_1().min_h(px(0.)).w_full().overflow_hidden()
-                .when(self.enabled, |el| el.track_focus(&self.focus).key_context("PionTerminal")
+            .when_some(status, |pane, status| pane.child(div().text_size(px(15.)).text_color(rgb(colors.warm)).flex_none().child(status)))
+            .child(div().id("terminal-grid").relative().flex_1().min_h_0().w_full().overflow_hidden()
+                .when(!forced, |el| el.rounded(px(16.)).bg(rgb(colors.background).opacity(0.56))
+                    .child(content_glass::selection_card(16., 0., false)))
+                .when(self.enabled, |el| el.cursor(gpui::CursorStyle::IBeam).track_focus(&self.focus).key_context("PionTerminal")
                     .on_key_down(cx.listener(Self::key_down))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {
                         if !this.enabled { return; }
@@ -261,11 +274,31 @@ impl EntityInputHandler for TerminalPane {
             self.input(&bytes, window, cx);
         }
     }
-    fn bounds_for_range(&mut self, _: Range<usize>, bounds: Bounds<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        let grid = self.model.current(self.cwd()?)?.vt.grid();
-        Some(paint::Cells::new(window).caret(bounds, grid.cursor))
+    fn bounds_for_range(&mut self, _: Range<usize>, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let cursor = self.model.current(self.cwd()?)?.vt.cursor();
+        Some(paint::Cells::new(window, cx).caret(bounds, cursor))
     }
     fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> { None }
+}
+
+#[test]
+fn terminal_activation_focuses_the_measured_grid_before_the_project_arrives() {
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let win = cx.open_window(gpui::WindowOptions::default(), |window, cx| cx.new(|cx| {
+            let mut pane = TerminalPane::new(1, true, cx);
+            pane.activate(window, cx);
+            pane.set_surface(true, true, false, cx);
+            pane
+        })).unwrap();
+        win.update(cx, |pane, window, cx| {
+            pane.set_scope(Some((1, "/fixture/project")), window, cx);
+            assert!(pane.focus.is_focused(window));
+            assert!(window.context_stack().iter().any(|ctx| ctx.contains("PionTerminal")));
+            assert!(pane.viewport.get().unwrap().size.rows > 1);
+        }).unwrap();
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
 }
 
 #[test]

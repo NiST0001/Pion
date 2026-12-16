@@ -1,7 +1,7 @@
 //! A new draft has its own identity. Only the original card can query its submission.
 use super::*;
 
-fn redraft_input(job: &Value) -> Value {
+pub(super) fn redraft_input(job: &Value) -> Value {
     let input = &job["input"];
     if !input["trackId"].is_string() {
         let mut next = input.clone();
@@ -26,10 +26,6 @@ pub(super) fn duration_difference(input: &Value, asset: &Value) -> Option<String
 }
 
 impl CreationPanel {
-    pub(super) fn prepare_draft(&mut self, input: Value, cx: &mut Context<Self>) {
-        self.send("generate.prepare", json!({"inputs":[input]}), cx);
-    }
-
     pub(super) fn redraft_row(&self, job: &Value, track: Option<&Value>, locked: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let input = &job["input"];
         let (title, hint) = if input["trackId"].is_string() {
@@ -65,7 +61,7 @@ impl CreationPanel {
             let Some(job) = focused_job(&this.data["project"], &id) else { return };
             let mut input = redraft_input(job);
             if let Some(provider) = service { input["provider"] = json!(provider); }
-            this.prepare_draft(input, cx);
+            this.send("generate.prepare", json!({"inputs":[input]}), cx);
         })).child(style::settings_hint(hint, self.palette))
     }
 

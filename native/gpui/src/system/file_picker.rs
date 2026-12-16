@@ -1,8 +1,18 @@
 //! One in-window chooser per workspace, with asynchronous directory snapshots.
-mod directory;
+use oneiron_files::{completion, directory, places};
+mod views;
+mod pictures;
+mod places_view;
+mod favorite_editor;
+mod management;
+mod query;
+mod locations;
+mod quick;
+mod gestures;
 mod browser;
 mod panel;
 pub(crate) use directory::Mode;
+pub(crate) use places::{PlaceEdit, Places};
 pub(crate) use panel::overlay;
 #[cfg(test)] mod tests;
 
@@ -18,6 +28,30 @@ use std::{
 use gpui::{Task, Window};
 
 pub type Picker = Rc<RefCell<LocalFilePicker>>;
+
+pub(crate) struct WindowPicker(pub Picker);
+impl gpui::Global for WindowPicker {}
+
+pub(crate) fn chosen_path(paths: &[PathBuf]) -> Result<&str, &'static str> {
+    let [path] = paths else { return Err("请一次选择一个文件或目录"); };
+    path.to_str().ok_or("文件路径含无法显示的字符")
+}
+
+pub(crate) fn choose<T: 'static>(mode: Mode, window: &mut Window, cx: &mut gpui::Context<T>,
+    done: impl FnOnce(&mut T, u64, PickerOutcome, &mut Window, &mut gpui::Context<T>) + 'static) -> Option<u64> {
+    let picker = cx.try_global::<WindowPicker>()?.0.clone();
+    let id = picker.borrow_mut().start(mode, window)?;
+    cx.stop_propagation();
+    cx.spawn_in(window, async move |this, cx| {
+        let Some(outcome) = wait_for_selection(&picker, id).await else { return };
+        let _ = this.update_in(cx, |this, window, cx| {
+            done(this, id, outcome, window, cx);
+            window.refresh();
+        });
+    }).detach();
+    cx.notify();
+    Some(id)
+}
 
 pub(crate) async fn wait_for_selection(picker: &Picker, id: u64) -> Option<PickerOutcome> {
     poll_fn(|cx| picker.borrow_mut().poll(id, cx, false)).await;
@@ -58,10 +92,28 @@ pub struct LocalFilePicker {
     request: Option<Request>,
     prompt: Option<(Mode, Rc<RefCell<Reply>>)>,
     last_directory: Option<PathBuf>,
+    view: views::View,
+    places: Places,
+    save_places: Option<Box<dyn Fn(PlaceEdit) -> Result<Places, String>>>,
+    pictures: pictures::Loader,
+    files: oneiron_files::session::Session,
+    scan_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    scale: i8,
     reads: Vec<Task<()>>,
 }
 
 impl LocalFilePicker {
+    pub(crate) fn bind_places(&mut self, places: Places, save: impl Fn(PlaceEdit) -> Result<Places, String> + 'static) {
+        self.places = places;
+        self.save_places = Some(Box::new(save));
+    }
+
+    fn change_places(&mut self, edit: PlaceEdit) -> Result<(), String> {
+        if let Some(save) = &self.save_places { self.places = save(edit)?; }
+        else { self.places.apply(edit); }
+        Ok(())
+    }
+
     pub(crate) fn start(&mut self, mode: Mode, window: &mut Window) -> Option<u64> {
         if self.closing || self.is_busy() { return None; }
         let id = self.next_id.checked_add(1)?;
@@ -83,6 +135,7 @@ impl LocalFilePicker {
     fn resolve(&mut self, id: u64, value: PickerOutcome) {
         if id != self.next_id { return; }
         let Some((_, reply)) = self.prompt.take() else { return };
+        if let Some(stop) = self.scan_stop.take() { stop.store(true, std::sync::atomic::Ordering::Relaxed); }
         let mut reply = reply.borrow_mut();
         reply.value = Some(value);
         if let Some(waker) = reply.waiter.take() { waker.wake(); }
@@ -137,9 +190,10 @@ impl LocalFilePicker {
         }
     }
 
-    /// Close the local dialog immediately. The owner drains any real directory reads below.
+    /// Close the local dialog immediately. The owner drains directory and image reads below.
     pub fn begin_close(&mut self) {
         self.closing = true;
+        self.files.cancel();
         self.resolve(self.next_id, PickerOutcome::Cancelled);
     }
 
@@ -158,7 +212,9 @@ pub async fn finish(picker: &Picker) -> Result<(), String> {
     let (id, reads) = {
         let mut picker = picker.borrow_mut();
         picker.begin_close();
-        (picker.request.as_ref().map(|request| request.id), std::mem::take(&mut picker.reads))
+        let mut reads = std::mem::take(&mut picker.reads);
+        reads.extend(picker.pictures.worker.take());
+        (picker.request.as_ref().map(|request| request.id), reads)
     };
     for job in reads { job.await; }
     let Some(id) = id else { return Ok(()); };

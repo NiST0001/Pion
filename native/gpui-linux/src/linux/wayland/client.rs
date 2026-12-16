@@ -1463,6 +1463,7 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
+            let files = item.entries().iter().any(|v| matches!(v, gpui::ClipboardEntry::ExternalPaths(_)));
             state.clipboard.set(item);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
@@ -1475,6 +1476,10 @@ impl WaylandConnection {
             for mime_type in TEXT_MIME_TYPES {
                 data_source.offer(mime_type.to_string());
             }
+            if files {
+                data_source.offer(FILE_LIST_MIME_TYPE.to_string());
+                data_source.offer(super::clipboard::composer_offer::COPIED_FILES.to_string());
+            }
             data_source.offer(state.clipboard.self_mime());
             data_device.set_selection(Some(&data_source), serial.as_raw());
         }
@@ -1482,6 +1487,10 @@ impl WaylandConnection {
 
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
         self.0.borrow_mut().clipboard.read_primary()
+    }
+
+    pub(crate) fn read_file_offer(&self) -> Option<impl std::future::Future<Output = Option<gpui::ClipboardItem>> + use<>> {
+        self.0.borrow().clipboard.read_file_offer()
     }
 
     pub(crate) fn read_from_clipboard(&self) -> Option<gpui::ClipboardItem> {
@@ -2969,8 +2978,15 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 gpui::ExternalPaths(paths),
                             );
 
+                            let modifiers = state.modifiers;
                             drop(state);
                             if let Some((drag_window, input)) = input {
+                                // Data-device Enter can arrive without wl_pointer Enter.
+                                // Establish mouse modality at the offered position too:
+                                // GPUI suppresses drop hitboxes after keyboard navigation.
+                                drag_window.handle_input(PlatformInput::MouseMove(MouseMoveEvent {
+                                    position, pressed_button: None, modifiers,
+                                }));
                                 drag_window.handle_input(input);
                             }
                         })

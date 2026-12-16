@@ -5,7 +5,13 @@ use crate::creation::CreationPage;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OneironNav { Home, Bot, Creation(CreationPage), Tab(TabId), Settings }
 
-pub(super) const CREATION_LINKS: [(CreationPage, &str); 6] = [
+impl From<TabId> for OneironNav {
+    fn from(tab: TabId) -> Self {
+        tab.creation().map_or(Self::Tab(tab), Self::Creation)
+    }
+}
+
+pub(crate) const CREATION_LINKS: [(CreationPage, &str); 6] = [
     (CreationPage::Home, "创作"), (CreationPage::Assets, "素材库"), (CreationPage::Entities, "实体"),
     (CreationPage::Images, "图像"), (CreationPage::Video, "视频"), (CreationPage::Nodes, "节点"),
 ];
@@ -164,7 +170,8 @@ impl TopbarView {
             self.oneiron.retire_creation(true);
             self.oneiron.retire_indicator();
         }
-        self.cancel_gesture();
+        // A short click may have just started the shared title release fade.
+        if changed || self.gesture.is_some() { self.cancel_gesture(); }
         self.shared.borrow_mut().lights.clear();
         if self.oneiron.enabled { self.reveal_navigation(self.selected_navigation()); }
         cx.notify();
@@ -208,7 +215,7 @@ impl TopbarView {
     }
 
     // Direct children of the strip: each link is individually revealable on narrow windows.
-    pub(super) fn creation_links(&mut self, pitch: f32, immediate: bool, now: f64, window: &mut Window,
+    pub(super) fn creation_links(&mut self, slots: &Rc<RefCell<Slots>>, pitch: f32, immediate: bool, now: f64, window: &mut Window,
         cx: &mut Context<Self>) -> (f32, Vec<Button>) {
         let mut links = Vec::new();
         if !self.oneiron.enabled || !self.oneiron.creation.available {
@@ -230,9 +237,14 @@ impl TopbarView {
         let mut branch = None;
         let compact = window.viewport_size().width < px(1000.);
         let mut width = pitch;
-        for &(page, title) in children {
+        let open = self.oneiron.creation.open;
+        for (offset, &(page, title)) in children.iter().enumerate() {
             width += child_width(title, compact, shown);
-            links.push(self.oneiron_link(OneironNav::Creation(page), &mut branch, now, window, cx));
+            let slots = slots.clone();
+            let button = self.oneiron_link(OneironNav::Creation(page), &mut branch, now, window, cx);
+            links.push(button.when(open, |button| button.child(canvas(move |bounds, _, _| {
+                slots.borrow_mut()[PROFILE_TABS.len() + offset] = bounds;
+            }, |_, _, _, _| {}).absolute().inset_0().size_full())));
         }
         let parent = self.oneiron_link(OneironNav::Creation(CreationPage::Home), &mut branch, now, window, cx);
         links.insert(0, parent.flex_none().w(px(pitch)));
@@ -298,12 +310,16 @@ impl TopbarView {
         let amount = self.oneiron.creation.shown;
         let child_label = child.then(|| {
             let offset = if compact { 22. } else { 24. };
+            let slot = PROFILE_TABS.len() + (i - CREATION_START - 1);
+            let title = self.tab_title(self.slot_tab(slot), slot, window);
             if i == CREATION_START + 1 {
-                let (title, connector) = memory_title(div().child(title), offset, title_ink.opacity(amount));
+                let (title, connector) = memory_title(title, offset, title_ink.opacity(amount));
                 *branch = Some(connector);
                 title
-            } else { child_title(div().child(title), offset) }
+            } else { child_title(title, offset) }
         });
+        let dragging = child && self.gesture.as_ref().is_some_and(|(g, _)|
+            g.dragging() && OneironNav::from(g.tab) == nav);
         Button::new(("oneiron-nav", i as u64)).relative()
             .flex_shrink_0().h_full().px(px(if compact { 6. } else { 17. }))
             .border_0().rounded(px(0.)).bg(gpui::transparent_black())
@@ -314,6 +330,7 @@ impl TopbarView {
             .disabled(!available).accessibility_label(title).aria_selected(selected)
             .focus_visible(|s| s.font_weight(gpui::FontWeight::BOLD))
             .when(enabled, |b| b.cursor_pointer())
+            .when(dragging, |b| b.cursor_grabbing())
             .when(immediate && enabled, |b| b.hover(|s| s.font_weight(gpui::FontWeight::BOLD)))
             .when(!immediate && enabled, |b| b.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let now = this.started.elapsed().as_secs_f64();
@@ -321,7 +338,7 @@ impl TopbarView {
                 this.oneiron.hover[i].retarget(now, if *hovered { 1. } else { 0. }, if *hovered { 0.160 } else { 0.220 });
                 cx.notify();
             })))
-            .when(available, |b| b.capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            .when(available && !child, |b| b.capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 if expanded.is_some() && event.button == MouseButton::Right {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -335,6 +352,7 @@ impl TopbarView {
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if !crate::controls::primary_activation(event) { return; }
                 let keyboard = !matches!(event, ClickEvent::Mouse(_));
+                if child && !keyboard { return; } // The shared gesture owns pointer activation.
                 if this.available(window) && !this.navigation_blocked(window, cx, keyboard) {
                     cx.stop_propagation();
                     this.request_navigation(nav, window, cx);
@@ -344,7 +362,7 @@ impl TopbarView {
             .when_some(expanded, |b, open| b.aria_expanded(open)
                 .accessibility_label(if nav == OneironNav::Bot {
                     if open { "智能体，右键收起记忆" } else { "智能体，右键展开记忆" }
-                } else if open { "创作，右键收起素材库、实体、图像、视频" } else { "创作，右键展开素材库、实体、图像、视频" })
+                } else if open { "创作，右键收起素材库、实体、图像、视频、节点" } else { "创作，右键展开素材库、实体、图像、视频、节点" })
                 .child(div().relative().child(title).children(branch.take())))
             .when_some(child_label, |b, label| b.accessibility_label(format!("创作，{title}")).child(label))
             .child(indicator)

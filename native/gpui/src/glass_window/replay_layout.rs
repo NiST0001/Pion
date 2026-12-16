@@ -302,7 +302,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn queue_rows_and_actions_stay_above_composer_in_back_to_front_order() {
-        use crate::backend_interactions::{InteractionPanel, QueueButtons, QueueDetail, QueueDrawer, WorkspaceAction, WorkspaceControls};
+        use crate::backend_interactions::{InteractionPanel, QueueButtons, QueueDetail, QueueDrawer, QueueRow, WorkspaceAction, WorkspaceControls};
         use gpui::{AnyWindowHandle, Context, Entity, Render, WindowOptions, div, point};
 
         struct Drawer(Entity<InteractionPanel>, content_glass::Frame);
@@ -334,8 +334,9 @@ mod tests {
                     model_label: None, model_actions_enabled: false, model_choices_enabled: false,
                     resume_label: None, auth_label: None, auth_text: None,
                     queue_detail: Some(QueueDetail { status: None, notice: None, rows: vec![
-                        ("一条很长的队列消息，输入文字和组字时应保持原有的换行位置。".repeat(3).into(), Some(slots)),
-                        ("只读".into(), None),
+                        QueueRow { line: "一条很长的队列消息，输入文字和组字时应保持原有的换行位置。".repeat(3).into(),
+                            buttons: Some(slots), ..Default::default() },
+                        QueueRow { line: "只读".into(), ..Default::default() },
                     ] }),
                     actions: vec![(WorkspaceAction::RecoverQueueEdit(4), "取回编辑".into())],
                 }), cx));

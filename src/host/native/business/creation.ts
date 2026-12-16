@@ -54,7 +54,7 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
   const active = () => { if (retired) throw new Error('创作连接已关闭') }
   const tools: readonly string[] = CREATION_TOOL_OPERATIONS
   const operations = ['settings', 'configure', 'people', 'grants.set', 'create', 'import', 'copy', 'unpack', 'relocate',
-    'forgetRecent', 'nodes.edit', 'nodes.audio', 'generate.preview', 'generate.confirm', 'generate.cancel', 'generate.attach', 'preview', 'hover', 'playback', 'playback.live', 'recording.take', 'save', ...tools]
+    'forgetRecent', 'assets.createFolder', 'nodes.edit', 'nodes.audio', 'generate.preview', 'generate.confirm', 'generate.cancel', 'generate.attach', 'preview', 'hover', 'playback', 'playback.live', 'recording.take', 'save', ...tools]
 
   async function execute({ op, args }: CreationCommand, guard: CreationGuard, actor?: CreationActor, ticket?: number) {
     guard()
@@ -87,14 +87,14 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
     throw new Error(creationInstalled ? '创作已关闭' : '请先安装创作组件')
   }
 
-  // The video inspector reads immutable snapshots. A slow account catalog must
+  // The editors read immutable snapshots. A slow account catalog must
   // not queue playback or saves behind it. Settings changes still drain all reads.
   function enqueue(command: CreationCommand, guard: CreationGuard, actor?: CreationActor, ticket?: number) {
     active()
     const before = command.op === 'configure' ? Promise.all([tail, ...reads]) : tail
     const operation = before.then(() => execute(command, guard, actor, ticket))
     const done = settleJsonQueue(operation)
-    if (!actor && (command.op === 'generate.preview' || command.op === 'providers.models' && (command.args.kind === 'video' || command.args.nodeId !== undefined))) {
+    if (!actor && (command.op === 'generate.preview' || command.op === 'providers.models')) {
       reads.add(done)
       void done.then(() => reads.delete(done))
     } else tail = done

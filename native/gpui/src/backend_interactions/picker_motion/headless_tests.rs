@@ -1,5 +1,5 @@
 use super::*;
-use crate::backend_interactions::PickerSurface;
+use gpui::ScrollHandle;
 use gpui::{AnyWindowHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseUpEvent, PlatformInput, Point, Render, ScrollDelta,
     ScrollSource, TouchPhase, WindowBounds, WindowOptions, canvas, size};
 use std::cell::RefCell;
@@ -18,14 +18,16 @@ pub(in crate::backend_interactions) fn record_model_layout(action: WorkspaceActi
 struct Catalog {
     glass: crate::controls::content_glass::Frame,
     panel: Entity<InteractionPanel>,
-    picker: ScrollHandle,
 }
 
 impl Render for Catalog {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let rows = div().w(px(300.)).h(px(124.)).flex().flex_col().occlude()
-            .child(PickerSurface::viewport("catalog-test-viewport", &self.picker,
-                CommandDrawer { panel: self.panel.clone(), interactive: true, viewport_height: 124. }, true));
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = self.panel.read(cx);
+        let pages = &panel.picker_presentation;
+        let rows = div().w(px(300.)).h(px(124.)).flex().occlude()
+            .child(pages.viewport(pages.motion.target.unwrap(), pages.scroll.as_ref().unwrap(),
+                CommandDrawer { panel: self.panel.clone(), interactive: true, viewport_height: 124. }, true,
+                |page| panel.picker_copy(page, 124.)));
         crate::controls::content_glass::collect(rows, self.glass.clone(), true)
     }
 }
@@ -52,9 +54,9 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
             let catalog = cx.new(|cx| InteractionPanel::new(window, cx));
             catalog.update(cx, |panel, cx| {
                 panel.headless_input = true;
-                panel.bind_picker_scroll(picker.clone());
+                panel.bind_picker_scroll(SmoothScrollHandle::new(picker.clone()));
                 panel.set_model_search("catalog", Some(ModelSearch { opening: 3, kind: Model }), cx);
-                panel.advance_picker(Some("catalog"), true, true, 0., false);
+                panel.advance_drawer(Some(DrawerPage::Model), true, 0., false);
                 panel.set_controls(Some(WorkspaceControls {
                     revision: REVISION, auth_revision: 0, history_pending: false,
                     model_label: Some("Catalog".into()), model_actions_enabled: true, model_choices_enabled: true,
@@ -66,7 +68,7 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
             let observed = requests.clone();
             cx.subscribe(&catalog, move |_, req: &WorkspaceRequest, _| observed.borrow_mut().push((req.revision, req.action))).detach();
             panel = Some(catalog.clone());
-            let fixture = cx.new(|_| Catalog { panel: catalog, picker: picker.clone(), glass: glass.clone() });
+            let fixture = cx.new(|_| Catalog { panel: catalog, glass: glass.clone() });
             cx.new(|cx| gpui_base::Root::new(fixture, window, cx))
         }).unwrap();
         let panel = panel.unwrap();
@@ -188,8 +190,8 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
 
             panel.update(cx, |panel, cx| {
                 panel.set_model_search("catalog", Some(ModelSearch { opening: 4, kind: Thinking }), cx);
-                assert_eq!(panel.advance_picker(Some("catalog"), true, true, 1., false), (true, true));
-                panel.advance_picker(Some("catalog"), true, true, 1.08, false);
+                assert_eq!(panel.advance_drawer(Some(DrawerPage::Thinking), true, 1., false), (true, true));
+                panel.advance_drawer(Some(DrawerPage::Thinking), true, 1.08, false);
             });
             let ghost = draw(window, cx);
             assert!((1..=4).contains(&ghost.len()), "the outgoing model copy is also bounded");
@@ -205,7 +207,7 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
                 let search = ModelSearch { opening: 5, kind: Model };
                 panel.set_model_search("catalog", Some(search), cx);
                 panel.set_model_query(search, "MODEL 4095", cx);
-                panel.advance_picker(Some("catalog"), true, true, 2., true);
+                panel.advance_drawer(Some(DrawerPage::Model), true, 2., true);
             });
             let filtered = draw(window, cx);
             assert_eq!(picker.offset().y, px(0.), "a new search starts on the first row, even when a single card overflows");
@@ -242,7 +244,6 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
 
 struct Probe {
     presentation: Presentation,
-    picker: ScrollHandle,
     transcript: ScrollHandle,
     painted: Rc<Cell<Option<PaintWitness>>>,
     open: bool,
@@ -260,14 +261,16 @@ impl Render for Probe {
                 painted.set(Some(prepaint));
             },
         ).w_full().h(px(320.)).flex_none();
-        let pages = self.presentation.render(page.into_any_element(), NativePalette::default(), !self.interactive);
+        let presentation = &self.presentation;
+        let pages = presentation.viewport(presentation.motion.target.unwrap_or(DrawerPage::Model),
+            presentation.scroll.as_ref().unwrap(), page, self.interactive, |_| Some((px(0.), div())));
         div().relative().size_full()
             .child(div().id("picker-test-transcript").size_full().overflow_y_scroll()
                 .track_scroll(&self.transcript).child(div().h(px(1000.)).flex_none()))
             .when(self.open, |root| root.child(div().absolute().left(px(40.)).top(px(48.))
                 .w(px(300.)).h(px(96.)).flex().occlude()
                 .child(div().w(px(16.)).flex_none())
-                .child(PickerSurface::viewport("picker-test-viewport", &self.picker, pages, self.interactive))
+                .child(pages)
                 .child(div().w(px(16.)).flex_none())))
     }
 }
@@ -285,10 +288,10 @@ fn picker_push_pull_paints_at_prepaint_pose_and_isolates_real_wheel_packets() {
             ..Default::default()
         }, |_, cx| {
             let mut presentation = Presentation::default();
-            presentation.attach_scroll(picker.clone());
+            presentation.attach_scroll(SmoothScrollHandle::new(picker.clone()));
             presentation.last = Some((Model, PickerCopy::default()));
-            presentation.advance(Some(Model), true, 0., false);
-            let view = cx.new(|_| Probe { presentation, picker: picker.clone(), transcript: transcript.clone(),
+            presentation.advance(Some(Model.into()), true, 0., false);
+            let view = cx.new(|_| Probe { presentation, transcript: transcript.clone(),
                 painted: painted.clone(), open: true, interactive: true });
             fixture = Some(view.clone());
             view
@@ -304,7 +307,7 @@ fn picker_push_pull_paints_at_prepaint_pose_and_isolates_real_wheel_packets() {
             let switch = |page, now, cx: &mut App| fixture.update(cx, |view, cx| {
                 view.presentation.change_page(Some(page));
                 view.presentation.last = Some((page, PickerCopy::default()));
-                assert_eq!(view.presentation.advance(Some(page), true, now, false), (true, true));
+                assert_eq!(view.presentation.advance(Some(page.into()), true, now, false), (true, true));
                 cx.notify();
             });
             let packet = |position: Point<Pixels>, delta, source| ScrollEvent { position, delta, source,
@@ -333,7 +336,7 @@ fn picker_push_pull_paints_at_prepaint_pose_and_isolates_real_wheel_packets() {
             };
 
             switch(Thinking, 1., cx);
-            fixture.update(cx, |view, _| { view.presentation.advance(Some(Thinking), true, 1.08, false); });
+            fixture.update(cx, |view, _| { view.presentation.advance(Some(Thinking.into()), true, 1.08, false); });
             let (bounds, mask) = draw(window, cx).expect("nonzero push paint");
             assert!(viewport.left() < bounds.left() && bounds.left() < viewport.right());
             // Div prepaint snaps its origin to physical pixels; the aperture
@@ -348,7 +351,7 @@ fn picker_push_pull_paints_at_prepaint_pose_and_isolates_real_wheel_packets() {
                 view.presentation.retire_scroll();
                 view.interactive = false;
                 assert!(view.presentation.last.is_some() && view.presentation.ghost.is_some());
-                assert_eq!(view.presentation.advance(Some(Thinking), false, 1.08, false), (false, true));
+                assert_eq!(view.presentation.advance(Some(Thinking.into()), false, 1.08, false), (false, true));
             });
             assert!(!send(packet(mask.center(), pixels, ScrollSource::Touch), window, cx));
             assert_eq!(draw(window, cx), Some((bounds, mask)), "paused input keeps the painted pose");
@@ -357,7 +360,7 @@ fn picker_push_pull_paints_at_prepaint_pose_and_isolates_real_wheel_packets() {
             assert_eq!(transcript.offset().y, px(0.));
             fixture.update(cx, |view, _| {
                 view.interactive = true;
-                assert_eq!(view.presentation.advance(Some(Thinking), true, 1.08, false), (false, true));
+                assert_eq!(view.presentation.advance(Some(Thinking.into()), true, 1.08, false), (false, true));
             });
             assert_eq!(draw(window, cx), Some((bounds, mask)), "refocus resumes the same pose");
             check(mask.center(), ghost, window, cx);
@@ -369,14 +372,14 @@ fn picker_push_pull_paints_at_prepaint_pose_and_isolates_real_wheel_packets() {
             let old_ghost = point((viewport.right() + mask.right()) * 0.5, y);
             check(mask.center(), old_ghost, window, cx);
 
-            fixture.update(cx, |view, _| { view.presentation.advance(Some(Model), true, 1.10, true); });
+            fixture.update(cx, |view, _| { view.presentation.advance(Some(Model.into()), true, 1.10, true); });
             let (_, mask) = draw(window, cx).expect("static picker paint");
             assert_eq!(mask, viewport);
             assert!(!send(packet(old_ghost, pixels, ScrollSource::Touch), window, cx));
             assert_eq!(transcript.offset().y, px(0.));
 
             fixture.update(cx, |view, cx| {
-                view.presentation.advance(Some(Model), true, 2., false);
+                view.presentation.advance(Some(Model.into()), true, 2., false);
                 let smooth = view.presentation.scroll.as_ref().unwrap().clone();
                 smooth.set_animation_enabled(true);
                 assert!(smooth.host_wheel(&packet(old_ghost, lines, ScrollSource::Pointer), window));

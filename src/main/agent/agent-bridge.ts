@@ -650,9 +650,9 @@ export class AgentBridge {
     }
   }
   private branchDeletionCwd?: string
-  private renamingWorktrees?: ReadonlySet<string>
+  private changingWorktrees?: ReadonlySet<string>
   private movingWorktree(cwd: string): boolean {
-    return this.branchDeletionCwd === cwd || this.renamingWorktrees?.has(cwd) === true
+    return this.branchDeletionCwd === cwd || this.changingWorktrees?.has(cwd) === true
   }
   private nativeGitMutationScope = new AsyncLocalStorage<object>()
   private nativeGitMutationLease?: object
@@ -1267,8 +1267,8 @@ export class AgentBridge {
   /** Synchronous service guard; reservations/actual pending slots cover awaited work. */
   assertWorktreeMutationAvailable(): void {
     this.assertHistoryAvailable()
-    if (this.renamingWorktrees && this.nativeGitMutationScope.getStore() !== this.nativeGitMutationLease) {
-      throw new Error('工作树正在改名')
+    if (this.changingWorktrees && this.nativeGitMutationScope.getStore() !== this.nativeGitMutationLease) {
+      throw new Error('工作树正在变更')
     }
   }
 
@@ -1286,10 +1286,10 @@ export class AgentBridge {
   }
 
   private assertSessionLoadAllowed(sessionPath?: string): void {
-    if (sessionPath && (this.branchDeletionCwd || this.renamingWorktrees)) {
+    if (sessionPath && (this.branchDeletionCwd || this.changingWorktrees)) {
       const bucket = dirname(resolve(sessionPath))
       if ((this.branchDeletionCwd && bucket === this.sessionDirFor(this.branchDeletionCwd))
-        || (this.renamingWorktrees && [...this.renamingWorktrees].some(cwd => bucket === this.sessionDirFor(cwd)))) {
+        || (this.changingWorktrees && [...this.changingWorktrees].some(cwd => bucket === this.sessionDirFor(cwd)))) {
         throw new Error('工作树正在变更')
       }
     }
@@ -1586,7 +1586,7 @@ export class AgentBridge {
   /** Permanently retire host admission; ordinary workspace stop remains reusable. */
   retire(): void {
     this.hostServicesClosing = true
-    this.historyMembership = undefined
+    this.branchMemberships = undefined
     this.cancelModelProviderAuth()
   }
 
@@ -2679,10 +2679,13 @@ export class AgentBridge {
   }
 
   private projectedQueueSnapshot(backend: BackendRecord): import('../../shared/types').QueuedMessagesSnapshot {
+    const imageCounts: number[] = (backend.rawQueue?.followUp ?? []).map(() => 0)
     const runIds = (backend.localFollowUps ?? []).map((item) => {
       const run = this.runStore.get(item.runId)
-      return run?.state === 'queued' && run.cwd === backend.cwd && run.sessionPath === backend.sessionPath
-        && !this.hasRunDispatchEvidence(run) ? item.runId : null
+      const local = run?.state === 'queued' && run.cwd === backend.cwd && run.sessionPath === backend.sessionPath
+        && !this.hasRunDispatchEvidence(run)
+      imageCounts.push(local ? run.prompt.images.length : 0)
+      return local ? item.runId : null
     })
     const localIds = new Set(runIds)
     const errors = this.queueAdmissionErrors?.get(backend)
@@ -2693,8 +2696,8 @@ export class AgentBridge {
     const projection = projectQueueSnapshot(
       backend.rawQueue ?? { steering: [], followUp: [] },
       backend.directSteering ?? [],
-      (backend.localFollowUps ?? []).map((item) => (
-        item.text || (item.images.length > 0 ? '（图像消息）' : '')
+      (backend.localFollowUps ?? []).map((item, index) => (
+        item.text || (!runIds[index] && item.images.length > 0 ? '（图像消息）' : '')
       )),
       runIds,
       [...(errors?.keys() ?? [])].map(runId => ({ runId, code: 'admission-failed' }))
@@ -2714,6 +2717,7 @@ export class AgentBridge {
     this.steeringMarkers?.set(backend, retained)
     return {
       ...projection.queue,
+      followUpImageCounts: imageCounts.some(Boolean) ? imageCounts : undefined,
       nativeFollowUpCount: projection.queue.nativeFollowUpCount ?? 0,
       admissionErrors: projection.queue.admissionErrors ?? [],
       queueScope: { ...(backend.liveState ??= new LiveSessionProjection()).scope(backend.cwd, backend.sessionPath),
@@ -3139,6 +3143,14 @@ export class AgentBridge {
       throw new QueuedMessageTargetError('排队消息修订已变化，请使用当前快照')
     }
     return { backend, items, index, run, retainedEdit }
+  }
+
+  /** Read the same private run payload as edit, without taking it out of the queue. */
+  queuedMessageImage(request: import('../../shared/types').QueuedMessageEditRequest, ownerId: number, imageIndex: number): ImageContent {
+    const { run } = this.queuedMessageTarget(request, ownerId)
+    const image = run.prompt.images[imageIndex]
+    if (!image) throw new QueuedMessageTargetError('排队消息中的图像已失效')
+    return image
   }
 
   /** No await or SDK call: take the original payload under its real run identity. */
@@ -4756,8 +4768,9 @@ export class AgentBridge {
     }
   }
 
-  private async stopWorktreeWriters(cwds: ReadonlySet<string>, reserved: Set<BackendRecord>, check: () => Promise<void>) {
-    const targets = [...this.backendPool.values()].filter((backend) => cwds.has(backend.cwd))
+  private async stopWorktreeWriters(cwds: ReadonlySet<string>, reserved: Set<BackendRecord>, check: () => Promise<void>,
+    affected: (cwd: string, path?: string) => boolean = () => true) {
+    const targets = [...this.backendPool.values()].filter(backend => cwds.has(backend.cwd) && affected(backend.cwd, backend.sessionPath))
     for (const backend of targets) {
       if (backend.phase !== 'running') throw new Error('目标 Agent 未就绪，请稍后再变更工作树')
       reserved.add(backend)
@@ -4790,19 +4803,32 @@ export class AgentBridge {
     }
   }
 
-  /** A directory rename uses the same actual SDK writer barrier as worktree removal.
-   * Only the affected worktrees give up their idle clients. */
-  async withProjectRename(cwds: ReadonlySet<string>, assertCurrent: () => void, change: () => Promise<ProjectPaths>) {
+  /** Directory changes and explicit session removals share the original SDK stop
+   * barrier. A session-only selection leaves unrelated idle clients mounted. */
+  async withProjectWritersStopped<T>(cwds: ReadonlySet<string>, assertCurrent: () => void, change: () => Promise<T>,
+    affected?: (cwd: string, path?: string) => boolean) {
     const reserved = new Set<BackendRecord>()
     const check = async () => {
       assertCurrent()
       for (const cwd of cwds) this.assertWorktreeWritersIdle(cwd, reserved)
     }
     await this.runStore.load()
-    this.renamingWorktrees = cwds
+    this.changingWorktrees = cwds
     try {
       await check()
-      await this.stopWorktreeWriters(cwds, reserved, check)
+      await this.stopWorktreeWriters(cwds, reserved, check, affected)
+      return await change()
+    } finally {
+      for (const backend of reserved) {
+        backend.historyMutation = false
+        backend.busy = false
+      }
+      this.changingWorktrees = undefined
+    }
+  }
+
+  async withProjectRename(cwds: ReadonlySet<string>, assertCurrent: () => void, change: () => Promise<ProjectPaths>) {
+    return this.withProjectWritersStopped(cwds, assertCurrent, async () => {
       const paths = await change()
       for (const [from, to] of paths.directories) {
         this.sessionListCache?.invalidate(from)
@@ -4825,13 +4851,38 @@ export class AgentBridge {
       }
       this.pushUnreadSessions()
       return paths
+    })
+  }
+
+  /** The project review owns the discovered identity and the archive snapshot. */
+  async deleteProjectSession(source: { cwd: string; sessionPath: string; sessionId: string }, assertCurrent: () => void,
+    committed: () => void, warning: (message: string) => void) {
+    const path = source.sessionPath
+    const removals = this.sessionRemovalPaths ??= new Set<string>()
+    if (!this.changingWorktrees?.has(source.cwd) || !this.usageLedger || removals.has(path)
+      || dirname(path) !== this.sessionDirFor(source.cwd)) throw new Error('Project session unavailable')
+    removals.add(path)
+    try {
+      await mutateSessionFile({ source: path, ledger: this.usageLedger,
+        hooks: { source, assertCurrent, beforeMutation: assertCurrent, committed, warning },
+        assertDestinationFree: () => {}, retain: resources => this.retainSessionFileResources(resources),
+        forgetSource: removed => this.forgetRemovedSessionSource(removed) })
+      await this.finishSessionRemoval(path, source.cwd, true)
     } finally {
-      for (const backend of reserved) {
-        backend.historyMutation = false
-        backend.busy = false
-      }
-      this.renamingWorktrees = undefined
+      removals.delete(path)
     }
+  }
+
+  private async finishSessionRemoval(source: string, cwd: string, deleted: boolean) {
+    if (deleted) {
+      this.deletedSubagentParentPaths ??= new Set<string>()
+      this.deletedSubagentParentPaths.add(source)
+      this.subagentVisibilityRevision = (this.subagentVisibilityRevision ?? 0) + 1
+      this.pushSubagentSessions()
+    }
+    if (this.unreadSessionPaths.delete(source)) this.pushUnreadSessions()
+    this.sessionListCache?.invalidate(cwd)
+    await this.sessionModelPreferences?.deleteSessionModel(source)
   }
 
   /** Reserve the target worktree and its actual backend instances through both Git writes. */
@@ -5099,15 +5150,7 @@ export class AgentBridge {
         retain: resources => this.retainSessionFileResources(resources)
       })
       // Metadata failures after unlink retain accepted/partial facts, never retryable.
-      if (operation === 'delete') {
-        this.deletedSubagentParentPaths ??= new Set<string>()
-        this.deletedSubagentParentPaths.add(source)
-        this.subagentVisibilityRevision = (this.subagentVisibilityRevision ?? 0) + 1
-        this.pushSubagentSessions()
-      }
-      if (this.unreadSessionPaths.delete(source)) this.pushUnreadSessions()
-      await this.sessionModelPreferences?.deleteSessionModel(source)
-      this.sessionListCache?.invalidate(hooks.source.cwd)
+      await this.finishSessionRemoval(source, hooks.source.cwd, operation === 'delete')
       if (targetCwd) this.sessionListCache?.invalidate(targetCwd)
       if (targetPath) {
         this.sessionManagers.delete(targetPath)
@@ -5314,22 +5357,19 @@ export class AgentBridge {
     return { target, generation }
   }
 
-  private branchMembership?: SessionBranchMembership
+  // A selection change leaves each warm manager's branch intact. Reopening
+  // the file replaces the manager without pinning its old SDK entries here.
+  private branchMemberships?: WeakMap<SessionManager, SessionBranchMembership>
 
-  private captureSessionBranch(path: string, manager: SessionManager, leafId = manager.getLeafId(), count = manager.getEntryCount()): SessionBranchMembership {
-    return this.branchMembership = captureSessionBranch(this.branchMembership, path, manager, leafId, count)
-  }
-
-  private historyMembership?: {
-    path: string; manager: SessionManager; signature: string; count: number; leafId: string | null
-    snapshot: SessionHistorySnapshot
+  private captureSessionBranch(path: string, manager: SessionManager): SessionBranchMembership {
+    return captureSessionBranch(this.branchMemberships ??= new WeakMap(), path, manager)
   }
 
   private forgetRemovedSessionSource(path: string): void {
+    const manager = this.sessionManagers.get(path)
+    if (manager) this.branchMemberships?.delete(manager)
     this.sessionManagers.delete(path)
     this.sessionManagerSignatures.delete(path)
-    if (this.historyMembership?.path === path) this.historyMembership = undefined
-    if (this.branchMembership?.path === path) this.branchMembership = undefined
     // The original stat still settles through its existing waiters and cleanup.
     const pending = this.sessionSourceStats?.get(path)
     if (pending) pending.removed = true
@@ -5350,14 +5390,10 @@ export class AgentBridge {
     if (this.sessionManagers.get(path) !== manager || this.sessionManagerSignatures.get(path) !== signature) {
       throw new Error('会话来源已变化')
     }
-    const leafId = manager.getLeafId()
-    const count = manager.getEntryCount()
-    const prior = this.historyMembership
-    if (prior?.path === path && prior.manager === manager && prior.signature === signature
-      && prior.count === count && prior.leafId === leafId) return prior.snapshot
-    const snapshot = captureHistorySnapshot(manager, signature, leafId,
-      () => this.captureSessionBranch(path, manager, leafId, count).branch)
-    this.historyMembership = { path, manager, signature, count, leafId, snapshot }
+    const membership = this.captureSessionBranch(path, manager)
+    if (membership.history?.signature === signature) return membership.history.snapshot
+    const snapshot = captureHistorySnapshot(manager, signature, membership.leafId, () => membership.branch)
+    membership.history = { signature, snapshot }
     return snapshot
   }
 

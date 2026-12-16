@@ -44,7 +44,7 @@ struct ChatRowsKey {
     // Last change to the file receipts, plus settlement under the current root.
     // display_revision separately covers the published rows and their anchors.
     turn_files: Option<(u64, bool)>,
-    output_count: usize,
+    outputs: Option<(u64, usize)>,
     images: Vec<(ToolImageSource, bool, bool)>,
     image_display: Vec<(u64, Option<usize>)>,
     intents: tool_group_view::ImageIntents,
@@ -99,23 +99,25 @@ fn project_timed_chat_rows<'a>(entries: &[Entry], latest_page: bool, has_newer: 
         let (reasoning_summary, error) = if entry.role == Role::Assistant && !matches!(&entry.id, EntryId::Synthetic(_))
             && key.is_some_and(|key| key_counts[&key] == 1)
         { metadata(&entry.id).unwrap_or_default() } else { (None, None) };
+        let group = key.and_then(|key| tool_slots.get(&key).copied().flatten())
+            .filter(|(id, _)| entry.role == Role::Assistant && *id == &entry.id)
+            .map(|(_, group)| group);
+        // A question belongs to its assistant, even on a tool-only turn. The
+        // answer is display text, not another user entry or navigation target.
+        let inline = group.filter(|group| group.has_questions());
         if matches!(entry.role, Role::User | Role::Assistant)
             && (!entry.text.is_empty() || reasoning_summary.is_some() || (user && matches!(&entry.id, EntryId::Sdk(_)))
-                || error.is_some())
+                || error.is_some() || inline.is_some())
         {
             last_in_turn = Some(rows.len());
             rows.push(BackendRow {
                 user, text: entry.text.clone(), latest_page, render_key: key,
                 sdk_id: match &entry.id { EntryId::Sdk(id) => Some(id.clone()), _ => None },
                 message_time: time.and_then(|time| time.timestamp).map(absolute),
-                turn_time: None, turn_files: None, user_images: None, tool_group: None, reasoning_summary,
+                turn_time: None, turn_files: None, user_images: None, tool_group: inline.cloned(), reasoning_summary,
             });
         }
-        // A tool-only assistant owns its real slot even with no visible bubble.
-        if entry.role == Role::Assistant
-            && let Some(&Some((id, group))) = key.and_then(|key| tool_slots.get(&key))
-            && id == &entry.id
-        {
+        if let Some(group) = group.filter(|_| inline.is_none()) {
             // The slot participates in measured layout with its own display
             // key. SDK jumps and reading relays still address message rows.
             last_in_turn = Some(rows.len());
@@ -219,8 +221,11 @@ fn tool_projection_preserves_user_keys_and_assistant_slots() {
             user_key: user.map(|i| keys[i]), user_id: user.map(|i| entries[i].id.clone()),
             summary: ToolActivitySummary::from_calls(&calls), calls }
     };
+    let mut ask = group(6, Some(5), "live-call");
+    ask.calls[0].name = "oneiron_ask_user".into();
+    ask.calls[0].parameters = Some("哪个平台？".into());
     let groups = [group(0, None, "prefix-call"), group(2, Some(1), "first-call"),
-        group(4, Some(3), "second-call"), group(6, Some(5), "live-call")];
+        group(4, Some(3), "second-call"), ask];
     let scope = tool_group_view::Scope { epoch: 1, selection: 1, source: None, leaf: None };
     let tools = project_tool_groups(&groups, scope, &Default::default(), None, |_, _| (None, None));
     assert_eq!(tools.len(), groups.len());
@@ -232,6 +237,9 @@ fn tool_projection_preserves_user_keys_and_assistant_slots() {
     let owners: Vec<_> = rows.iter().map(|row| row.tool_group.as_ref().map(|group| group.user_key())).collect();
     assert_eq!(owners, [Some(None), None, Some(Some(42)), None, Some(Some(28)), None, Some(Some(76))]);
     assert_eq!((rows[5].render_key, rows[5].sdk_id.as_deref()), (Some(76), None));
+    assert_eq!(rows[4].render_key, None, "ordinary tools stay drawer-only");
+    assert_eq!(rows[6].render_key, Some(309), "the question uses its real assistant slot");
+    assert!(!rows[6].user && rows[6].text.is_empty());
 }
 
 #[cfg(test)]
@@ -427,7 +435,7 @@ impl Workspace {
             leaf: history.and_then(|view| view.cursor()?.leaf_id.clone()),
             start: history.and_then(|view| view.cursor().map(|cursor| cursor.start)),
             turn_files: history.and_then(|view| view.turn_file_changes_key(|| self.chat.turn_file_changes_settled())),
-            output_count: self.chat.output_count(),
+            outputs: self.chat.output_key(),
             images: self.chat.tool_image_states(),
             image_display: self.tool_image_display.iter().map(|(key, image)|
                 (*key, image.as_ref().map(|image| std::sync::Arc::as_ptr(image) as usize))).collect(),
@@ -625,6 +633,7 @@ impl Workspace {
             project, bot_name,
             can_project: selection.is_some() && self.chat.draft_selection_ready(),
             mode: selection.and_then(|_| self.chat.status_mode()),
+            switch_preview: selection.and_then(|s| self.status_preview(s)),
             model, thinking,
             can_mode,
             can_model,

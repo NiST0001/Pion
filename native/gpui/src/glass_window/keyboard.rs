@@ -93,10 +93,6 @@ impl RootView {
             }
             return;
         }
-        if self.creation_page.is_some() && !self.settings_open {
-            self.workspace_shortcut(event, window, cx);
-            return;
-        }
         if self.context_page.is_some() {
             if self.context_page == Some(Destination::Archive) && key != "escape" {
                 self.workspace_shortcut(event, window, cx);
@@ -110,6 +106,10 @@ impl RootView {
         if self.dock.resizing() {
             if key=="escape" { self.cancel_divider(); cx.notify(); window.refresh(); }
             cx.stop_propagation(); return;
+        }
+        if !self.settings_open && self.topbar.read(cx).selected_tab().creation().is_some() {
+            self.workspace_shortcut(event, window, cx);
+            return;
         }
         if self.sidebar_child_open() && !self.settings_open {
             if key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.is_held

@@ -11,6 +11,8 @@ pub(crate) use pion_native_dev::row_band::{RowBand, RowGrid};
 pub use pion_native_dev::activation::primary_activation;
 
 pub(crate) use corner_lights::{chamfered_rect_points, orange_corner_lights, orange_corner_lights_scaled};
+#[cfg(feature = "creation")]
+pub(crate) use corner_lights::selection_corners;
 pub use glass_button::{ButtonGeometry, GlassButtonState};
 pub use icons::{ControlIcon, control_icon, paint_icon};
 pub use pion_native_dev::scroll::{SmoothScrollHandle, precise_scroll, wheel_boundary};
@@ -19,6 +21,12 @@ use crate::theme::NativePalette;
 use gpui::{Div, Rgba, div, prelude::*, px, relative, rgb};
 
 use std::time::Duration;
+
+pub(crate) const MEDIA_THUMB_SIZE: f32 = 48.;
+
+pub(crate) fn media_thumbnail(image: std::sync::Arc<gpui::RenderImage>) -> gpui::Img {
+    gpui::img(image).size(px(MEDIA_THUMB_SIZE)).rounded(px(10.)).object_fit(gpui::ObjectFit::Cover)
+}
 
 // The Linux headless platform always reports a hidden, inactive window.
 #[cfg(test)]

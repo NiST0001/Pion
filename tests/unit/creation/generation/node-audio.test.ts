@@ -27,7 +27,7 @@ it.runIf(hasMediaTools)('音频节点按线序拼接或同起点混音，提取�
   ] })
   async function samples() {
     const output = open.project.assets.at(-1)!
-    expect(output).toMatchObject({ kind: 'audio', id: open.project.nodes!.at(-1)!.assetId })
+    expect(output).toMatchObject({ kind: 'audio', id: open.project.nodes!.at(-1)!.assetId, folderId: 'canvas:default' })
     const pcm = await media('-i', join(dirname(open.entry.file), output.path), '-ar', '8000', '-ac', '1', '-f', 's16le', '-')
     return [pcm.length / 2, pcm.subarray(320, 3200).some(Boolean), pcm.subarray(4800, 7200).some(Boolean)]
   }
@@ -35,6 +35,8 @@ it.runIf(hasMediaTools)('音频节点按线序拼接或同起点混音，提取�
   expect(await samples()).toEqual([6000, false, true])
   await run('nodes.audio', { nodeId: 'mix', join: false })
   expect(await samples()).toEqual([4000, true, true])
+  const outputs = open!.project.assets.slice(-2).map(a => ({ assetId: a.id, createdAt: a.updatedAt }))
+  expect(open!.project.nodes!.at(-1)!.audioOutputs).toEqual(outputs)
   await run('nodes.edit', { edits: [{ op: 'add', kind: 'audio', id: 'next', x: 600, y: 0 },
     { op: 'connect', id: 'next', from: 'mix' }] })
   await run('nodes.audio', { nodeId: 'next' })
@@ -42,4 +44,8 @@ it.runIf(hasMediaTools)('音频节点按线序拼接或同起点混音，提取�
   await run('undo')
   expect(open!.project.nodes!.at(-1)!.assetId).toBeUndefined()
   expect(open!.project.jobs).toHaveLength(0)
+  expect(open!.project.nodes!.at(-1)!.audioOutputs).toBeUndefined()
+  expect(open!.project.nodes!.find(n => n.id === 'mix')?.audioOutputs).toEqual(outputs)
+  await run('nodes.edit', { edits: [{ op: 'canvas.add', id: 'copy', name: '副本', from: 'default' }] })
+  expect(open!.project.nodes!.filter(n => n.canvasId === 'copy').every(n => !n.audioOutputs)).toBe(true)
 })

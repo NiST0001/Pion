@@ -33,6 +33,7 @@ interface BridgeHarness {
     nativeGuard?: { sessionId: string; assertCurrent: () => void }): Promise<void>
   moveQueuedMessage(request: QueuedMessageEditRequest, destination: string, ownerId: number): Promise<void>
   removeQueuedMessage(request: QueuedMessageEditRequest, ownerId: number): Promise<void>
+  queuedMessageImage: AgentBridge['queuedMessageImage']
   editQueuedMessage(request: QueuedMessageEditRequest, ownerId: number): QueuedMessageEditResult
   dispatchNextLocalFollowUp(backend: BackendRecord): void
   projectedQueueSnapshot(backend: BackendRecord): QueuedMessagesSnapshot
@@ -236,6 +237,32 @@ describe('AgentBridge native send acceptance', () => {
 })
 
 describe('AgentBridge inactive queue publication', () => {
+  it('previews only the identified queued run without taking its original images', async () => {
+    const h = await harness()
+    const sessionFile = join(h.backend.cwd, 'preview.jsonl')
+    h.backend.sessionPath = sessionFile
+    const first = h.addQueued('same')
+    const second = h.addQueued('')
+    const images: ImageContent[] = ['first-original', 'second-original'].map(data => ({ type: 'image', mimeType: 'image/png', data }))
+    h.runStore.update(second.id, run => { run.prompt.images = images })
+    h.emit('queue_update', { steering: ['same'], followUp: ['same'] })
+    const snapshot = h.wireSend.mock.calls[0][1] as QueuedMessagesSnapshot
+    expect(snapshot.followUp).toEqual(['same', 'same', ''])
+    expect(snapshot.followUpImageCounts).toEqual([0, 0, 2])
+    expect(JSON.stringify(snapshot)).not.toContain('original')
+    const { cwd, backendId, revision } = snapshot.queueScope!
+    const request = { cwd, sessionFile, backendId, queueRevision: revision, runId: second.id }
+    expect(h.bridge.queuedMessageImage(request, 7, 1)).toEqual(images[1])
+    expect(() => h.bridge.queuedMessageImage({ ...request, runId: first.id }, 7, 0)).toThrow()
+    expect(() => h.bridge.queuedMessageImage({ ...request, backendId: 'other' }, 7, 0)).toThrow()
+    expect(h.backend.localFollowUps?.map(row => row.runId)).toEqual([first.id, second.id])
+    expect(h.backend.queueRevision).toBe(revision)
+    expect(h.bridge.editQueuedMessage(request, 7).images).toEqual(images)
+    expect(() => h.bridge.queuedMessageImage(request, 7, 0)).toThrow()
+    expect(h.prompt).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
+
   it('moves local rows by run identity and rejects the stale source revision', async () => {
     const h = await harness()
     const sessionPath = join(h.backend.cwd, 'move.jsonl')

@@ -5,6 +5,7 @@ import type { CreationActor, CreationCommand, CreationGuard, OpenProject, Projec
 import { writeAtomicJson } from '../atomic-json-file'
 import { applyAssetEdit, importAssets, transferAssets } from './assets'
 import { trackSelection } from './assets-track'
+import { assetFolders, createAssetFolder, defaultCanvas, videoFolder } from './folders'
 import { applyEntityEdit } from './entities'
 import { lanes, owner, subject } from './lanes'
 import { hoverPreview, libraryHome, projectView, sequencePoster } from './library'
@@ -87,6 +88,7 @@ export class CreationWorkspace {
       const history = projects.history(id)
       const project = { ...open.project, sequences: open.project.sequences.map(lanes) }
       if (actor) return { project, ...history, notice }
+      project.nodeCanvases ??= [defaultCanvas]
       const savePosition = args.position && (op === 'save' || op === 'timeline.edit' || op === 'sequences.save')
       const videoPosition = await (savePosition ? projects.savePosition(project, args.position, guard)
         : projects.position(project)).catch(error => {
@@ -94,7 +96,8 @@ export class CreationWorkspace {
         notice = [notice, `剪辑位置：${error.message}`].filter(Boolean).join(' · ')
       })
       // GPUI merges partial replies. Explicitly clear the other project's editor credit on a fresh project.
-      return { ...projectView({ ...open, project }), nodeOutputs: nodeOutputs(project), videoPosition, entries: await projects.list(), grants: grants[id] ?? [],
+      const folders = [...assetFolders(project)].map(([id, name]) => ({ id, name }))
+      return { ...projectView({ ...open, project }), assetFolders: folders, nodeOutputs: nodeOutputs(project), videoPosition, entries: await projects.list(), grants: grants[id] ?? [],
         ...history, lastEdit: history.lastEdit ?? null, notice }
     }
     guard()
@@ -128,6 +131,9 @@ export class CreationWorkspace {
     if (op === 'preview' && !actor && args.poster === true) {
       return { poster: await sequencePoster(projects, entry, revision, String(args.sequenceId)) }
     }
+    if (op === 'assets.createFolder' && !actor) {
+      return present(await projects.edit(id, revision, origin, project => createAssetFolder(project, String(args.name ?? '')), guard))
+    }
     if (op === 'nodes.edit' && !actor) {
       return present(await projects.edit(id, revision, origin, project => editNodes(project, args.edits), guard))
     }
@@ -142,7 +148,7 @@ export class CreationWorkspace {
       return present(await projects.edit(id, revision, origin, project =>
         renderNodeAudio({ entry, project }, args.nodeId, args.join === true, guard), guard), '音频已加入素材库')
     }
-    const snapshot = !actor && (op === 'generate.preview' || op === 'providers.models' && (args.kind === 'video' || args.nodeId !== undefined))
+    const snapshot = !actor && (op === 'generate.preview' || op === 'providers.models')
     const open = snapshot ? await projects.readEntry(entry) : await projects.open(id)
     if (open.project.revision !== revision) throw new Error('工程版本已更新，请刷新后再操作')
     guard()
@@ -201,9 +207,10 @@ export class CreationWorkspace {
       case 'generate.prepare': case 'generate.confirm': case 'generate.cancel': case 'generate.status': case 'generate.attach': {
         const { runGeneration } = await import('./generation')
         const result = await runGeneration(projects, open, op, args, origin, this.agentDir, guard)
-        const job = op === 'generate.confirm' && (args.trackId !== undefined || args.nodeId !== undefined) ? result.project.jobs.at(-1) : undefined
+        const job = op === 'generate.confirm' && result.project.jobs.length > open.project.jobs.length ? result.project.jobs.at(-1) : undefined
         const kind = job?.input.kind === 'image' ? '图像' : '视频'
-        return present(result, job && (job.error ?? (job.status === 'done' ? `已生成${kind}并加入素材库` : `已提交${kind}生成，可在「生成任务」查看进度。`)))
+        const view = await present(result, job && (job.error ?? (job.status === 'done' ? `已生成${kind}并加入素材库` : `已提交${kind}生成，可在「生成任务」查看进度。`)))
+        return args.image && job?.outputId ? { ...view, imageOutputId: job.outputId } : view
       }
       case 'previews.rebuild': {
         const { rebuildPreviews } = await import('./media')
@@ -241,7 +248,7 @@ export class CreationWorkspace {
         const file = await renderPreview(open, sequenceId, frame)
         guard()
         const next = await projects.edit(id, revision, origin, async project => {
-          const [still] = await importAssets({ entry, project }, [file])
+          const [still] = await importAssets({ entry, project }, [file], videoFolder(sequenceId))
           still.name = `${sequence.name} · 第 ${frame} 帧.png`
           if (track) {
             applyTimelineEdit(project, 'timeline.edit', { sequenceId, edits: [{ op: 'frame.set',
@@ -268,7 +275,7 @@ export class CreationWorkspace {
           const owner = { projectId: id, revision, sequenceId, useProxies }
           if (op === 'playback.live') {
             const compositionId = args.compositionId as string | undefined
-            const live = livePlan(source, sequenceId, compositionId)
+            const live = livePlan(source, sequenceId, compositionId, Number(args.start ?? 0))
             return { playback: { ...owner, compositionId, live, hasAudio: !!live.audio } }
           }
           return { playback: { ...owner, ...await renderPlayback(source, sequenceId) } }

@@ -122,6 +122,10 @@ impl CreationPanel {
         self.video.catalog = None;
         self.video.positions.entry(project.to_owned()).or_default().revision = revision;
         let first_visit = self.video.visit(project, key, &mut self.form, &mut self.scroll);
+        if !self.video.asset.is_empty() && find(&source["assets"], &self.video.asset)
+            .is_none_or(|asset| !assets::in_folder(asset, &self.video.asset_folder())) {
+            self.video.asset.clear();
+        }
         let Some(seq) = next else { return };
         if first_visit && let Some(slot) = saved.and_then(|s| s["sequences"].get(key)) {
             self.video.cursor = frame(&slot["frame"]);
@@ -133,6 +137,32 @@ impl CreationPanel {
             self.video.track = rows(&seq["tracks"]).first().map(id).unwrap_or_default().to_owned();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn video_libraries_follow_the_current_id_and_retire_unlinked_selection() {
+    let mut panel = CreationPanel::new(Default::default());
+    panel.page = CreationPage::Video;
+    panel.data["project"] = json!({"id":"p","revision":1,
+        "sequences":[{"id":"a","name":"海"},{"id":"b","name":"海"}],
+        "assets":[{"id":"intro","folderId":"video:a"},
+            {"id":"shared","folderId":"image","links":["video:a","video:b"]},
+            {"id":"unassigned","folder":""}]});
+    panel.sync_video_position();
+    assert_eq!(panel.asset_folder().as_deref(), Some("video:a"));
+    assert_eq!(panel.page_assets().map(|(i, _)| i).collect::<Vec<_>>(), [0, 1]);
+    panel.video.asset = "shared".into();
+    panel.selected = "b".into();
+    panel.sync_video_position();
+    assert_eq!(panel.asset_folder().as_deref(), Some("video:b"));
+    assert_eq!(panel.page_assets().map(|(i, _)| i).collect::<Vec<_>>(), [1]);
+    panel.data["project"]["revision"] = json!(2);
+    panel.data["project"]["assets"][1]["links"] = json!(["video:b"]);
+    panel.selected = "a".into();
+    panel.sync_video_position();
+    assert!(panel.video.asset.is_empty());
+    assert_eq!(panel.page_assets().map(|(i, _)| i).collect::<Vec<_>>(), [0]);
 }
 
 #[cfg(test)]

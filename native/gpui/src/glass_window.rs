@@ -43,7 +43,7 @@ use crate::controls::{content_glass, slider::SliderInput};
 use crate::dot_background::{PreparedBackground, WallpaperSettings, prepare_background};
 use crate::sidebar::{NewDraftIntent, SidebarShared, SidebarState, SidebarView};
 use crate::business_workbench::{BusinessScope, Destination};
-use crate::creation::{CreationPage, CreationPanel};
+use crate::creation::CreationPanel;
 use pion_native_dev::{agent_client::HistoryWakeReceiver, conversation_state::ConversationTarget};
 use crate::topbar::{OneironNav, TabId, TopbarShared, TopbarState, TopbarView};
 use crate::{dock_host::DockHandle, dock_view, workspace_dock::Edge};
@@ -326,7 +326,8 @@ fn init_workspace_keys(cx: &mut App) {
             && !key.modifiers.function && event.input_preference != gpui::InputPreference::CharacterInput
             && !event.context_stack.iter().any(|c| c.contains("PionSlashActive"))
             && root.update(cx, |root, cx| root.history_bottom_allowed(window, cx)
-                && root.content.update(cx, |view, cx| view.recall_input(key.key == "up", window, cx))) {
+                && root.backend.as_mut().is_some_and(|backend|
+                    backend.recall_input(key.key == "up", &root.content, window, cx))) {
             window.prevent_default();
             cx.stop_propagation();
             return;
@@ -359,8 +360,6 @@ pub(super) struct RootView {
     divider_grab: Option<DividerGrab>,
     close_press: Option<(u8, TabId, u64, Point<Pixels>)>,
     settings_open: bool,
-    // Park the current creation route while Settings occupies the full page.
-    creation_page: Option<CreationPage>,
     global_stats: bool,
     oneiron_recents: oneiron_home::Recents,
     page_motion: page_motion::PageMotion,
@@ -630,7 +629,7 @@ impl RootView {
         // and the global keystroke observer has no repeat bit. Use the existing
         // unstyled workspace handle only in the genuinely vacant, eligible case.
         if window.focused(cx).is_none()
-            && (self.creation_page.is_some() || self.content.read(cx).workspace_focus_available()) && !self.tab_input_blocked(window, cx, false) {
+            && (self.topbar.read(cx).selected_tab().creation().is_some() || self.content.read(cx).workspace_focus_available()) && !self.tab_input_blocked(window, cx, false) {
             window.focus(&self.panel_focus, cx);
         }
     }
@@ -641,7 +640,6 @@ impl RootView {
             || self.topbar_navigation_blocked(window, cx, true) { return; }
         if !self.leave_archive(window, cx) { return; }
         if self.switch_chat_mode(!self.sidebar.read(cx).bot_target(), window, cx) {
-            self.creation_page = None;
             self.dock.set_home(false);
             self.topbar.update(cx, |view, cx| view.select(TabId::Chat, window, cx));
             self.sync_chat_page(window, cx);
@@ -854,6 +852,12 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
         lights_need_prepaint: false, slider: None, ui_store, ui_store_ready: false, ui_save_error: None, panel_edit_notice: None, drag_snapshot: None,
         pending_reflections: None, reflection_task: None,
     }));
+    if !graphics.borrow().ui_store.disabled() {
+        let owner = Rc::downgrade(&graphics);
+        picker.borrow_mut().bind_places(graphics.borrow().ui_store.file_places().unwrap_or_default(), move |edit| {
+            owner.upgrade().ok_or("窗口已关闭")?.borrow_mut().ui_store.edit_file_places(edit)
+        });
+    }
     let state = graphics.clone();
     let registration = Rc::new(RefCell::new(None)); let app_registration = registration.clone();
     gpui_platform::linux(WindowingModes::WAYLAND).with_assets(()).run(move |cx: &mut App| {
@@ -892,8 +896,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             let wm_close = request_close.clone();
             window.on_window_should_close(cx, move |_, cx| { wm_close(cx); false });
             graphics_frame::register(window, cx, &window_state, &app_registration, startup_probe);
-            #[cfg(feature = "creation")]
-            CreationPanel::install_asset_picker(picker.clone(), cx);
+            cx.set_global(crate::system::file_picker::WindowPicker(picker.clone()));
             let content = cx.new(|cx| MainView::new(window, cx, bounds, attachment, picker, preferences.forced_colors, chat_frame));
             window_state.borrow_mut().history_preview_glass = content.read(cx).history_preview_glass();
             window_state.borrow_mut().deferred_glass.requests = content.read(cx).requests.clone();
@@ -1153,7 +1156,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     && !preferences.reduced_motion && !preferences.forced_colors)
                     .then(|| (opening_config, opening::Player::new(opening::Stage::Gather)));
                 RootView { terminal, content, sidebar, topbar, dock, graphics_settings, opening_editor, ui_font, emoji_fonts, opening, graphics: root_graphics, panel_focus: cx.focus_handle(),
-                    panel_search_focus: None, divider_focus: BTreeMap::new(), divider_grab: None, close_press: None, settings_open: false, creation_page: None, global_stats: false,
+                    panel_search_focus: None, divider_focus: BTreeMap::new(), divider_grab: None, close_press: None, settings_open: false, global_stats: false,
                     oneiron_recents: Default::default(),
                     page_motion: Default::default(), settings_metadata: None,
                     context_page: None, slash_auth_provider: None, context_scope: None,

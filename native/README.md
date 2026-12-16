@@ -6,6 +6,7 @@
 | --- | --- |
 | [`ui/`](ui/README.md) | 纯 Rust 颜色、材质与场景计算；无 IO、定时器或 GPU。 |
 | [`raytrace/`](raytrace/README.md) | GPUI 的 GPU 混合渲染库、参数定义与离屏验证。 |
+| [`files/`](files/README.md) | 独立 Rust 文件核心：目录浏览、文件任务、桌面位置、回收站、预览和收藏。 |
 | [`gpui/`](gpui/README.md) | 唯一桌面前端、共享光追材质宿主和私有业务协议；日常启动需要 Node 业务 sidecar，显式诊断预览不接业务。 |
 | [`gpui-wgpu/`](gpui-wgpu/README.md) | 受维护的 GPUI wgpu 后端补丁，在同一 surface 的 GPUI 绘制链中合成光追材质。 |
 | [`gpui-linux/`](gpui-linux/README.md) | 随 `gpui` 锁定的 Linux 平台补丁；维护 Wayland 输入适配及原上游许可。 |
@@ -20,7 +21,7 @@ ComputerUse 的 helper、Bridge、runtime 与维护入口已退出，无 `option
 
 ## Cargo 边界
 
-各 crate 的 manifest 独立维护，当前并无统一 workspace。`gpui/` 和 `raytrace/` 各有 `Cargo.lock`；`gpui/` 与 `raytrace/` 各有 `rust-toolchain.toml`。`ui/` 当前没有独立锁文件或 toolchain 文件，作为路径依赖参与调用方的解析。依赖和工具链按各自边界维护。`gpui-wgpu/` 和 `gpui-linux/` 作为 `gpui` 的固定版本路径补丁沿其锁文件解析，保留上游许可与来源。
+各 crate 的 manifest 独立维护，当前并无统一 workspace。`files/`、`gpui/` 和 `raytrace/` 各有 `Cargo.lock`；`gpui/` 与 `raytrace/` 各有 `rust-toolchain.toml`。`ui/` 当前没有独立锁文件或 toolchain 文件，作为路径依赖参与调用方的解析。依赖和工具链按各自边界维护。`gpui-wgpu/` 和 `gpui-linux/` 作为 `gpui` 的固定版本路径补丁沿其锁文件解析，保留上游许可与来源。
 
 普通交互会话先读最近一页，随后补齐关联、索引和进入阅读范围的历史。当前分段读取与锚点规则见[布局、历史与阅读](../docs/feature-contracts.md#布局历史与阅读)。早期实现见[Pi 当前上下文首显](../docs/native/history/gpui-pi-context-first-history.md)；编辑器作用域、旧传输收口和异步关闭见[大会话切换与打开](../docs/native/history/gpui-large-history-switch-performance.md)。物理G1帧保1MiB；长逻辑response/event按真实JSON编码chunk，逐块等实际write callback，history baseline仅末块written后复用；私有大文本输入沿既有textTransfer，其他request沿原方法。命令intent/callback按根ticket分持，同target实际writer仍核。当前限定验证与最终总批／构件分层见[完整验证](../docs/native/audits/defensive-measures/complete-validation.md)；真实窗口／SDK/Auth／费用和迁移G4–G7独立验收。
 

@@ -2,12 +2,14 @@
 use super::{App, BusinessScope, Context, Entity, FocusHandle, KeyDownEvent, RootView, Window,
     project_picker::popup_button};
 use crate::{controls::{content_glass::SurfaceLevel, primary_activation}, p4_models::panel_style,
-    p4_sessions::{self, RustSessionsPanel}, sidebar::organizer::{FolderAction, FolderTarget, OrganizerFolder,
-        RowOrganizerAction, SidebarPatch}, theme::NativePalette};
+    p4_sessions::{self, RustSessionsPanel}, sidebar::{ProjectAction, ProjectIntent, ProjectTarget,
+        organizer::{FolderAction, FolderTarget, OrganizerFolder, RowOrganizerAction, SidebarPatch}}, theme::NativePalette};
 use gpui::{AnyElement, Div, EntityInputHandler, Focusable, Role, div, prelude::*, px, rgba};
 use gpui_base::{Dialog, DialogBackdrop, input::InputState};
 use serde_json::json;
 use std::collections::BTreeMap;
+
+mod project_removal;
 
 pub(super) struct SessionModal {
     trap: FocusHandle,
@@ -19,7 +21,8 @@ pub(super) struct SessionModal {
 }
 
 enum Body {
-    Rename(crate::sidebar::RenameTarget),
+    Rename(ProjectTarget),
+    Remove { target: ProjectTarget, unlist: bool },
     Folder { cwd: String, folder: Option<OrganizerFolder>, action: FolderAction, target: Option<FolderTarget> },
     Session { scope: BusinessScope, panel: Entity<RustSessionsPanel> },
 }
@@ -76,7 +79,7 @@ impl RootView {
     pub(super) fn session_action_scope(&self) -> Option<&BusinessScope> {
         match &self.session_modal.as_ref()?.body {
             Body::Session { scope, .. } => Some(scope),
-            Body::Folder { .. } | Body::Rename(_) => None,
+            Body::Folder { .. } | Body::Rename(_) | Body::Remove { .. } => None,
         }
     }
 
@@ -96,13 +99,21 @@ impl RootView {
         cx.notify();
     }
 
-    pub(super) fn open_project_rename(&mut self, target: &crate::sidebar::RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_project_action(&mut self, intent: &ProjectIntent, window: &mut Window, cx: &mut Context<Self>) {
         if self.full_page() || self.topbar_navigation_blocked(window, cx, true) { return; }
         self.flush_sidebar_folds(cx);
         let Some(backend) = self.backend.as_mut().filter(|b| b.project_picker_available() && !b.project_picker.pending()) else { return; };
         backend.project_picker.notice = None;
+        backend.project_picker.deletion = None;
+        let target = &intent.target;
+        let title = intent.action.title();
+        if matches!(intent.action, ProjectAction::Remove | ProjectAction::DeleteProject | ProjectAction::DeleteBranch) {
+            let unlist = intent.action == ProjectAction::Remove;
+            if !unlist { backend.review_project_deletion(target); }
+            self.show_session_modal(title, None, Body::Remove { target: target.clone(), unlist }, window, cx);
+            return;
+        }
         let Some(folder) = std::path::Path::new(&target.cwd).file_name().and_then(|s| s.to_str()) else { return; };
-        let title = if target.branch.is_some() { "重命名分支" } else { "重命名项目" };
         let name = target.branch.as_deref().unwrap_or(folder).to_owned();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("新名称").default_value(name));
         cx.subscribe(&input, |_: &mut Self, _, event: &gpui_base::input::InputEvent, cx| {
@@ -111,8 +122,8 @@ impl RootView {
         self.show_session_modal(title, Some(input), Body::Rename(target.clone()), window, cx);
     }
 
-    pub(super) fn finish_project_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.session_modal.as_ref().map(|m| &m.body), Some(Body::Rename(_))) {
+    pub(super) fn finish_project_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.session_modal.as_ref().map(|m| &m.body), Some(Body::Rename(_) | Body::Remove { .. })) {
             self.close_session_modal(window, cx);
         }
     }
@@ -168,7 +179,7 @@ impl RootView {
         if let Some(modal) = &self.session_modal && (!window.is_visible() || self.graphics.borrow().closing
             || self.backend.as_ref().is_none_or(|b| match &modal.body {
                 Body::Session { scope, .. } => !b.workbench_scope_matches(Some(scope), true),
-                Body::Rename(_) => false,
+                Body::Rename(_) | Body::Remove { .. } => false,
                 Body::Folder { .. } => !b.organizer_ready(),
             })) {
             self.session_modal = None;
@@ -176,8 +187,11 @@ impl RootView {
     }
 
     pub(super) fn close_session_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.session_modal.as_ref().map(|m| &m.body), Some(Body::Rename(_)))
-            && self.backend.as_ref().is_some_and(|b| b.project_picker.pending()) { return; }
+        if matches!(self.session_modal.as_ref().map(|m| &m.body), Some(Body::Rename(_) | Body::Remove { .. }))
+            && let Some(backend) = &mut self.backend {
+            if backend.project_picker.pending() { return; }
+            backend.project_picker.deletion = None;
+        }
         let Some(modal) = self.session_modal.take() else { return; };
         if modal.trap.contains_focused(window, cx) { window.focus(&modal.opener, cx); }
         self.sync_workbench(window, cx);
@@ -220,6 +234,7 @@ impl RootView {
         let palette = if self.graphics.borrow().preferences.forced_colors { NativePalette::Contrast } else { NativePalette::default() };
         let body = match &modal.body {
             Body::Session { panel, .. } => panel.clone().into_any_element(),
+            Body::Remove { target, unlist } => self.project_removal_body(target, *unlist, palette, window, cx)?.into_any_element(),
             Body::Rename(target) => {
                 let input = modal.input.as_ref()?;
                 let picker = &self.backend.as_ref()?.project_picker;
@@ -283,7 +298,9 @@ impl RootView {
             .on_click(cx.listener(move |this, click, window, cx| {
                 if primary_activation(click) { dismiss(this, window, cx); }
             }));
-        let popup = self.glass_popup(480., 560., window).child(div().id("session-dialog").min_h_0().flex().flex_col().gap_3().p_5()
+        let review = matches!(modal.body, Body::Remove { unlist: false, .. });
+        let (width, height) = if review { (640., 720.) } else { (480., 560.) };
+        let popup = self.glass_popup(width, height, window).child(div().id("session-dialog").min_h_0().flex().flex_col().gap_3().p_5()
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key != "escape" || this.modal_composing(window, cx) { return; }
                 window.prevent_default(); cx.stop_propagation();
@@ -291,7 +308,7 @@ impl RootView {
             }))
             .child(div().flex_none().flex().items_center().justify_between()
                 .child(div().id("session-dialog-title").role(Role::Heading).text_size(px(22.)).child(modal.title)).child(close))
-            .child(div().id("session-dialog-scroll").min_h_0().overflow_y_scroll().child(body)));
+            .child(if review { body } else { div().id("session-dialog-scroll").min_h_0().overflow_y_scroll().child(body).into_any_element() }));
         let scrim = div().id("session-dialog-scrim").size_full().occlude().bg(rgba(0x00000048))
             .on_scroll(|_, window, cx| { window.prevent_default(); cx.stop_propagation(); })
             .on_click(cx.listener(move |this, click, window, cx| {

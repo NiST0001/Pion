@@ -56,7 +56,7 @@ use slash_business::{CommandIntent, CommandView};
 
 use crate::{
     backend_auth::{AuthAction, BackendAuth, TextChallenge},
-    backend_chat::{BackendChat, QueueRemoveTarget, Selection, TrustStatus},
+    backend_chat::{BackendChat, QueueRemoveTarget, QueueThumbnails, Selection, TrustStatus},
     backend_commands::{BackendCommands, CommandNavigation, CommandOutcome, CommandPane, CommandSubmission},
     backend_drafts::{BackendDrafts, DraftEvent, SendAck},
     backend_media::{BackendMedia, MediaContext},
@@ -143,7 +143,7 @@ impl Startup {
             resume_picker: Default::default(),
             keyword: None, command_notice: None, command_reading_visibility: None, pending_command_pane: None, recovered_drafts: None, consumed_drafts: BTreeSet::new(), discarded_drafts: BTreeMap::new(), draft_debounce: BTreeMap::new(),
             snapshots: BTreeMap::new(), interaction_recovery: InteractionRecovery::default(), cached_display_dirty: 0, pending_jump: None, unread: Default::default(), unread_selection: None, footer_latest: None, favorites: Default::default(), panel_scope: None, queue_projected: false, queue_actions: QueueActions::default(),
-            queue_input_blocked: false, queue_error: None, queue_edit_capture: None, notice: None,
+            queue_thumbnails: QueueThumbnails::default(), queue_input_blocked: false, queue_error: None, queue_edit_capture: None, notice: None,
             projected_draft_routes: BTreeSet::new(), accepted_drafts: Vec::new(),
             active: true, dirty: true, page: BTreeMap::new(), placement: None, history_navigation: HistoryNavigation::default(),
             layout_port: Default::default(), show_duration: true, show_cost: true, display_metadata: None, display_preferences: Default::default(), projected_chat: None }
@@ -256,6 +256,7 @@ pub struct Workspace {
     panel_scope: Option<PanelScope>,
     queue_projected: bool,
     queue_actions: QueueActions<QueueRemoveTarget>,
+    queue_thumbnails: QueueThumbnails,
     queue_input_blocked: bool,
     queue_error: Option<&'static str>,
     queue_edit_capture: Option<QueueEditCapture>,

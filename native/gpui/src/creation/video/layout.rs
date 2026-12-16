@@ -1,7 +1,7 @@
 //! Per-video dividers share pointer capture and keep their settings across reflows.
 use super::*;
 use crate::{controls::slider::SliderInput, workspace_dock::Axis};
-use gpui::{KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role};
+use gpui::Pixels;
 use gpui_base::motion::{Interpolate, transition};
 
 const MIN_SIDE: [f32; 2] = [194., 256.];
@@ -189,49 +189,20 @@ impl CreationPanel {
     }
 
     fn video_divider(&self, split: Option<Split>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (side, axis, title, cursor) = match split {
-            Some(s) => (s.side, Axis::X, if s.side == 0 { "左右调整素材栏宽度" } else { "左右调整属性栏宽度" },
-                gpui::CursorStyle::ResizeLeftRight),
-            None => (2, Axis::Y, "上下调整时间线高度，双击恢复自动布局", gpui::CursorStyle::ResizeUpDown),
+        use studio::DividerInput::*;
+        let (side, axis, title) = match split {
+            Some(s) => (s.side, Axis::X, if s.side == 0 { "左右调整素材栏宽度" } else { "左右调整属性栏宽度" }),
+            None => (2, Axis::Y, "上下调整时间线高度，双击恢复自动布局"),
         };
-        let focus = window.use_keyed_state(("video-divider-focus", side), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
-        let p = self.palette;
-        let enabled = self.ready();
-        div().id(("video-divider", side)).flex_none().role(Role::Splitter).aria_label(title)
-            .map(|d| match axis {
-                Axis::X => d.aria_orientation(gpui::Orientation::Vertical).w(px(axis.strip_width())).h_full(),
-                Axis::Y => d.aria_orientation(gpui::Orientation::Horizontal).w_full().h(px(axis.strip_width())),
-            })
-            .when(p == NativePalette::Contrast, |d| d.border_1().border_color(rgb(p.colors().text)))
-            .when(enabled, |d| d.track_focus(&focus).cursor(cursor)
-                .focus_visible(move |s| s.border_1().border_color(rgb(p.colors().accent)))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    window.prevent_default(); // Keep the timeline or text editor's keyboard focus.
-                    let desk = &mut this.video.desk;
-                    let divider = desk.divider(split);
-                    if axis == Axis::Y && e.click_count == 2 {
-                        *desk.setting(divider) = None;
-                        cx.notify();
-                    } else {
-                        let start = if axis == Axis::X { e.position.x } else { e.position.y };
-                        desk.drag = Some((divider, start, *desk.setting(divider)));
-                    }
-                    cx.stop_propagation();
-                }))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    if event.prefer_character_input || event.keystroke.modifiers.modified() { return; }
-                    let delta = match (axis, event.keystroke.key.as_str()) {
-                        (Axis::X, "left") | (Axis::Y, "up") => -16.,
-                        (Axis::X, "right") | (Axis::Y, "down") => 16.,
-                        _ => return,
-                    };
-                    let desk = &mut this.video.desk;
-                    let divider = desk.divider(split);
-                    *desk.setting(divider) = Some(divider.shifted(delta));
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    cx.notify();
-                })))
+        self.studio_divider(("video-divider", side).into(), axis, title, move |this, input| {
+            let desk = &mut this.video.desk;
+            let divider = desk.divider(split);
+            match input {
+                Grab { double: true, .. } if axis == Axis::Y => *desk.setting(divider) = None,
+                Grab { at, .. } => desk.drag = Some((divider, at, *desk.setting(divider))),
+                Step(delta) => *desk.setting(divider) = Some(divider.shifted(delta)),
+            }
+        }, window, cx)
     }
 
     pub(super) fn desk_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {

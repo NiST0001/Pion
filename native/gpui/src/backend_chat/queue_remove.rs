@@ -101,15 +101,21 @@ impl BackendChat {
         self.expected_resume_backend.as_deref().or(self.live.as_ref().map(|source| source.backend.as_str()))
     }
 
-    /// `index` is absolute in `queue_lines()`, including native and steering rows.
-    pub fn queue_remove_target(&self, index: usize) -> Option<QueueRemoveTarget> {
-        if !self.selected_on_host() || self.queue_remove_pending() { return None; }
+    /// Reading a row remains independent of the mutation and editor gates.
+    pub(super) fn queue_row_target(&self, index: usize) -> Option<QueueRemoveTarget> {
+        if !self.selected_on_host() { return None; }
         let scope = self.selection()?;
         let backend = self.queue_backend().filter(|id| !id.trim().is_empty())?;
         let (revision, run_id) = self.queue.row_identity(self.session_path()?, backend, index)?;
-        if self.queue_run_fenced(&scope.target, run_id) { return None; }
-        let target = QueueRemoveTarget { epoch: self.epoch, scope: scope.clone(), backend: backend.to_owned(),
-            revision, run_id: run_id.to_owned() };
+        Some(QueueRemoveTarget { epoch: self.epoch, scope: scope.clone(), backend: backend.to_owned(),
+            revision, run_id: run_id.to_owned() })
+    }
+
+    /// `index` is absolute in `queue_lines()`, including native and steering rows.
+    pub fn queue_remove_target(&self, index: usize) -> Option<QueueRemoveTarget> {
+        if self.queue_remove_pending() { return None; }
+        let target = self.queue_row_target(index)?;
+        if self.queue_run_fenced(&target.scope.target, &target.run_id) { return None; }
         (!self.queue_edit.blocks_target(&target)).then_some(target)
     }
 

@@ -1,13 +1,14 @@
 import type { BotCollection } from '../../../main/bots/collection'
 import type { ProviderVisibilityStore } from '../../../main/provider-visibility'
 import type { MemoryInput } from '../../../main/memory/bot-memory'
+import { providerEmbedding } from '../../../main/memory/embeddings'
 import { botSettings, dailyDefault, type BotDraft, type BotModel } from '../../../shared/bots'
 import { botPlugins } from '../../../main/bots/plugins'
 import { chatPort, localModels, localProvider } from '../../../main/bots/local-models'
 import type { NativeBusinessDomain } from './types'
 
 interface Input extends MemoryInput {
-  port?: number; botId: string; draft: BotDraft; archived: boolean
+  port?: number; botId: string; draft: BotDraft; directory?: string; archived: boolean
 }
 
 export function createBotsDomain(bots: BotCollection, visibility: Pick<ProviderVisibilityStore, 'filterModels'>,
@@ -37,7 +38,7 @@ export function createBotsDomain(bots: BotCollection, visibility: Pick<ProviderV
           // Only the live local directory supplies that provider's choices.
           const catalog = await models().then(rows => visibility.filterModels(rows.filter(m => m.provider !== localProvider)))
             .then(models => ({ models }), error => ({ modelError: error instanceof Error ? error.message : '模型目录读取失败' }))
-          return { items: await bots.list(), ...catalog, draft: { name: '', description: '', instructions: '',
+          return { items: await bots.list(), ...catalog, defaultDirectory: bots.root, draft: { name: '', description: '', instructions: '',
             tools: ['read', 'grep', 'find', 'ls'], model: null, settings: botSettings('direct'), maintenance: dailyDefault, autoSoul: false, rule: '', soul: '', embedding: null } }
         }
         if (operation === 'open') {
@@ -47,7 +48,9 @@ export function createBotsDomain(bots: BotCollection, visibility: Pick<ProviderV
         if (operation === 'create' || operation === 'save') {
           const draft = { ...input.draft, name: input.draft.name.trim() }
           if (!draft.name || !draft.model?.id) throw new Error('请填写名称并选择模型')
-          const bot = operation === 'create' ? await bots.create(draft) : await (await bots.get(input.botId)).save(draft)
+          const embedding = draft.embedding
+          if (embedding?.provider) draft.embedding = providerEmbedding(embedding.provider, embedding.identifier, embedding.dimensions)
+          const bot = operation === 'create' ? await bots.create(draft, input.directory) : await (await bots.get(input.botId)).save(draft)
           return { bot, items: await bots.list() }
         }
         const repo = await bots.get(input.botId)

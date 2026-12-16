@@ -27,6 +27,8 @@ pub(crate) struct BotPanel {
     projects: Vec<Value>,
     saved_projects: Value,
     template: Value,
+    default_directory: String,
+    create_directory: Option<String>,
     selected: Value,
     form: Value,
     facts: Value,
@@ -48,7 +50,8 @@ impl BotPanel {
     pub fn new(tickets: Rc<Cell<u64>>, memory: bool) -> Self {
         Self { wire: BusinessPanelState::new("bots", tickets.clone()), memory, enabled: true, palette: NativePalette::default(),
             scroll: ScrollHandle::new(), page: Page::List, bots: Rc::from([]), models: models::ModelDirectory::new(tickets), plugins: vec![], projects: vec![],
-            saved_projects: Value::Null, template: Value::Null, selected: Value::Null, form: Value::Null, facts: Value::Null, fields: Default::default(),
+            saved_projects: Value::Null, template: Value::Null, default_directory: String::new(), create_directory: None,
+            selected: Value::Null, form: Value::Null, facts: Value::Null, fields: Default::default(),
             picker: Default::default(), focus: Default::default(), error: None, debug: false, refresh: false }
     }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) { self.palette = palette; cx.notify(); }
@@ -89,12 +92,13 @@ impl BotPanel {
     fn show(&mut self, page: Page, form: Value) {
         self.picker.retire();
         self.fields.clear();
+        self.create_directory = None;
         self.plugins.clear();
         self.projects.clear();
         self.saved_projects = form["projects"].clone();
         self.models.close_profile();
         self.form = if page == Page::Memories { json!({"query": self.facts["query"]}) } else { form };
-        if page == Page::Profile { self.form["port"] = json!(self.form["embedding"]["port"].as_u64().unwrap_or(u64::from(models::CHAT_PORT))); }
+        if page == Page::Profile { self.init_embedding(); }
         self.page = page;
         self.error = None;
         self.scroll.set_offset(Default::default());
@@ -164,6 +168,7 @@ impl BotPanel {
                     self.bots = rows(&data["items"]).into();
                     if reply.operation == "list" {
                         self.template = data["draft"].take();
+                        self.default_directory = label(&data["defaultDirectory"]).to_owned();
                         self.models.catalog_error = data["modelError"].as_str().map(str::to_owned);
                         self.models.sdk = rows(&data["models"]).to_vec();
                         self.rebuild_choices();
@@ -178,9 +183,9 @@ impl BotPanel {
         cx.notify();
     }
     fn ready(&self) -> bool { self.enabled && self.wire.scope().active && !self.wire.busy() }
-    fn action(&self, id: impl Into<ElementId>, title: &str, window: &mut Window, cx: &mut Context<Self>,
+    fn action(&self, id: impl Into<ElementId>, title: impl Into<gpui::SharedString>, window: &mut Window, cx: &mut Context<Self>,
         f: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> style::Projected<Button> {
-        style::action(id, title.to_owned(), self.ready(), self.wire.scope().epoch, self.palette, window, cx)
+        style::action(id, title, self.ready(), self.wire.scope().epoch, self.palette, window, cx)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if this.ready() { this.picker.retire(); f(this, cx); cx.stop_propagation(); cx.notify(); }
             }))
@@ -217,13 +222,17 @@ impl BotPanel {
             data["query"] = self.facts["query"].clone();
             self.send(if data["id"].is_string() { "update" } else { "remember" }, data, cx);
         } else {
-            data.as_object_mut().unwrap().remove("port");
+            if let Err(message) = embeddings::submit(&mut data) { self.error = Some(message.into()); return; }
             let op = if data["botId"].is_string() { "save" } else { "create" };
             if op == "save" {
                 if data["soul"] == self.form["soul"] { data.as_object_mut().unwrap().remove("soul"); }
                 if data["projects"] == self.saved_projects { data.as_object_mut().unwrap().remove("projects"); }
             }
-            self.send(op, json!({"botId":data["botId"], "draft":data}), cx);
+            let mut args = json!({"botId":data["botId"], "draft":data});
+            if op == "create" && let Some(directory) = &self.create_directory {
+                args["directory"] = json!(directory);
+            }
+            self.send(op, args, cx);
         }
     }
     fn list(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -320,6 +329,8 @@ impl BotPanel {
     }
 }
 
+#[path = "bots/embeddings.rs"]
+mod embeddings;
 #[path = "bots/models.rs"]
 mod models;
 #[path = "bots/profile.rs"]

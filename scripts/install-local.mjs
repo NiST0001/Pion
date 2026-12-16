@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { checkSdkPatch } from './apply-sdk-patches.mjs'
 import { buildNativeArtifacts, nativeBuildOptions } from './build-native.mjs'
+import { nativeBotRuntimeRoot } from './native-dev-runtime.mjs'
 
 const root = dirname(import.meta.dirname)
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -17,11 +18,17 @@ const usage = `用法：bash scripts/install-local.sh [--with-creation | --witho
 
 // Copy packages at their locked locations, including nested dependencies. Each nested
 // node_modules is populated by its own lock entries, never by copying the entire tree.
-function copyRuntimePackages(service) {
+function copyRuntimePackages(service, botRoot) {
   const { packages } = json(join(root, 'package-lock.json'))
+  // Only pg and its locked dependencies can also live beside the prepared Bot runtime.
+  const pg = new Set(['node_modules/pg'])
+  for (const path of pg) {
+    for (const name of Object.keys(packages[path]?.dependencies ?? {})) pg.add(`node_modules/${name}`)
+  }
   for (const [path, pkg] of Object.entries(packages)) {
     if (!path || pkg.dev) continue
-    const source = join(root, path)
+    let source = join(root, path)
+    if (botRoot && pg.has(path) && !existsSync(source)) source = join(botRoot, path)
     if (pkg.optional && !existsSync(source)) continue
     if (json(join(source, 'package.json')).version !== pkg.version) {
       throw new Error(`${path} 与锁文件版本不同，请在当前工作树运行 npm ci`)
@@ -54,7 +61,18 @@ async function prepare(stage, options) {
   }
   cpSync(join(root, 'native/licenses'), join(next, 'native/licenses'), { recursive: true })
   copy(join(root, 'native/gpui/icons/lily.png'), 'lily.png')
-  copyRuntimePackages(service)
+  const botRoot = nativeBotRuntimeRoot(root)
+  copyRuntimePackages(service, botRoot)
+  if (botRoot) {
+    for (const name of ['postgres', 'hindsight-facts-v1-dev4']) {
+      const path = join('runtime-assets/stage2', name)
+      if (name === 'postgres' || existsSync(join(botRoot, path))) {
+        cpSync(join(botRoot, path), join(next, path), { recursive: true, verbatimSymlinks: true })
+      }
+    }
+  } else {
+    console.warn('[Oneiron] 缺少智能体运行包。创建或打开智能体前，请设置 PION_BOT_RUNTIME_ROOT。')
+  }
   return next
 }
 

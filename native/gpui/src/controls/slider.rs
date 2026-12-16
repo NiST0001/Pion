@@ -22,11 +22,11 @@ pub(crate) fn capture_slider(window: &mut Window, handle: impl Fn(SliderInput, &
 }
 
 pub(crate) fn capture_pointer(window: &mut Window, handle: impl Fn(SliderInput, gpui::Point<Pixels>, &mut App) -> bool + Clone + 'static) {
-    capture_pointer_for(window, |_| MouseButton::Left, handle);
+    capture_pointer_for(window, |_| Some(MouseButton::Left), handle);
 }
 
-// Read the initiating button at dispatch: down and up can share one painted frame.
-pub(crate) fn capture_pointer_for(window: &mut Window, button: impl Fn(&App) -> MouseButton + Clone + 'static,
+// Read at dispatch: down and up can share a frame. None follows unpressed motion.
+pub(crate) fn capture_pointer_for(window: &mut Window, button: impl Fn(&App) -> Option<MouseButton> + Clone + 'static,
     handle: impl Fn(SliderInput, gpui::Point<Pixels>, &mut App) -> bool + Clone + 'static) {
     let motion = handle.clone();
     let pressed = button.clone();
@@ -34,7 +34,7 @@ pub(crate) fn capture_pointer_for(window: &mut Window, button: impl Fn(&App) -> 
         if phase != DispatchPhase::Capture {
             return;
         }
-        let input = if event.pressed_button == Some(pressed(cx)) {
+        let input = if event.pressed_button == pressed(cx) {
             SliderInput::Preview(event.position.x)
         } else {
             SliderInput::Cancel
@@ -46,7 +46,7 @@ pub(crate) fn capture_pointer_for(window: &mut Window, button: impl Fn(&App) -> 
     let release = handle.clone();
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture
-            && event.button == button(cx)
+            && Some(event.button) == button(cx)
             && release(SliderInput::Release(event.position.x), event.position, cx)
         {
             cx.stop_propagation();

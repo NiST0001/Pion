@@ -38,6 +38,38 @@ interface RecordEntry {
   confirmClosed(): void
 }
 
+// Inherit the development environment (PATH, locale, toolchains), not the
+// launching terminal's shell hooks, key bindings, history or colour scheme.
+const shellSettings = new Set([
+  'ELECTRON_RUN_AS_NODE', 'BASH_ENV', 'ENV', 'BASHOPTS', 'SHELLOPTS', 'BASH_COMPAT', 'POSIXLY_CORRECT',
+  'PROMPT_COMMAND', 'PS0', 'PS3', 'PS4', 'CDPATH', 'GLOBIGNORE', 'FIGNORE',
+  'HISTIGNORE', 'HISTTIMEFORMAT', 'HISTFILESIZE',
+  'COLUMNS', 'LINES', 'TERMCAP', 'TERM_PROGRAM_VERSION', 'TMUX', 'TMUX_PANE', 'STY',
+  'NO_COLOR', 'FORCE_COLOR', 'CLICOLOR', 'CLICOLOR_FORCE', 'GREP_COLORS', 'GREP_COLOR'
+])
+
+function oneironShell() {
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key, value]) =>
+      value !== undefined && !shellSettings.has(key) && !key.startsWith('BASH_FUNC_'))),
+    TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'Oneiron'
+  }
+  if (process.platform === 'win32') {
+    return { shell: process.env.ComSpec || 'cmd.exe', args: ['/d'], env: { ...env, PROMPT: 'Oneiron $P $G ' } }
+  }
+  const shell = '/bin/bash'
+  // SGR 93 uses the terminal's signal orange. Readline excludes the colour
+  // escapes from prompt width and Bash expands the path after each cd.
+  Object.assign(env, {
+    SHELL: shell, INPUTRC: '/dev/null', HISTFILE: '/dev/null', HISTSIZE: '1000', HISTCONTROL: 'ignoredups',
+    PROMPT_DIRTRIM: '3',
+    PS1: String.raw`\[\e[1;93m\]Oneiron\[\e[0m\] \w \[\e[93m\]❯\[\e[0m\] `,
+    PS2: String.raw`\[\e[93m\]…\[\e[0m\] `,
+    LS_COLORS: 'di=01;94:ln=36:ex=32:or=31:pi=33:so=35'
+  })
+  return { shell, args: ['--noprofile', '--norc', '-i'], env }
+}
+
 /** Terminals belong to a window and an initial real project directory, never to
  * the agent's currently selected session. Hiding the UI does not stop a shell. */
 export class TerminalService {
@@ -160,12 +192,10 @@ export class TerminalService {
     const { spawn } = await this.loadPty()
     guard?.assertCurrent()
     this.assertOwner(owner)
-    const shell = process.platform === 'win32' ? process.env.ComSpec || 'cmd.exe' : process.env.SHELL || '/bin/bash'
-    const env = Object.fromEntries(Object.entries(process.env).filter((pair): pair is [string, string] => typeof pair[1] === 'string'))
-    delete env.ELECTRON_RUN_AS_NODE
+    const { shell, args, env } = oneironShell()
     this.mutationGuard?.()
-    const pty = spawn(shell, [], { cwd, cols: this.size(cols, 80), rows: this.size(rows, 24),
-      name: 'xterm-256color', env: { ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })
+    const pty = spawn(shell, args, { cwd, cols: this.size(cols, 80), rows: this.size(rows, 24),
+      name: env.TERM, env })
     let confirmClosed!: () => void
     const closed = new Promise<void>((done) => { confirmClosed = done })
     const entry: RecordEntry = {

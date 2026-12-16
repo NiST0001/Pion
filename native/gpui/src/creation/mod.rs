@@ -1,4 +1,4 @@
-//! One global workbench view. Only the installation/settings surface is part of the base build.
+//! Creation panes share an open project. The base build retains installation and settings.
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 use gpui::{App, ClickEvent, Context, Div, ElementId, Entity, EntityInputHandler, EventEmitter, ScrollHandle, Window, div, prelude::*, px, rgb};
 use gpui_base::{Button, input::{InputState, TextareaState}};
@@ -8,6 +8,7 @@ use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, 
 use serde_json::{Value, json};
 
 mod panel;
+mod dock;
 #[cfg(feature = "creation")] mod studio;
 #[cfg(feature = "creation")] mod motion;
 #[cfg(feature = "creation")] mod home;
@@ -22,11 +23,11 @@ mod panel;
 #[cfg(feature = "creation")] mod nodes;
 #[cfg(feature = "creation")] mod permissions;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CreationPage { Home, Assets, Entities, Images, Video, Nodes, Permissions, Settings }
 
 #[cfg(feature = "creation")]
-struct ImageDraft {
+struct ImageEditor {
     values: Value,
     fields: BTreeMap<String, Entity<InputState>>,
     prompt: Option<Entity<TextareaState>>,
@@ -53,9 +54,11 @@ pub(crate) struct CreationPanel {
     #[cfg(feature = "creation")] picker: style::PanelPicker<&'static str>,
     #[cfg(feature = "creation")] import: Option<AssetImport>,
     #[cfg(feature = "creation")] asset_menu: Option<assets::Menu>,
+    #[cfg(feature = "creation")] asset_grid: assets::Grid,
     #[cfg(feature = "creation")] video: video::VideoState,
     #[cfg(feature = "creation")] board: nodes::Board,
-    #[cfg(feature = "creation")] image_drafts: BTreeMap<String, ImageDraft>,
+    #[cfg(feature = "creation")] image_desk: images::Desk,
+    #[cfg(feature = "creation")] image_editor: Option<ImageEditor>,
     #[cfg(feature = "creation")] hover: hover::Hover,
 }
 impl EventEmitter<BusinessRequest> for CreationPanel {}
@@ -68,7 +71,12 @@ impl CreationPanel {
     fn ready(&self) -> bool { self.enabled && self.wire.scope().active && !self.wire.busy() }
     fn action(&self, id: impl Into<ElementId>, title: &str, window: &mut Window, cx: &mut Context<Self>,
         f: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> style::Projected<Button> {
-        style::action(id, title.to_owned(), self.ready(), self.wire.scope().epoch, self.palette, window, cx)
+        self.action_on(None, id, title, window, cx, f)
+    }
+
+    fn action_on(&self, layer: Option<&style::ButtonLayer>, id: impl Into<ElementId>, title: &str, window: &mut Window,
+        cx: &mut Context<Self>, f: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> style::Projected<Button> {
+        style::action_on(layer, id, title.to_owned(), self.ready(), self.wire.scope().epoch, self.palette, window, cx)
             .when(matches!(self.page, CreationPage::Images | CreationPage::Video | CreationPage::Nodes), |b|
                 b.h(px(34.)).px(px(11.)).text_size(px(16.)).max_w_full())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

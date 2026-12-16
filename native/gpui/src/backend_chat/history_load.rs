@@ -16,7 +16,6 @@ impl BackendChat {
     }
     pub(super) fn retire_selected_history(&mut self) {
         if let Some(old) = self.read_ahead.take() { self.drop_history(old); }
-        self.clear_outputs();
         let Some(scope) = &self.selected else { return; };
         for pending in self.pending.values_mut().chain(self.history_continuations.values_mut())
             .chain(self.history_work.values_mut().map(|work| &mut work.pending)) {
@@ -416,7 +415,11 @@ impl BackendChat {
             self.history_continuations.insert(root, pending);
             return Some(BackendEvent::Changed);
         }
-        if accepted && pending.method == Method::HistoryPage { self.retain_outputs(); }
+        if accepted && pending.method == Method::HistoryPage
+            && let Some(history) = pending.scope.as_ref().and_then(|s| self.history.get_mut(&s.route))
+            && !history.is_complete_mode() && let Some(ticket) = history.completed_read_ticket() {
+            history.disclosures.confirm(ticket);
+        }
         self.finish_settled_history(root, accepted);
         pending.history_finished(root, accepted, true).or(Some(BackendEvent::Changed))
     }

@@ -12,6 +12,7 @@ use crate::workspace_dock::PROFILE_PANES;
 pub(crate) struct DockHandle(Rc<RefCell<State>>);
 struct State {
     layout: DockLayout,
+    parked_creation: Option<DockLayout>,
     selected: TabId,
     home: bool,
     bounds: Option<Bounds<Pixels>>,
@@ -41,7 +42,7 @@ impl Profile {
 }
 struct Resize { divider: Divider, grab: f32, pose: DockLayout }
 impl Default for State {
-    fn default() -> Self { Self { layout: Default::default(), selected: TabId::Chat, home: false, bounds: None,
+    fn default() -> Self { Self { layout: Default::default(), parked_creation: None, selected: TabId::Chat, home: false, bounds: None,
         enabled: false, drag: None, hint: None, resize: None, pending: None, close_epoch: 0, profile: None } }
 }
 impl State {
@@ -63,12 +64,15 @@ impl State {
     fn install(&mut self, mut layout: DockLayout) {
         // Keep the window's current selection. Chat is the default on cold
         // start and the anchor for replay into an asynchronously loaded tree.
-        if !layout.contains(self.selected) { self.selected = TabId::Chat; }
+        if !layout.contains(self.selected) && self.selected.creation().is_none() { self.selected = TabId::Chat; }
         if self.profile.is_some() { layout.select_in_pane(self.selected, TabId::Chat); }
         else { layout.select(self.selected); }
         self.layout = layout;
         self.reset();
         self.invalidate_close();
+    }
+    fn has_tab(&self, tab: TabId) -> bool {
+        self.layout.contains(tab) || self.profile.is_some() && tab.creation().is_some()
     }
     fn can_close(&self) -> bool {
         self.enabled && self.drag.is_none() && self.resize.is_none()
@@ -82,6 +86,7 @@ impl State {
             profile.edited = true;
             profile.paths.clear();
         }
+        self.parked_creation = None;
         self.pending=Some(next.clone()); self.layout=next; true
     }
     fn commit_resize(&mut self, path: u8, next: DockLayout) -> bool {
@@ -134,6 +139,11 @@ impl DockHandle {
         handle
     }
     pub(crate) fn home(&self) -> bool { self.0.borrow().home }
+    // Use the retained layout so the sidebar width cannot make a compact
+    // projection alternate between showing and hiding the rail.
+    pub(crate) fn creation_only(&self) -> bool {
+        self.0.borrow().layout.panels().iter().all(|(tab, _)| tab.creation().is_some())
+    }
     pub(crate) fn set_home(&self, home: bool) {
         let mut s = self.0.borrow_mut();
         if s.home == home { return; }
@@ -203,11 +213,24 @@ impl DockHandle {
         } else { layout };
         s.install(layout);
     }
+    /// Until the optional module is ready, project only ordinary panes. Keep
+    /// the saved split intact through startup and temporary disablement.
+    pub(crate) fn set_creation_available(&self, available: bool) {
+        let mut s = self.0.borrow_mut();
+        if available {
+            if let Some(layout) = s.parked_creation.take() { s.install(layout); }
+        } else if s.layout.has_creation() {
+            let layout = s.layout.clone();
+            s.parked_creation = Some(layout.clone());
+            if s.selected.creation().is_some() { s.selected = TabId::Chat; }
+            s.install(layout.without_creation());
+        }
+    }
     /// Click, keyboard cycle, and sidebar navigation change the displayed pose.
     /// Selection never queues a layout write or modifies profile visibility.
     pub(crate) fn select(&self, tab: TabId) {
         let mut s=self.0.borrow_mut();
-        if !s.layout.contains(tab) { return; }
+        if !s.has_tab(tab) { return; }
         let focused = s.selected;
         s.reset(); s.invalidate_close();
         if s.profile.is_some() { s.layout.select_in_pane(tab, focused); }
@@ -238,7 +261,7 @@ impl DockHandle {
     pub(crate) fn begin(&self, tab: TabId) {
         let mut s = self.0.borrow_mut();
         s.reset();
-        if s.enabled && s.bounds.is_some() && s.layout.contains(tab) { s.drag = Some(tab); }
+        if s.enabled && s.bounds.is_some() && s.has_tab(tab) { s.drag = Some(tab); }
     }
     pub(crate) fn cancel(&self) { let mut s=self.0.borrow_mut(); s.drag=None; s.hint=None; }
     pub(crate) fn clear_hover(&self) { self.0.borrow_mut().hint=None; }
@@ -655,6 +678,35 @@ mod tests {
         assert_eq!(restarted.projection().dividers(), saved.dividers());
         assert!(restarted.take_commit().is_none());
         assert!(restarted.take_profile_edit().is_none());
+    }
+
+    #[test]
+    fn creation_children_swap_and_restore_when_the_module_is_ready() {
+        use crate::creation::CreationPage::{Assets, Video};
+        use TabId::{Chat, Creation};
+        let handle = DockHandle::default();
+        handle.use_profile();
+        handle.enabled(true);
+        handle.measure(measured(1280.));
+        let right = point(px(1650.), px(482.));
+        let bottom = point(px(1440.), px(854.));
+        handle.begin(Creation(Assets));
+        assert!(handle.drop_at(Creation(Assets), right));
+        handle.begin(Creation(Video));
+        assert!(handle.drop_at(Creation(Video), bottom));
+        handle.begin(Creation(Assets));
+        assert!(handle.drop_at(Creation(Assets), point(px(1400.), px(701.))));
+        let saved = handle.take_commit().unwrap();
+        assert_eq!(saved.panels().iter().map(|p| p.0).collect::<Vec<_>>(), [Chat, Creation(Video), Creation(Assets)]);
+        let restored = DockHandle::default();
+        restored.use_profile();
+        restored.measure(measured(1280.));
+        restored.restore(DockLayout::from_json(&saved.to_json(None)).unwrap());
+        restored.set_creation_available(false);
+        assert_eq!(restored.projection().panels(), DockLayout::default().panels());
+        restored.set_creation_available(true);
+        assert_eq!(restored.projection(), saved);
+        assert!(restored.take_commit().is_none());
     }
 
     #[test]

@@ -25,10 +25,14 @@ function label(value: string | undefined): string {
   return result.trimEnd()
 }
 
+export function catalogSessionLabel({ name, preview }: SessionMeta) {
+  return label(name) || (preview !== '(no messages)' && label(preview)) || '未命名'
+}
+
 function catalogSession(cwd: string, session: SessionMeta): NativeProjectCatalogItem {
-  const { path, id, name, preview, mtime, totalTokens } = session
+  const { path, id, mtime, totalTokens } = session
   return {
-    kind: 'session', cwd, path, id, label: label(name) || (preview !== '(no messages)' && label(preview)) || '未命名',
+    kind: 'session', cwd, path, id, label: catalogSessionLabel(session),
     mtime,
     ...(totalTokens === undefined ? {} : { totalTokens })
   }

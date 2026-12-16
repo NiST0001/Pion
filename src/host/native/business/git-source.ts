@@ -9,9 +9,9 @@ import { getGitCommitTreeSnapshot } from '../../../main/git/commit-tree'
 import { parsePorcelainV2, parseUnifiedDiff } from '../../../main/git/parsers'
 import { withReadonlyGitRunner, type ReadonlyGitRunner, type GitProcessOptions } from '../../../main/git/process'
 import type { NativeGitConflictIntent, NativeGitConflictWrite, NativeP4GitPorts } from './git'
-import { type NativeGitConflictArgs, type NativeGitSnapshot, type NativeGitMutationArgs, type NativeGitWorktreeArgs, type NativeGitWorktreeOperation, type NativeGitSelectionArgs } from '../../../shared/desktop-protocol/native-p4-git'
+import { type NativeGitConflictArgs, type NativeGitSnapshot, type NativeGitMutationArgs, type NativeGitWorktreeOperation, type NativeGitWorktreeResult, type NativeGitSelectionArgs } from '../../../shared/desktop-protocol/native-p4-git'
 import { GIT_COMMIT_TREE_PAGE_SIZE } from '../../../shared/git-commit-tree'
-import { invokeNativeWorktreeLifecycle, type NativeWorktreeLifecyclePort } from './worktrees'
+import { invokeNativeWorktreeLifecycle, type NativeWorktreeLifecyclePort, type WorktreeTarget } from './worktrees'
 import { takeNativeWorktreeClosedFailure } from './worktree-helper'
 
 const ENV = Object.freeze({ GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', GIT_LITERAL_PATHSPECS: '1' })
@@ -73,7 +73,10 @@ export function createNativeP4GitSource(options: {
   worktreeLifecycle?: NativeWorktreeLifecyclePort
   runner: Pick<CommandRunner, 'run'>
   assertCurrent(): void
-}): NativeP4GitPorts & { retire(): void; shutdown(): Promise<void> } {
+}): NativeP4GitPorts & {
+  deleteBranch(root: string, cwd: string, branch: string, ownerId: number, guard: () => void): Promise<NativeGitWorktreeResult>
+  retire(): void; shutdown(): Promise<void>
+} {
   let retired = false
   const pending = new Set<Promise<unknown>>()
   const heldHandles = new Set<Awaited<ReturnType<typeof open>>>()
@@ -700,7 +703,8 @@ export function createNativeP4GitSource(options: {
     if (!options.worktreeLifecycle) throw new Error('Original worktree lifecycle port unavailable')
     options.worktreeLifecycle.assertReady(cwd)
   }
-  async function mutateWorktree(operation: NativeGitWorktreeOperation, args: NativeGitWorktreeArgs, ownerId: number, assertCaptured: () => void) {
+  async function mutateWorktree(operation: NativeGitWorktreeOperation,
+    args: WorktreeTarget, ownerId: number, assertCaptured: () => void) {
     worktreeReady(args.root); assertCaptured()
     const registered = await registry(args.root)
     const mainRoot = registered.records[0].path
@@ -762,6 +766,8 @@ export function createNativeP4GitSource(options: {
     mutateConflict: (cwd, intent, guard) => owned(() => mutateConflict(cwd, intent, guard)),
     worktreesAvailable: cwd => { try { worktreeReady(cwd); return true } catch { return false } },
     mutateWorktree: (operation, args, ownerId, guard) => owned(() => mutateWorktree(operation, args, ownerId, guard)),
+    deleteBranch: (root, cwd, branch, ownerId, guard) =>
+      owned(() => mutateWorktree('deleteWorktree', { root, cwd, branch, confirmed: true, sideEffectsConfirmed: true }, ownerId, guard)),
     captureSource: cwd => owned(() => capture(cwd)),
     listWorktrees: cwd => owned(async () => {
       const { records } = await registry(cwd)

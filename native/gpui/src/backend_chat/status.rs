@@ -1,6 +1,10 @@
 use super::{BackendChat, ConversationMode, Response, Value};
 use pion_native_dev::p4_capabilities::{ModeSnapshot, confirms_mode};
 
+/// Paint only. Admission and the next command always use the confirmed snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SwitchPreview { Plan(bool), Yolo(bool), Subagents(bool) }
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct RuntimeStatus {
     mode: Option<ConversationMode>,
@@ -75,10 +79,22 @@ impl BackendChat {
         context
     }
 
+    pub(crate) fn switch_preview(&self) -> Option<SwitchPreview> {
+        let change = self.pending_mode_change()?;
+        if self.slash_mode_backend()?.0 != change.backend { return None; }
+        let enabled = change.params["args"]["enabled"].as_bool()?;
+        match change.params["operation"].as_str()? {
+            "plan.set" => Some(SwitchPreview::Plan(enabled)),
+            "yolo.set" => Some(SwitchPreview::Yolo(enabled)),
+            "subagents.set" => Some(SwitchPreview::Subagents(enabled)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn status_mode(&self) -> Option<ConversationMode> {
         if self.session_path().is_none() { return self.draft_mode(); }
         if self.slash_mode_backend().is_none() { return None; }
-        // Keep the last verified display while the setter blocks admission.
+        // Runtime reads and command validation use only confirmed values.
         self.runtime_mode.or_else(|| self.status().and_then(|status| status.mode))
     }
 

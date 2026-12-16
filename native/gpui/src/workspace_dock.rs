@@ -12,6 +12,12 @@ const TABS: [TabId; 3] = [TabId::Chat, TabId::Memory, TabId::Status];
 pub(crate) const PROFILE_PANES: [TabId; 4] = [TabId::Tasks, TabId::Review, TabId::Terminal, TabId::GitTree];
 pub(crate) const ALL_TABS: [TabId; 7] = [TabId::Chat, TabId::Tasks, TabId::Memory, TabId::Status,
     TabId::Review, TabId::Terminal, TabId::GitTree];
+// Creation routes join a group only on first use. The fixed strip and old
+// profiles retain exactly their original seven keys.
+pub(crate) fn dock_tabs() -> impl Iterator<Item = TabId> {
+    ALL_TABS.into_iter().chain(crate::topbar::CREATION_LINKS.map(|(page, _)| TabId::Creation(page)))
+}
+
 // Four optical divider slots in dock_view; additional tabs remain selectable in groups.
 pub(crate) const MAX_DIVIDERS: usize = 4;
 const MIN_SIZE: [f64; 2] = [260., 170.];
@@ -47,7 +53,7 @@ pub(crate) struct CloseTarget {
 pub(crate) struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 
 impl Rect {
-    const UNIT: Self = Self { x: 0., y: 0., w: 1., h: 1. };
+    pub(crate) const UNIT: Self = Self { x: 0., y: 0., w: 1., h: 1. };
 
     /// Logical pixels, indexed by axis (x, y), then by leading/trailing edge.
     pub(crate) fn seam_insets(self) -> [[f32; 2]; 2] {
@@ -74,7 +80,7 @@ impl Rect {
         Self { x, y, w, h }
     }
 
-    fn split(self, axis: Axis, ratio: f32) -> [Self; 2] {
+    pub(crate) fn split(self, axis: Axis, ratio: f32) -> [Self; 2] {
         match axis {
             Axis::X => {
                 let w = self.w * ratio;
@@ -162,7 +168,7 @@ impl DockLayout {
         if let Some(path) = self.0.group_path(TabId::Chat, false, 1)
             && let Some(Node::Group { tabs, .. }) = self.0.at_mut(path) {
             tabs.extend(missing);
-            tabs.sort_by_key(|id| ALL_TABS.iter().position(|tab| tab == id));
+            tabs.sort_by_key(|id| dock_tabs().position(|tab| tab == *id));
         }
         self
     }
@@ -170,6 +176,17 @@ impl DockLayout {
     pub(crate) fn contains(&self, tab: TabId) -> bool { self.0.group_path(tab, false, 1).is_some() }
 
     pub(crate) fn profile_tabs(&self) -> bool { PROFILE_PANES.iter().all(|&tab| self.contains(tab)) }
+
+    pub(crate) fn has_creation(&self) -> bool {
+        crate::topbar::CREATION_LINKS.iter().any(|&(page, _)| self.contains(TabId::Creation(page)))
+    }
+
+    pub(crate) fn without_creation(mut self) -> Self {
+        for tab in dock_tabs().filter(|tab| tab.creation().is_some()) {
+            self.0 = self.0.remove(tab).expect("workspace retains Chat");
+        }
+        self
+    }
 
     /// Focus follows an already displayed tab. A hidden tool opens in the
     /// focused pane. Chat returns to its own pane so sidebar session navigation
@@ -180,12 +197,14 @@ impl DockLayout {
             self.select(tab);
             return;
         }
-        let Some(source) = self.0.group_path(tab, false, 1) else { return; };
+        let source = self.0.group_path(tab, false, 1);
         let Some(target) = self.0.group_path(focused, true, 1) else { return; };
-        if source != target {
-            if let Some(Node::Group { tabs, .. }) = self.0.at_mut(source) { tabs.retain(|&id| id != tab); }
+        if source != Some(target) {
+            if let Some(Node::Group { tabs, .. }) = source.and_then(|path| self.0.at_mut(path)) {
+                tabs.retain(|&id| id != tab);
+            }
             if let Some(Node::Group { tabs, .. }) = self.0.at_mut(target) {
-                *tabs = ALL_TABS.into_iter().filter(|id| *id == tab || tabs.contains(id)).collect();
+                *tabs = dock_tabs().filter(|id| *id == tab || tabs.contains(id)).collect();
             }
         }
         self.select(tab);
@@ -236,10 +255,12 @@ impl DockLayout {
     }
 
     pub(crate) fn preview(&self, source: TabId, target: TabId, edge: Edge, area: [f32; 2]) -> Option<Self> {
-        let source_path = self.0.group_path(source, false, 1)?;
+        let source_path = self.0.group_path(source, false, 1);
+        if source_path.is_none() && !(source.creation().is_some() && self.profile_tabs()) { return None; }
         let target_path = self.0.group_path(target, true, 1)?;
         let mut next = self.clone();
         if edge == Edge::Center {
+            let source_path = source_path?;
             if source_path == target_path { return None; }
             next.0.at_mut(source_path)?.exchange(source, target);
             next.0.at_mut(target_path)?.exchange(target, source);
@@ -325,7 +346,8 @@ impl DockLayout {
         let layout = Self(node);
         // A saved six-tab workspace keeps its pane tree and active tabs.
         if layout.dividers().len() > MAX_DIVIDERS { return None; }
-        if !seen.contains(&TabId::Tasks) && seen.len() == ALL_TABS.len() - 1 {
+        if !seen.contains(&TabId::Tasks) && seen.len() == ALL_TABS.len() - 1
+            && seen.iter().all(|tab| ALL_TABS.contains(tab)) {
             return Some(layout.with_profile_tabs());
         }
         let valid_tabs = ALL_TABS.iter().all(|tab| seen.contains(tab))
@@ -468,7 +490,7 @@ impl Node {
 
     fn exchange(&mut self, outgoing: TabId, incoming: TabId) {
         if let Self::Group { tabs, active } = self {
-            *tabs = ALL_TABS.into_iter().filter(|&id| id == incoming || (id != outgoing && tabs.contains(&id))).collect();
+            *tabs = dock_tabs().filter(|&id| id == incoming || (id != outgoing && tabs.contains(&id))).collect();
             *active = incoming;
         }
     }
@@ -508,7 +530,7 @@ impl Node {
     fn absorb_at_seam(&mut self, seam_axis: Axis, trailing: bool, closed: &[TabId]) -> TabId {
         match self {
             Self::Group { tabs, active } => {
-                *tabs = ALL_TABS.into_iter().filter(|id| tabs.contains(id) || closed.contains(id)).collect();
+                *tabs = dock_tabs().filter(|id| tabs.contains(id) || closed.contains(id)).collect();
                 *active
             }
             Self::Split { axis, first, second, .. } => {
@@ -534,11 +556,11 @@ impl Node {
     }
 
     fn from_json(v: &Value, seen: &mut Vec<TabId>, remaining_depth: usize) -> Option<Self> {
-        let tab = |key: &Value| ALL_TABS.into_iter().find(|id| Some(id.key()) == key.as_str());
+        let tab = |key: &Value| dock_tabs().find(|id| Some(id.key()) == key.as_str());
         match v.get("type")?.as_str()? {
             "group" => {
                 let ids = v.get("tabs")?.as_array()?;
-                if ids.is_empty() || ids.len() > ALL_TABS.len() - seen.len() { return None; }
+                if ids.is_empty() || ids.len() > dock_tabs().count() - seen.len() { return None; }
                 let mut tabs = Vec::with_capacity(ids.len());
                 for id in ids {
                     let id = tab(id)?;
@@ -547,7 +569,7 @@ impl Node {
                     tabs.push(id);
                 }
                 let active = tab(v.get("active")?)?;
-                tabs = ALL_TABS.into_iter().filter(|id| tabs.contains(id)).collect();
+                tabs = dock_tabs().filter(|id| tabs.contains(id)).collect();
                 tabs.contains(&active).then_some(Self::Group { tabs, active })
             }
             "split" if remaining_depth > 0 => {

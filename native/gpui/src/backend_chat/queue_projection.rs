@@ -19,6 +19,8 @@ struct Sample {
 struct RowIdentities {
     // One slot per display row; duplicates, native rows and nulls have no ID.
     rows: Vec<Option<String>>,
+    // Absolute display row and number of images, in queue order.
+    images: Vec<(usize, usize)>,
     complete: bool,
 }
 
@@ -30,8 +32,8 @@ impl Sample {
         if scope["cwd"].as_str() != Some(cwd) || path.contains('\0') || !Path::new(path).is_absolute() {
             return None;
         }
-        let lines = summaries(queue);
-        let identities = lines.as_ref().and_then(|_| row_identities(queue));
+        let mut lines = summaries(queue);
+        let identities = lines.as_mut().and_then(|lines| row_identities(queue, lines));
         Some(Self { backend: source.backend, path: path.to_owned(), revision: source.revision,
             lines, identities })
     }
@@ -49,6 +51,11 @@ impl QueueProjection {
     pub(super) fn row_identity(&self, path: &str, backend: &str, index: usize) -> Option<(u64, &str)> {
         let sample = self.latest.as_ref().filter(|sample| sample.belongs(path, backend))?;
         Some((sample.revision, sample.identities.as_ref()?.rows.get(index)?.as_deref()?))
+    }
+
+    pub(super) fn image_rows(&self, path: &str, backend: &str) -> &[(usize, usize)] {
+        self.latest.as_ref().filter(|s| s.belongs(path, backend))
+            .and_then(|s| s.identities.as_ref()).map_or(&[], |ids| &ids.images)
     }
 
     // Missing/ambiguous local IDs leave absence unknown.
@@ -141,7 +148,7 @@ pub(super) fn summaries(queue: &Value) -> Option<Vec<String>> {
     Some(lines)
 }
 
-fn row_identities(queue: &Value) -> Option<RowIdentities> {
+fn row_identities(queue: &Value, lines: &mut [String]) -> Option<RowIdentities> {
     let steering = queue["steering"].as_array()?;
     let follow_up = queue["followUp"].as_array()?;
     let native = usize::try_from(queue["nativeFollowUpCount"].as_u64()?).ok()?;
@@ -155,14 +162,22 @@ fn row_identities(queue: &Value) -> Option<RowIdentities> {
         if let Some(id) = id { *counts.entry(id).or_insert(0usize) += 1; }
         id
     }).collect();
+    let image_counts = queue["followUpImageCounts"].as_array().filter(|v| v.len() == follow_up.len());
     let mut rows = vec![None; steering.len() + native];
+    let mut images = Vec::new();
     let mut complete = true;
-    for id in ids {
+    for (index, id) in ids.into_iter().enumerate() {
         let unique = id.filter(|id| counts.get(id) == Some(&1));
         complete &= unique.is_some();
+        if unique.is_some() && let Some(count) = image_counts.and_then(|v| v[native + index].as_u64())
+            && count > 0 {
+            // Leave image-only messages captionless; a literal placeholder typed by the user stays intact.
+            if follow_up[native + index].as_str()?.trim().is_empty() { lines[rows.len()].clear(); }
+            images.push((rows.len(), count as usize));
+        }
         rows.push(unique.map(str::to_owned));
     }
-    Some(RowIdentities { rows, complete })
+    Some(RowIdentities { rows, images, complete })
 }
 
 fn summary(text: &str) -> String {
@@ -203,6 +218,16 @@ mod tests {
     }
 
     #[test]
+    fn only_verified_image_rows_can_skip_the_empty_summary() {
+        let mut queue = event("a", 1, &["", "", "图文", "（图像消息）"]);
+        queue["followUpRunIds"] = json!([null, "a", "b", "c"]);
+        queue["followUpImageCounts"] = json!([1, 2, 1, 1]);
+        let sample = Sample::parse(&queue, "/work").unwrap();
+        assert_eq!(sample.lines.unwrap(), ["（无文字）", "", "图文", "（图像消息）"]);
+        assert_eq!(sample.identities.unwrap().images, [(1, 2), (2, 1), (3, 1)]);
+    }
+
+    #[test]
     fn row_identity_preserves_display_offsets_and_rejects_ambiguous_ids() {
         let mut projection = QueueProjection::default();
         let target = target();
@@ -211,7 +236,9 @@ mod tests {
         queue["steering"] = json!(["same"]);
         queue["nativeFollowUpCount"] = json!(1);
         queue["followUpRunIds"] = json!([null, "first", "dup", "dup", null, "last"]);
+        queue["followUpImageCounts"] = json!([1, 2, 1, 1, 1, 3]);
         assert!(projection.observe_event(&target, Some("a"), false, false, &queue));
+        assert_eq!(projection.image_rows(path, "a"), [(2, 2), (6, 3)]);
         let row = |index| projection.row_identity(path, "a", index);
         assert_eq!((0..8).map(row).collect::<Vec<_>>(),
             vec![None, None, Some((1, "first")), None, None, None, Some((1, "last")), None]);

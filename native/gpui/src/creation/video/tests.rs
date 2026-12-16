@@ -21,6 +21,7 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
     struct Plates {
         full: std::cell::RefCell<Vec<Bounds<Pixels>>>,
         visible: std::cell::RefCell<Vec<Bounds<Pixels>>>,
+        generate: Cell<Option<Bounds<Pixels>>>,
     }
     impl gpui::Global for Plates {}
     #[derive(Default)]
@@ -34,6 +35,9 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
         cx.set_global(ReviewButtons::default());
         cx.set_global(style::PanelGlass {
             regular: |radius, _| gpui::canvas(move |rect, window, cx| {
+                if radius == 20. && rect.size.height == px(40.) && rect.size.width == px(96.) {
+                    cx.global::<Plates>().generate.set(Some(rect));
+                }
                 if radius == 16. {
                     let plates = cx.global::<Plates>();
                     plates.full.borrow_mut().push(rect);
@@ -74,6 +78,41 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
             }).unwrap();
             let win = AnyWindowHandle::from(win);
             let panel = view.unwrap();
+            if width == 1260. && height == 1100. {
+                let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let sink = requests.clone();
+                let _sub = cx.subscribe(&panel, move |_, r: &BusinessRequest, _| sink.borrow_mut().push(r.clone()));
+                let prompt = win.update(cx, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let prompt = panel.read(cx).bodies["image.prompt"].clone();
+                    prompt.update(cx, |s, cx| s.set_value("落日", window, cx));
+                    panel.update(cx, |p, _| p.form["image"]["assetIds"] = json!(["image"]));
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let position = cx.global::<Plates>().generate.get().unwrap().center();
+                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                        position, button: MouseButton::Left, click_count: 1, ..Default::default()
+                    }), cx);
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                        position, button: MouseButton::Left, click_count: 1, ..Default::default()
+                    }), cx);
+                    prompt
+                }).unwrap();
+                let req = requests.borrow_mut().pop().unwrap();
+                assert!(requests.borrow().is_empty());
+                assert_eq!(req.params["operation"], "generate.confirm");
+                assert_eq!(req.params["args"], json!({"projectId":"p", "revision":1, "image":{
+                    "kind":"image","provider":"codex","prompt":"落日","assetIds":["image"],"entities":[],
+                    "size":"auto","quality":"auto","model":"gpt-image-2"}}));
+                assert!(!panel.read(cx).ready() && !panel.read(cx).jobs_visible());
+                panel.update(cx, |p, cx| p.receive(&Response { connection_epoch:1, ticket:req.ticket,
+                    id:req.ticket, method:req.method, result:Ok(json!({"payload":{"imageOutputId":"new"}})) }, cx));
+                assert!(panel.read(cx).ready() && !panel.read(cx).jobs_visible());
+                assert_eq!(panel.read(cx).selected, "new");
+                assert_eq!(panel.read(cx).bodies["image.prompt"], prompt);
+                panel.update(cx, |p, _| p.select(""));
+            }
             win.update(cx, |_, window, cx| {
                 let measure = |window: &mut Window, cx: &mut App| {
                     cx.global::<Plates>().full.borrow_mut().clear();
@@ -87,6 +126,26 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                     assert!(plates.iter().all(|r| r.right() <= px(width) && r.left() >= px(0.)), "{plates:?}");
                     plates
                 };
+                let press = |key, window: &mut Window, cx: &mut App| {
+                    window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false,
+                    }), cx);
+                };
+                let down = |position, count, window: &mut Window, cx: &mut App| {
+                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left, position, click_count: count, ..Default::default()
+                    }), cx);
+                };
+                let up = |position, window: &mut Window, cx: &mut App| {
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left, position, click_count: 1, ..Default::default()
+                    }), cx);
+                };
+                let drag = |position, window: &mut Window, cx: &mut App| {
+                    window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position, pressed_button: Some(MouseButton::Left), ..Default::default()
+                    }), cx);
+                };
                 let empty = draw(window, cx);
                 let [editor, canvas] = empty[..] else { panic!("{empty:?}") };
                 let prompt = panel.read(cx).bodies["image.prompt"].clone();
@@ -97,19 +156,63 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                     window.dispatch_event(PlatformInput::FileDrop(gpui::FileDropEvent::Entered { position, paths: paths.clone() }), cx);
                     window.dispatch_event(PlatformInput::FileDrop(gpui::FileDropEvent::Submit { position }), cx);
                     let dropped = panel.update(cx, |p, _| p.import.take());
-                    assert!(matches!(dropped, Some(AssetImport::Selected(files)) if files == paths.paths()));
+                    assert!(matches!(dropped, Some(AssetImport::Selected(files, Some(folder))) if files == paths.paths() && folder == "image"));
                 } else { assert!(canvas.top() > editor.bottom() && canvas.size.width == editor.size.width, "{empty:?}"); }
-                panel.update(cx, |p, _| p.data["project"]["assets"] = json!([{"kind":"image","name":"海","id":"image"}]));
+                panel.update(cx, |p, _| p.data["project"]["assets"] = json!([{"kind":"image","name":"海","id":"image","folderId":"image","links":["video:s"]}]));
                 let plates = draw(window, cx);
                 let [editor, stage, gallery] = plates[..] else { panic!("{plates:?}") };
                 assert!(gallery.top() > stage.bottom() && gallery.left() == stage.left(), "{plates:?}");
                 if width > 800. {
                     assert!(stage.left() > editor.right() && stage.size.width > editor.size.width, "{plates:?}");
                 } else { assert!(stage.top() > editor.bottom(), "{plates:?}"); }
+
+                let across = point(stage.center().x, (stage.bottom() + gallery.top()) * 0.5);
+                let taller_gallery = across - point(px(0.), px(24.));
+                down(across, 1, window, cx);
+                drag(taller_gallery, window, cx);
+                let resized = draw(window, cx);
+                assert_eq!(resized[1].bottom(), stage.bottom() - px(24.), "{resized:?}");
+                assert_eq!(resized[2].bottom(), gallery.bottom());
+                up(taller_gallery, window, cx);
+                assert_eq!(draw(window, cx), resized);
+                down(taller_gallery, 2, window, cx);
+                up(taller_gallery, window, cx);
+                assert_eq!(draw(window, cx), plates);
+
+                let title = |r: Bounds<Pixels>| r.origin + point(px(52.), px(30.));
+                if width > 800. {
+                    let seam = point((editor.right() + stage.left()) * 0.5, editor.center().y);
+                    down(seam, 1, window, cx);
+                    let wider = seam + point(px(48.), px(0.));
+                    up(wider, window, cx);
+                    let wider_plates = draw(window, cx);
+                    assert_eq!(wider_plates[0].right(), editor.right() + px(48.));
+                    assert_eq!(wider_plates[2].left(), stage.left() + px(48.));
+                    down(wider, 2, window, cx);
+                    up(wider, window, cx);
+                    assert_eq!(draw(window, cx), plates);
+
+                    // A cross-panel release re-splits the destination even without an intermediate move.
+                    down(title(gallery), 1, window, cx);
+                    up(point(stage.right() - px(10.), stage.center().y), window, cx);
+                    let columns = draw(window, cx);
+                    assert!(columns[0].right() < columns[1].left() && columns[1].right() < columns[2].left(), "{columns:?}");
+                    assert_eq!(columns[2].top(), columns[0].top());
+                    panel.update(cx, |p, _| p.image_desk.reset());
+                    assert_eq!(draw(window, cx), plates);
+                }
+                for cancel in [true, false] {
+                    down(title(editor), 1, window, cx);
+                    drag(stage.center(), window, cx);
+                    assert_eq!(draw(window, cx), plates);
+                    if cancel { press("escape", window, cx); }
+                    up(stage.center(), window, cx);
+                    assert_eq!(draw(window, cx), if cancel { [editor, stage, gallery] } else { [stage, editor, gallery] });
+                }
                 panel.update(cx, |p, _| p.show_jobs(true));
                 draw(window, cx);
                 panel.update(cx, |p, _| p.show_jobs(false));
-                draw(window, cx);
+                assert_eq!(draw(window, cx), [stage, editor, gallery]);
                 assert_eq!(panel.read(cx).bodies["image.prompt"], prompt);
 
                 panel.update(cx, |p, _| { p.clear_form(); p.page = CreationPage::Video; });
@@ -165,7 +268,7 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
 
                 panel.update(cx, |p, _| {
                     p.video.desk.tool = layout::Tool::Edit;
-                    let source = json!({"id":"shot","name":"雨夜","kind":"video","duration":10.,"audioStreams":1});
+                    let source = json!({"id":"shot","name":"雨夜","kind":"video","folderId":"video:s","duration":10.,"audioStreams":1});
                     list(&mut p.data["project"], "assets").push(source.clone());
                     let seq = &mut p.data["project"]["sequences"][0];
                     seq["tracks"] = Value::Array((0..15)
@@ -204,11 +307,6 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                 assert!(panel.read(cx).video.scrub.is_none());
                 assert_eq!(panel.read(cx).video.cursor, 2400);
                 assert!(panel.read(cx).video.timeline.offset().x < px(0.));
-                let press = |key, window: &mut Window, cx: &mut App| {
-                    window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
-                        keystroke: Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false,
-                    }), cx);
-                };
                 for key in ["o", "home", "i", "space"] { press(key, window, cx); }
                 assert_eq!(panel.read(cx).monitor_marks(), &json!({"in":0,"out":2400}));
                 assert_eq!(panel.read(cx).video.cursor, 0);
@@ -226,16 +324,6 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                 let (monitor, timeline) = if width > 800. { (1, 3) } else { (0, 1) };
                 let grip = point(stationary[timeline].center().x,
                     (stationary[monitor].bottom() + stationary[timeline].top()) * 0.5);
-                let down = |position, count, window: &mut Window, cx: &mut App| {
-                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Left, position, click_count: count, ..Default::default()
-                    }), cx);
-                };
-                let up = |position, window: &mut Window, cx: &mut App| {
-                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left, position, click_count: 1, ..Default::default()
-                    }), cx);
-                };
                 cx.set_global(motion::TestForeground);
                 if width == 1260. && height == 1100. {
                     panel.update(cx, |p, _| p.video.desk.timeline = Some(timeline::Controls::Generate));
@@ -264,9 +352,7 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                 for cancel in [true, false] {
                     down(grip, 1, window, cx);
                     let position = grip - point(px(70.), px(48.));
-                    window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                        position, pressed_button: Some(MouseButton::Left), ..Default::default()
-                    }), cx);
+                    drag(position, window, cx);
                     let resized = draw(window, cx);
                     let delta = tracks.bounds().size.height - aperture.size.height;
                     assert!((delta - px(48.)).abs() <= px(1.), "{stationary:?} -> {resized:?}");
@@ -335,8 +421,13 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                 let viewport = tracks.bounds();
                 press("space", window, cx);
                 assert!(panel.read(cx).video.playback.playing());
+                assert_eq!(panel.read(cx).video.playback.requested_start(), Some(150));
                 draw(window, cx);
                 assert!(panel.read(cx).video.playback.playing());
+                click(play, window, cx);
+                assert!(!panel.read(cx).video.playback.playing());
+                click(play, window, cx);
+                assert_eq!(panel.read(cx).video.playback.requested_start(), Some(150));
                 press("space", window, cx);
                 assert!(!panel.read(cx).video.playback.playing());
                 assert_eq!(tracks.bounds(), viewport);
@@ -353,14 +444,6 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                 assert_eq!(tracks.offset().y, -tracks.max_offset().y);
                 let needle = lanes.offset().x + px(2100. * 48. / 30.);
                 assert!(needle >= px(0.) && needle < lanes.bounds().size.width);
-                // Opening at the end of a long catalog mounts the last rows, never all the cards.
-                panel.update(cx, |p, _| {
-                    let list = list(&mut p.data["project"], "sequences");
-                    let current = list.pop().unwrap();
-                    list.extend((0..2000).map(|i| json!({"id": format!("id-{i}"), "name":format!("Vid {i}"),
-                        "fps":24, "fpsDen":1, "width":640, "height":360, "tracks":[]})));
-                    list.push(current);
-                });
                 let open = |window: &mut Window, cx: &mut App| {
                     panel.update(cx, |p, cx| p.open_catalog(cx.focus_handle(), window, cx));
                     cx.global::<Cards>().0.borrow_mut().clear();
@@ -374,6 +457,29 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                     draw(window, cx);
                     cx.global::<Cards>().0.take()
                 };
+                // The two-video popup grows from 500 × 316 to 1000 × 632, including its header.
+                let entry = |i| json!({"id":format!("id-{i}"), "name":format!("Vid {i}"),
+                    "fps":24, "fpsDen":1, "width":640, "height":360, "tracks":[]});
+                panel.update(cx, |p, _| list(&mut p.data["project"], "sequences").insert(0, entry(0)));
+                let pair = open(window, cx);
+                assert_eq!(pair.len(), 2);
+                if width > 1000. {
+                    assert_eq!(pair[1].right() - pair[0].left(), px(1000. - 32.));
+                    assert_eq!(pair[0].size.height, px(500.));
+                    assert_eq!(pair[0].top(), pair[1].top());
+                } else {
+                    assert!(pair[0].bottom() < pair[1].top());
+                }
+                assert!(pair.iter().all(|r| r.top() >= px(0.) && r.bottom() <= px(height)), "{pair:?}");
+                press("escape", window, cx);
+
+                // Opening at the end of a long catalog mounts the last rows, never all the cards.
+                panel.update(cx, |p, _| {
+                    let list = list(&mut p.data["project"], "sequences");
+                    let current = list.pop().unwrap();
+                    list.extend((1..2000).map(entry));
+                    list.push(current);
+                });
                 let cards = open(window, cx);
                 assert!(!cards.is_empty() && cards.len() <= 16, "{cards:?}");
                 assert!(cards.iter().all(|b| b.left() >= px(0.) && b.right() <= px(width)), "{cards:?}");
@@ -735,7 +841,8 @@ fn timeline_menus(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx:
         p.video.asset.clear();
         p.form["videoClips"] = Value::Null;
         let project = &mut p.data["project"];
-        list(project, "assets").push(json!({"kind":"audio","id":"song","name":"音乐","duration":4}));
+        list(project, "assets").push(json!({"kind":"audio","id":"song","name":"音乐","duration":4,"folderId":"video:s"}));
+        list(project, "assets").push(json!({"kind":"audio","id":"other","name":"别处","folderId":"video:elsewhere"}));
         let seq = &mut project["sequences"][0];
         seq["tracks"] = json!([new_track("video", 0, 0), new_track("audio", 0, 0)]);
         p.video.track = id(&seq["tracks"][0]).to_owned();

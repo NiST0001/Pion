@@ -12,6 +12,7 @@ default = ["creation"]
 creation = []
 
 [dependencies]
+oneiron-files = { path = "../files" }
 pion-ui = { path = "../ui" }
 pion-raytrace-lab = { path = "../raytrace" }
 # GPUI owns the development window, input/IME and the shared GPU frame.

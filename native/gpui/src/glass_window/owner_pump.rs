@@ -43,7 +43,7 @@ pub(super) fn start(
                 // The adopted page and backend selection own the picker lifetime.
                 let model_visible = visible && this.context_page.is_none() && !this.sidebar_child_open();
                 let history_visible = model_visible && !chat_requested;
-                let sessions_visible = window.is_visible() && !this.full_page() && !this.dock.home()
+                let sessions_visible = window.is_visible() && !this.full_page() && !this.dock.home() && !this.dock.creation_only()
                     && this.sidebar.read(cx).show_sessions();
                 let media_visible = this.backend_media_visible(window, cx);
                 let clipboard_visible = this.clipboard_surface_visible(window, cx) && !this.workbench_child_open(cx);
@@ -89,7 +89,7 @@ pub(super) fn start(
                 backend.retire_history_bottom(bottom_allowed, &this.content, cx);
                 let (keep, changed) = backend.poll(submitted, history_visible, model_visible, history_input_allowed, catalog_input_allowed, sessions_visible, tool_images_visible, media_visible, references_allowed, clipboard_visible, &this.content, window, cx);
                 backend.sync_workbench(workbench_presented, cx);
-                let renamed = std::mem::take(&mut backend.project_picker.rename_done);
+                let project_done = std::mem::take(&mut backend.project_picker.action_done);
                 let created = backend.project_picker.created.take();
                 let destination_committed = backend.take_workbench_destination_committed();
                 if destination_committed && this.context_page.is_some() {
@@ -98,7 +98,7 @@ pub(super) fn start(
                     this.sync_workbench(window, cx);
                     cx.notify();
                 }
-                if renamed { this.finish_project_rename(window, cx); }
+                if project_done { this.finish_project_action(window, cx); }
                 if let Some(intent) = created { this.finish_sidebar_create(&intent, window, cx); }
                 this.take_command_pane(history_input_allowed, window, cx);
                 let menu_exposed = menu_exposed && this.session_menu_exposed(window, cx);

@@ -25,6 +25,7 @@ impl Page {
             Self::Tab(tab) => match tab {
                 TabId::Projects | TabId::Tasks => 3, TabId::Memory => 4, TabId::Status => 5,
                 TabId::Review => 6, TabId::Terminal => 7, TabId::GitTree => 8, TabId::Chat => 2,
+                TabId::Creation(page) => Self::Creation(page).order(),
             },
             Self::Creation(page) => 3 + page as usize,
             Self::Settings(section) => 32 + section,

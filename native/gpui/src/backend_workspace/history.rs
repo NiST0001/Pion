@@ -157,9 +157,12 @@ impl HistoryNavigation {
                 old.index.landmarks.iter().map(|m| &m.entry_id).eq(index.landmarks.iter().map(|m| &m.entry_id))).map_or(ticket, |old| old.display_ticket);
             *cache = Some(RailIndex { ticket, display_ticket, index: Arc::new(index.clone()) });
         }
-        let active = self.active.as_ref().filter(|(t, _)| *t == ticket)
-            .map_or(history_rail::ActiveEntry::Pending, |(_, active)| active.clone());
-        let busy = browser.pending() && !browser.is_complete_mode();
+        let awaiting_window = browser.awaiting_window_confirmation();
+        let active = if awaiting_window { history_rail::ActiveEntry::SourcePending } else {
+            self.active.as_ref().filter(|(t, _)| *t == ticket)
+                .map_or(history_rail::ActiveEntry::Pending, |(_, active)| active.clone())
+        };
+        let busy = awaiting_window || (browser.pending() && !browser.is_complete_mode());
         let RailIndex { ticket, display_ticket, index } = cache.as_ref()?;
         Some(history_rail::Projection { selection, ticket: *ticket, display_ticket: *display_ticket,
             index: index.clone(), active, busy, jump: self.jump.clone() })

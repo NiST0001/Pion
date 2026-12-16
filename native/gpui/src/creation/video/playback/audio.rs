@@ -120,6 +120,14 @@ impl Drop for Audio {
     }
 }
 
+pub(super) async fn listen<F: Future>(file: &str, output: &Visit, wait: impl Fn() -> F) -> Result<(), String> {
+    let retained = output.lock().unwrap().retained.clone();
+    let mut audio = Audio::start(&mut audio_command(file, 0., None), retained)?;
+    let start = Instant::now();
+    while !output.lock().unwrap().stop && audio.poll(start.elapsed())? { wait().await; }
+    Ok(())
+}
+
 pub(super) struct Transport {
     position: f64,
     previous: Duration,
@@ -218,7 +226,7 @@ mod tests {
     #[test]
     #[ignore = "requires local ffmpeg and ffplay with SDL dummy drivers"]
     fn creation_monitor_local_live_mix_resumes_on_the_timeline_and_stops_at_the_out_point() {
-        let input = CompositeInput { sources: vec![], decoders: vec![], graph: "sine=d=4[a];sine=f=660:d=4[b];[a][b]amix=inputs=2".into() };
+        let input = CompositeInput { sources: vec![], decoders: vec![], seeks: vec![], graph: "sine=d=4[a];sine=f=660:d=4[b];[a][b]amix=inputs=2".into() };
         let mut bus = Transport::new(1.25, Duration::ZERO, Retained::default());
         let began = Instant::now();
         let tick = |bus: &mut Transport, sound, until| {

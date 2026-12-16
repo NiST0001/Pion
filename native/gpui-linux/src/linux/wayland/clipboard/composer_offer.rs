@@ -4,7 +4,7 @@ use gpui::KeyDownEvent;
 use std::{cell::RefCell, future::Future, os::fd::AsFd, path::PathBuf, pin::Pin};
 use wayland_client::Proxy;
 
-const COPIED_FILES: &str = "x-special/gnome-copied-files";
+pub(in crate::linux::wayland) const COPIED_FILES: &str = "x-special/gnome-copied-files";
 const MATE_COPIED_FILES: &str = "x-special/mate-copied-files";
 
 pub enum ComposerPaste {
@@ -60,6 +60,22 @@ pub(in crate::linux::wayland) fn dispatch_clipboard_key(
 }
 
 impl Clipboard {
+    // Picker menu and keyboard paste share the offer and its retirement signal.
+    pub(in crate::linux::wayland) fn read_file_offer(&self) -> Option<impl Future<Output = Option<ClipboardItem>> + use<>> {
+        let offer = self.current_offer.clone()?;
+        if offer.has_mime_type(&self.self_mime) { return None; }
+        let mime = [COPIED_FILES, MATE_COPIED_FILES, FILE_LIST_MIME_TYPE].into_iter().find(|m| offer.has_mime_type(m))?;
+        let retired = self.composer_offer_epoch.1.clone();
+        Some(async move {
+            let bytes = read_offer(&offer, &retired, mime).await?;
+            let paths = local_file_list(&bytes, mime != FILE_LIST_MIME_TYPE)?;
+            let mut item = ClipboardItem::new_string_with_metadata(String::new(),
+                if mime != FILE_LIST_MIME_TYPE && bytes.starts_with(b"cut\n") { "cut" } else { "copy" }.into());
+            item.entries.push(ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths.into_iter().collect())));
+            Some(item)
+        })
+    }
+
     pub(in crate::linux::wayland) fn request_composer_paste(&self, rich: bool) -> ComposerPasteTask {
         let offer = self.current_offer.clone();
         let local_text = offer.as_ref().filter(|offer| offer.has_mime_type(&self.self_mime))

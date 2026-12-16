@@ -2,7 +2,7 @@
 use super::Workspace;
 use crate::{
     backend_chat::QueueEditRecovery,
-    backend_interactions::{QueueButtons, QueueDetail, QueueOperation, WorkspaceAction, WorkspaceRequest, queue_status},
+    backend_interactions::{QueueButtons, QueueDetail, QueueOperation, QueueRow, WorkspaceAction, WorkspaceRequest, queue_status},
     composer_view::MainView,
 };
 use gpui::{App, Entity, Window};
@@ -327,7 +327,7 @@ impl Workspace {
             } else {
                 chat.queue_row_is_local(index).then(QueueButtons::default)
             };
-            (line.into(), buttons)
+            QueueRow { line: line.into(), buttons, images: self.queue_thumbnails.images(chat, index).to_vec() }
         }).collect();
 
         let notice = self.queue_error.or_else(|| self.chat.queue_edit_notice()).or_else(|| self.chat.queue_remove_notice());

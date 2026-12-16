@@ -12,6 +12,8 @@ pub(crate) struct CompositeInput {
     pub sources: Vec<PathBuf>,
     #[serde(default)]
     pub decoders: Vec<Option<String>>,
+    #[serde(default)]
+    pub seeks: Vec<Option<f64>>,
     pub graph: String,
 }
 #[cfg(feature = "creation")]
@@ -19,8 +21,13 @@ impl CompositeInput {
     pub(crate) fn command(&self, ffmpeg: &Path, tail: &str) -> Command {
         let mut command = ffmpeg_command(ffmpeg);
         command.args(["-filter_complex_threads", "1"]);
+        // Keep the original media clock and keyframe preroll. The graph samples on the sequence grid.
+        if !self.seeks.is_empty() { command.args(["-copyts", "-start_at_zero"]); }
         for (index, source) in self.sources.iter().enumerate() {
             command.args(["-threads", "1", "-protocol_whitelist", "file"]);
+            if let Some(Some(t)) = self.seeks.get(index) && *t > 0. {
+                command.args(["-noaccurate_seek", "-ss"]).arg(format!("{t:.6}"));
+            }
             if let Some(Some(decoder)) = self.decoders.get(index) { command.args(["-c:v", decoder]); }
             file_input(&mut command, source);
         }
@@ -408,7 +415,7 @@ mod tests {
     fn creation_monitor_local_composite_preserves_pts_pixels_and_close() {
         use std::time::Instant;
         let input = CompositeInput {
-            sources: vec![], decoders: vec![],
+            sources: vec![], decoders: vec![], seeks: vec![],
             graph: "color=red:s=16x8:r=4:d=1[base];color=blue:s=8x8:r=4:d=1[patch];\
                 [base][patch]overlay=enable='gte(t,0.5)',setpts=N,format=rgba".into(),
         };

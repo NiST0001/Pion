@@ -116,10 +116,13 @@ it.runIf(hasFFmpeg)('切台用一条同步画面带和原混音，三路共用�
   expect(open).toEqual(original)
   expect(bank).toMatchObject({ width: 64, height: 144, viewHeight: 48, audio: program.audio })
   expect(bank.video.sources).toEqual([join(root, movie)])
+  // At frame 6 camera B is on source frame 12; the switcher also needs A at frame 4.
+  expect(livePlan(open, 'master', undefined, 6).video.seeks).toEqual([11 / 24])
+  expect(livePlan(open, 'master', 'take', 6).video.seeks).toEqual([3 / 24])
   expect(() => livePlan(open, 'master', 'gone')).toThrow('机位')
   const stream = async (plan: typeof bank) => (await media('-i', movie, '-filter_complex',
-    `${plan.video.graph},trim=start_frame=1[out]`, '-map', '[out]', '-fps_mode', 'passthrough', '-pix_fmt', 'rgba', '-f', 'rawvideo', '-')).stdout
-  const strip = await stream(bank), saved = await stream(program)
+    `${plan.video.graph}[out]`, '-map', '[out]', '-fps_mode', 'passthrough', '-pix_fmt', 'rgba', '-f', 'rawvideo', '-')).stdout
+  const strip = await stream(livePlan(open, 'master', 'take', 1)), saved = await stream(livePlan(open, 'master', undefined, 1))
   const bytes = 64 * 48 * 4
   expect(strip.length).toBe(7 * bytes * 3)
   for (let n = 0; n < 7; n++) {
@@ -148,6 +151,15 @@ it.runIf(hasFFmpeg)('独立管道从指定帧播放，变速、调色、字幕�
   expect([...stderr.toString().matchAll(/\bn:\s*\d+\s+pts:\s*(\d+)/g)].map(m => Number(m[1]))).toEqual([3, 4, 5, 6, 7])
   const stride = 64 * 48 * 4
   expect(frames).toHaveLength(5 * stride)
+  // Starting the canvas at the playhead must match a linear decode, including timed captions.
+  const seek = livePlan(open, 's', undefined, 3)
+  expect(seek.video.graph).toContain('trim=end_frame=5,setpts=PTS+3[v0]')
+  expect(seek.audio).toEqual(audio)
+  expect(seek.video.seeks).toBeUndefined() // The reverse half of this shot still needs source frame zero.
+  const resumed = await media('-v', 'info', ...pipe(seek.video, 'showinfo'),
+    '-fps_mode', 'passthrough', '-pix_fmt', 'rgba', '-f', 'rawvideo', '-')
+  expect(resumed.stderr.toString()).toMatch(/\bn:\s*0\s+pts:\s*3\b/)
+  expect(resumed.stdout.equals(frames)).toBe(true)
   const hues = (bytes: Buffer) => [0, 1, 2, 3, 4].map(n => bytes[n * stride] > 200 ? 'R' : 'G').join('')
   expect(hues(frames)).toBe('GRRRG')
   const still = await renderPreview(open, 's', 4)

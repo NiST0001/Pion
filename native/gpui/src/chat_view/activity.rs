@@ -54,7 +54,7 @@ impl ChatView {
         let detail = spare.clamp(0., 288.);
         // The same inner clearance and layout prefix are used below. A
         // clipped first card can still take input over its visible pixels.
-        if window.pixel_snap(px((detail - CAP_CLEARANCE).max(0.))).as_f32() > PickerSurface::first_control_top(window) {
+        if window.pixel_snap(px((detail - CAP_CLEARANCE).max(0.))).as_f32() > CommandDrawer::first_picker_control_top(window) {
             detail
         } else { 0. }
     }
@@ -114,7 +114,7 @@ impl ChatView {
     }
 
     pub(crate) fn activity_drawer_current(&mut self, generation: u64) -> bool {
-        self.activity_generation == generation && self.backend.is_some()
+        self.activity_generation == generation && self.backend.is_some() && !self.queue_selected()
             && self.view().disclosure.open && self.view().disclosure.amount == 1.
     }
 
@@ -183,30 +183,20 @@ impl ChatView {
     }
 
     pub(crate) fn toggle_queue(&mut self) {
-        let immediate = self.status_immediate;
-        let view = self.view();
-        view.detail_requested = !(view.detail_page == DetailPage::Queue && view.detail_requested);
-        view.detail_page = if view.detail_requested { DetailPage::Queue } else { DetailPage::Auto };
-        view.slash_detail = false;
-        view.disclosure.set_open(view.detail_requested, immediate);
-        view.detail.set_offset(gpui::point(px(0.), px(0.)));
-        self.activity_generation = self.activity_generation.wrapping_add(1);
-        self.suspend_status();
+        self.set_detail(if self.queue_selected() { DetailPage::Auto } else { DetailPage::Queue });
     }
 
-    pub fn toggle_detail(&mut self) { self.set_detail(false); }
+    pub fn toggle_detail(&mut self) { self.set_detail(DetailPage::Auto); }
 
-    /// An explicit activity choice takes the shared slot without consuming
-    /// pending commands. The chevron retains its usual toggle behavior.
-    pub(crate) fn set_detail(&mut self, show_activity: bool) {
+    /// Explicit pages keep the drawer open. The chevron toggles it without
+    /// replacing the visible content during the vertical closing animation.
+    pub(crate) fn set_detail(&mut self, page: DetailPage) {
         self.activity_generation = self.activity_generation.wrapping_add(1);
         let immediate = self.status_immediate;
         let view = self.view();
         let fresh = !view.disclosure.open && view.disclosure.amount == 0.;
-        view.detail_requested = show_activity || !view.disclosure.open;
-        if view.detail_requested {
-            view.detail_page = if show_activity { DetailPage::Activity } else { DetailPage::Auto };
-        }
+        view.detail_requested = page != DetailPage::Auto || !view.detail_requested;
+        if view.detail_requested { view.detail_page = page; }
         view.slash_detail = false;
         view.disclosure.set_open(view.detail_requested, immediate);
         if fresh { view.selected_record = None; }

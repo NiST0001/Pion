@@ -38,7 +38,6 @@ fn opened() -> (TerminalModel, Recording, Size) {
     wire.drive(&mut terminal, true, Some((CWD, size)));
     assert_eq!(wire.last("snapshot", json!({})), 0);
     assert!(wire.reply(&mut terminal, 0, 42, json!({"kind":"snapshot", "available":true,"terminals":[]})));
-    terminal.request_open(CWD, size);
     wire.drive(&mut terminal, true, Some((CWD, size)));
     assert_eq!(wire.last("open", json!({"cwd":CWD,"cols":80,"rows":24})), 1);
     assert!(wire.reply(&mut terminal, 1, 42, json!({"kind":"opened","terminal":{
@@ -48,11 +47,11 @@ fn opened() -> (TerminalModel, Recording, Size) {
 }
 
 #[test]
-fn recording_interactive_mode_and_undispatched_scope_gate() {
+fn auto_open_waits_for_a_visible_measured_worktree_and_consumes_failures_once() {
     let mut terminal = TerminalModel::new(42, false);
     let mut wire = Recording::default();
     let size = Size::bounded(80, 24);
-    terminal.request_open(CWD, size);
+    terminal.enter();
     wire.drive(&mut terminal, true, Some((CWD, size)));
     assert!(wire.0.is_empty());
 
@@ -61,22 +60,46 @@ fn recording_interactive_mode_and_undispatched_scope_gate() {
     assert!(wire.0.is_empty());
     wire.drive(&mut terminal, true, Some((CWD, size)));
     assert!(wire.reply(&mut terminal, 0, 42, json!({"kind":"snapshot","available":true,"terminals":[]})));
-    terminal.request_open(CWD, size);
+    wire.drive(&mut terminal, true, None);
     terminal.retire_input();
-    wire.drive(&mut terminal, true, Some((OTHER, size)));
-    wire.drive(&mut terminal, true, Some((CWD, size)));
+    wire.drive(&mut terminal, false, None);
     assert_eq!(wire.0.len(), 1);
+    wire.drive(&mut terminal, true, Some((OTHER, size)));
+    assert_eq!(wire.last("open", json!({"cwd":OTHER,"cols":80,"rows":24})), 1);
+    wire.drive(&mut terminal, true, Some((OTHER, size)));
+    assert_eq!(wire.0.len(), 2);
+    wire.reply(&mut terminal, 1, 42, json!({"kind":"failed"}));
+    wire.drive(&mut terminal, true, None);
+    wire.drive(&mut terminal, true, Some((OTHER, size)));
+    assert_eq!(wire.0.len(), 2);
+    assert_eq!(terminal.open_error.as_deref(), Some(OTHER));
+    terminal.enter();
+    wire.drive(&mut terminal, true, Some((OTHER, size)));
+    assert_eq!(wire.last("open", json!({"cwd":OTHER,"cols":80,"rows":24})), 2);
+}
+
+#[test]
+fn tab_visits_reuse_live_shells_and_open_a_new_worktree_once() {
+    let (mut terminal, mut wire, size) = opened();
+    wire.drive(&mut terminal, false, None);
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    terminal.enter(); // Re-selecting a tab that is already visible in a split.
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    assert_eq!(wire.0.iter().filter(|r| r["operation"] == "open").count(), 1);
+    wire.drive(&mut terminal, true, Some((OTHER, size)));
+    wire.last("open", json!({"cwd":OTHER,"cols":80,"rows":24}));
+    assert!(terminal.accepts_input(CWD));
 }
 
 #[test]
 fn recording_hidden_pull_incremental_input_resize_and_real_close_receipt() {
-    let (mut terminal, mut wire, size) = opened();
+    let (mut terminal, mut wire, _) = opened();
     terminal.retire_input();
     wire.drive(&mut terminal, false, None);
     let read = wire.last("read", json!({"terminalId":"owned-a","after":0}));
     assert!(wire.reply(&mut terminal, read, 42, json!({"kind":"output","terminalId":"owned-a",
         "sequence":3,"reset":true,"lostOutput":true,"exitCode":null,"cursor":"page-1","data":"\u{1b}[31m"})));
-    wire.drive(&mut terminal, true, Some((OTHER, size)));
+    wire.drive(&mut terminal, true, None);
     let read = wire.last("read", json!({"terminalId":"owned-a","after":0,"cursor":"page-1"}));
     assert!(wire.reply(&mut terminal, read, 42, json!({"kind":"output","terminalId":"owned-a",
         "sequence":3,"reset":false,"exitCode":null,"cursor":null,"data":"A\u{1b}[6n"})));
@@ -108,7 +131,7 @@ fn recording_hidden_pull_incremental_input_resize_and_real_close_receipt() {
 }
 
 #[test]
-fn recording_natural_exit_drains_final_output_and_never_auto_reopens() {
+fn natural_exit_keeps_the_last_screen_until_the_next_visit_then_reopens() {
     let (mut terminal, mut wire, size) = opened();
     wire.drive(&mut terminal, false, None);
     let first = wire.last("read", json!({"terminalId":"owned-a","after":0}));
@@ -129,14 +152,20 @@ fn recording_natural_exit_drains_final_output_and_never_auto_reopens() {
     wire.drive(&mut terminal, true, Some((CWD, size)));
     assert_eq!(wire.0.len(), read + 1);
 
-    terminal.request_open(CWD, size);
+    wire.drive(&mut terminal, false, None);
     wire.drive(&mut terminal, true, Some((CWD, size)));
     let close = wire.last("close", json!({"terminalId":"owned-a"}));
     wire.drive(&mut terminal, true, Some((CWD, size)));
     assert_eq!(wire.0.len(), close + 1);
     assert!(wire.reply(&mut terminal, close, 42, json!({"kind":"closed","terminalId":"owned-a"})));
     wire.drive(&mut terminal, true, Some((CWD, size)));
-    wire.last("open", json!({"cwd":CWD,"cols":80,"rows":24}));
+    let reopen = wire.last("open", json!({"cwd":CWD,"cols":80,"rows":24}));
+    assert_eq!(terminal.current(CWD).unwrap().vt.grid().rows[0][1].c, 'B');
+    assert!(wire.reply(&mut terminal, reopen, 42, json!({"kind":"opened","terminal":{
+        "terminalId":"owned-b","cwd":CWD,"shell":"fixture","sequence":0,"exitCode":null
+    }})));
+    assert_eq!(terminal.sessions.len(), 1);
+    assert_eq!(terminal.current(CWD).unwrap().vt.meta.terminal_id, "owned-b");
 }
 
 #[test]
@@ -261,7 +290,7 @@ fn snapshot_recovers_on_reopen_and_accepts_more_than_legacy_session_limit() {
     let s = terminal.sessions.get_mut("owned-0").unwrap();
     s.read_failed = true;
     s.notice = Some(READ_FAILED);
-    terminal.request_open("/fixture/0", size);
+    terminal.enter();
     wire.drive(&mut terminal, true, Some(("/fixture/0", size)));
     let snapshot = wire.0.iter().rposition(|r| r["operation"] == "snapshot").unwrap();
     assert!(wire.reply(&mut terminal, snapshot, 42, json!({"kind":"snapshot","available":true,"terminals":rows})));

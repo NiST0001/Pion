@@ -3,8 +3,11 @@
 use super::{App, Entity, MainView, Method, OwnerEvent, Selection, Value, Window, Workspace};
 use pion_native_dev::{business_wire::{BusinessRequest, BusinessScope}, conversation_state::ConversationTarget, draft_persistence::new_local_id};
 use serde_json::json;
-use crate::sidebar::{CreateIntent, CreateKind, RenameTarget};
+use crate::sidebar::{CreateIntent, CreateKind, ProjectTarget};
 use std::{collections::{BTreeMap, BTreeSet}, path::Path};
+
+mod deletion;
+use deletion::DeleteReview;
 
 pub(crate) struct ProjectRow { pub cwd: String, pub name: String }
 
@@ -16,7 +19,9 @@ pub(crate) struct ProjectPicker {
     pub exposed: bool,
     pub committed: bool,
     pub created: Option<CreateIntent>,
-    pub rename_done: bool,
+    pub action_done: bool,
+    pub deletion: Option<DeleteReview>,
+    pub(super) reopen: bool,
     pub(super) layout_move: Option<BTreeMap<String, String>>,
     flight: Option<Flight>,
     // Only the tab and its captions travel. Rows, search input and actions belong to the destination.
@@ -28,6 +33,9 @@ enum Operation {
     List(u64),
     Destinations(BusinessRequest),
     Mutate(String),
+    Remove(String),
+    ReviewDeletion,
+    Delete,
     Rename { cwd: String, next_cwd: String },
     Select { source: Selection, next: Selection, retired: bool, create: Option<CreateKind> },
 }
@@ -38,7 +46,7 @@ impl ProjectPicker {
         self.composer.as_ref().filter(|scope| scope.target.as_ref().is_some_and(|t| t.session_path.is_some()))
     }
     pub(super) fn selecting(&self) -> bool {
-        self.flight.as_ref().is_some_and(|f| matches!(&f.op, Operation::Select { .. } | Operation::Rename { .. }))
+        self.flight.as_ref().is_some_and(|f| matches!(&f.op, Operation::Select { .. } | Operation::Rename { .. } | Operation::Remove(_) | Operation::Delete))
     }
 }
 
@@ -105,14 +113,19 @@ impl Workspace {
         self.project_submit(if add { Method::ProjectAdd } else { Method::ProjectRemove }, json!({"cwd":cwd}), Operation::Mutate(cwd));
     }
 
-    pub(crate) fn rename_project(&mut self, target: &RenameTarget, name: &str, content: &Entity<MainView>,
-        window: &mut Window, cx: &mut App) {
-        let Some(next_cwd) = target.destination(name) else { return; };
-        if self.workbench_destination_pending() || self.catalog_navigation_pending() || self.chat.session_selection_pending()
+    fn project_edit_ready(&mut self) -> bool {
+        if self.workbench_destination_pending() || self.sidebar_open_needs_handoff() || self.chat.session_selection_pending()
             || self.sidebar_organizer.writing() {
             self.project_picker.notice = Some("请等会话切换或侧栏修改完成后再试。");
-            return;
+            return false;
         }
+        true
+    }
+
+    pub(crate) fn rename_project(&mut self, target: &ProjectTarget, name: &str, content: &Entity<MainView>,
+        window: &mut Window, cx: &mut App) {
+        let Some(next_cwd) = target.destination(name) else { return; };
+        if !self.project_edit_ready() { return; }
         // Parked editors share the ordinary journal. Reload their text and media under
         // the new keys only after the last edit has reached that same journal.
         if self.drafts.sources().iter().any(|source| {
@@ -167,7 +180,7 @@ impl Workspace {
             self.project_picker.layout_move = Some(moved);
         }
         self.project_picker.rows = None;
-        self.project_picker.rename_done = true;
+        self.project_picker.action_done = true;
         self.refresh_project_catalog();
     }
 
@@ -264,6 +277,14 @@ impl Workspace {
                 }
             }
             Operation::Rename { cwd, next_cwd } => self.project_renamed(&cwd, &next_cwd, value, content, window, cx),
+            Operation::ReviewDeletion => {
+                self.project_picker.deletion = value.and_then(DeleteReview::read);
+                if self.project_picker.deletion.is_none() {
+                    self.project_picker.notice = Some("无法读取删除清单，请核对项目路径、工作树和会话。");
+                }
+            }
+            Operation::Delete => self.project_deleted(value, cx),
+            Operation::Remove(cwd) => self.project_unlisted(&cwd, value, cx),
             Operation::Mutate(cwd) => {
                 if value.is_some_and(|v| v["saved"] == true && v["cwd"].as_str() == Some(cwd.as_str())) {
                     self.refresh_project_catalog();

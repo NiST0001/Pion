@@ -51,16 +51,20 @@ fn row_key(tree: &Tree, query: &str, cwd: &str) -> SessionKey {
 }
 
 #[test]
-fn project_rename_uses_the_clicked_root_and_exact_git_branch() {
+fn project_menu_uses_the_clicked_root_and_exact_git_branch() {
+    use crate::sidebar::ProjectAction::*;
     let (mut catalog, organizations) = fixture();
     let mut tree = Tree::demo();
     tree.set_backend_scope(START);
     tree.set_backend_interactive(true);
     tree.set_project_catalog(&catalog, &organizations);
-    let targets = |tree: &Tree| tree.rows().iter().filter_map(|row| tree.rename_target(row))
+    let targets = |tree: &Tree| tree.rows().iter().filter_map(|row| tree.project_target(row))
         .filter(|t| t.project_cwd == MAIN).collect::<Vec<_>>();
     let actions = targets(&tree);
     assert_eq!(actions.len(), 3);
+    assert_eq!(actions[0].actions(), &[RenameProject, Remove, DeleteProject]);
+    assert_eq!(actions[1].actions(), &[RenameBranch]);
+    assert_eq!(actions[2].actions(), &[RenameBranch, DeleteBranch]);
     assert_eq!(actions[0].branch, None);
     assert_eq!(actions[1].branch.as_deref(), Some("main"));
     assert_eq!(actions[2].branch.as_deref(), Some("feature"));

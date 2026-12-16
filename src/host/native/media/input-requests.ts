@@ -2,6 +2,8 @@ import { checkDirectories, directoryProof } from '../../../main/usage-ledger-sto
 import type { AgentDomainRequest } from '../../../shared/desktop-protocol/agent'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import type { NativeTextReferencePreview } from '../../../shared/desktop-protocol/native-text-references'
+import { restoreDraftMedia } from '../conversation/draft-service'
+import type { NativeHistoryReader } from '../conversation/history-reader'
 import type { NativeAttachmentPreviewService } from './attachment-preview'
 import type { NativeAttachmentStore } from './attachments'
 import type { NativeReferenceService } from './references'
@@ -17,6 +19,7 @@ interface InputMedia {
   textReferences: NativeTextReferenceStore
   userData: string
   clipboardWindow?: string
+  getHistoryReader(): Pick<NativeHistoryReader, 'recall'>
   documentClosed(): boolean
   assertSelection(target: NativeConversationTarget): void
   canonicalTarget(target: NativeConversationTarget): NativeConversationTarget
@@ -25,7 +28,7 @@ interface InputMedia {
 /** Text and image receipts follow the same draft → saved-session handoff. */
 export function createInputMediaRequests({
   owner, attachments, attachmentPreview, references, textReferences, userData, clipboardWindow,
-  documentClosed, assertSelection, canonicalTarget
+  documentClosed, assertSelection, canonicalTarget, getHistoryReader
 }: InputMedia) {
   return async (request: InputRequest) => {
     const { target } = request.params
@@ -45,6 +48,13 @@ export function createInputMediaRequests({
         const { id } = request.params
         const [{ content }] = textReferences.snapshot(owner, [id], canonicalTarget(target), guard)
         return { id, text: content, truncated: false } satisfies NativeTextReferencePreview
+      }
+      case 'attachments.recall': {
+        guard()
+        const { entryId, target } = request.params
+        const snapshot = await getHistoryReader().recall(target, entryId, guard)
+        const media = restoreDraftMedia({ owner, attachments, textReferences }, target, snapshot, guard)
+        return { target, entryId, text: snapshot.text, ...media }
       }
       case 'attachments.preview': {
         guard()

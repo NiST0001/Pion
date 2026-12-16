@@ -73,6 +73,7 @@ import { createLiveToolSummaries } from './native/conversation/tool-summary'
 import { createNativeWorkspaceService, readCatalogWorktrees } from './native/conversation/workspace'
 import { createNativeProjectCatalog, type CatalogPublication } from './native/conversation/project-catalog'
 import { renameProject } from './native/conversation/project-rename'
+import { createProjectDeletion } from './native/conversation/project-delete'
 import { createNativeProjectPicker } from './native/conversation/project-picker'
 import { createNativeConversationService } from './native/conversation/conversation'
 import { NativeReadingStore } from './native/conversation/reading-store'
@@ -82,14 +83,14 @@ import { isNativeClipboardNonce } from '../shared/desktop-protocol/native-attach
 import { NativeReferenceService } from './native/media/references'
 import { NativeTextReferenceStore, rebindNativeInputScopes } from './native/media/text-references'
 import { createInputMediaRequests } from './native/media/input-requests'
-import { NativeAttachmentPreviewService } from './native/media/attachment-preview'
+import { deriveNativeAttachmentThumbnail, NativeAttachmentPreviewService } from './native/media/attachment-preview'
 import { NativeJpegPreviewWorker } from './native/media/jpeg-preview-worker'
 import { NativeDraftStore } from './native/conversation/draft-store'
 import { NativeRemoteResourceService } from './native/media/remote-resources'
 import { createNativeGeneratedImageService } from './native/media/generated-image-service'
 import { createNativeDraftService } from './native/conversation/draft-service'
 import { NativeSystemUrlOpener } from './native/system/system-url'
-import { createNativeQueueService } from './native/conversation/queue'
+import { createNativeQueueService, queueBridgeRequest } from './native/conversation/queue'
 import { sameTarget, type NativeConversationTarget } from '../shared/desktop-protocol/native-conversation'
 import type { ImageContent, QueuedMessageEditResult } from '../shared/types'
 import { describeAgentSdkPaths } from './agent-sdk-paths'
@@ -516,7 +517,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   const assertSelection = (target: NativeConversationTarget) => { owner.assertCurrent(); conversation.assertSelected(target) }
   const inputMedia = createInputMediaRequests({
     owner, attachments, attachmentPreview, references, textReferences, userData, clipboardWindow,
-    documentClosed, assertSelection, canonicalTarget: conversation.canonicalTarget
+    documentClosed, assertSelection, canonicalTarget: conversation.canonicalTarget, getHistoryReader
   })
   const readHistory = createHistoryRequests({
     readOnly, owner, conversation, documentClosed, assertCurrent, getHistoryReader, jpegPreview
@@ -587,6 +588,8 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   const nativeGitSource = createNativeP4GitSource({ git, runner: new CommandRunner(), assertCurrent: () => owner.assertCurrent(),
     assertTrusted: cwd => { if (bridge.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Git project trust required') },
     assertMutationReady: cwd => { bridge.assertNativeGitMutationReady(cwd); assertExternalGitIdle(cwd) }, worktreeLifecycle })
+  const deleteProject = createProjectDeletion({ projects, organization, bridge, git: nativeGitSource, userData,
+    agentDir: sdk.agentDir, ownerId: surface.webContents.id, assertIdle: assertExternalGitIdle, conversation })
   const gitDomain = createNativeP4GitDomain({ ...nativeGitSource, publishConflictSnapshot: snapshot => {
     const event = { snapshot }
     // Large readbacks still require an explicit, bounded status refresh.
@@ -1148,6 +1151,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           clipboard: 'unavailable', externalUrl: ordinaryOpener ? 'available' : 'unavailable',
           externalUrlBoundary: 'configured-owned-helper-request; desktop/browser/provider compatibility unverified', hardware: 'unavailable' }
         if (request.method === 'session.history.page' || request.method === 'session.history.index') return readHistory(request)
+        if (request.method === 'project.delete') return deleteProject(request.params, assertProjectPicker)
         if (request.method === 'project.rename') {
           const params = request.params
           const selected = conversation.selectedTarget()
@@ -1177,10 +1181,19 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           case 'references.prepare':
           case 'references.release':
           case 'attachments.prepare':
+          case 'attachments.recall':
           case 'attachments.importClipboard':
           case 'attachments.release':
           case 'attachments.preview':
             return inputMedia(request)
+        }
+        if (request.method === 'queue.preview') {
+          const { target, queue, imageIndex } = request.params
+          const guard = conversation.assertSelected(target)
+          const image = bridge.queuedMessageImage(queueBridgeRequest(request.params), surface.webContents.id, imageIndex)
+          const thumbnail = await deriveNativeAttachmentThumbnail(image, guard, undefined,
+            jpegPreview && ((bytes, check) => jpegPreview.encode(owner, bytes, check)))
+          return { target, queue, imageIndex, thumbnail }
         }
         if (request.method === 'queue.remove' || request.method === 'queue.edit' || request.method === 'queue.send' || request.method === 'queue.move') {
           const value = await queue.requestParsed(request.method, request.params)

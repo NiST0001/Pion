@@ -1130,6 +1130,16 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().read_from_clipboard()
     }
 
+    fn read_from_clipboard_async(&self) -> Task<Result<Option<ClipboardItem>, gpui::ClipboardReadError>> {
+        #[cfg(feature = "wayland")]
+        if let DisplayConnection::Wayland(connection) = &*self.connection.borrow()
+            && let Some(read) = connection.read_file_offer()
+        {
+            return self.foreground_executor().spawn(async move { Ok(read.await) });
+        }
+        Task::ready(Ok(self.read_from_clipboard()))
+    }
+
     fn add_recent_document(&self, _path: &Path) {}
 }
 

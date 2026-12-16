@@ -153,8 +153,7 @@ impl HistoryBrowser {
         let pending = self.pending.take();
         // A gesture can supersede the measured anchor or an explicit jump
         // to Latest on reselect. The visible run still needs confirmation.
-        if self.retained.is_some() && self.loaded() && self.image_page_ticket.is_none()
-            && pending.as_ref().is_some_and(|p| p.display.is_some()) {
+        if self.awaiting_window_confirmation() && pending.as_ref().is_some_and(|p| p.display.is_some()) {
             self.source_refresh = true;
         }
         let transfer = self.transfer.take();
@@ -225,6 +224,9 @@ impl HistoryBrowser {
     /// Accepted logical read identity. Complete transfers keep their first wire
     /// ticket across all chunks; interactive windows keep their own page ticket.
     pub fn completed_read_ticket(&self) -> Option<u64> { self.image_page_ticket }
+    pub fn awaiting_window_confirmation(&self) -> bool {
+        self.retained.is_some() && self.loaded() && self.image_page_ticket.is_none()
+    }
     pub fn physical_position(&self, entry_id: &str) -> Option<u64> {
         if let Some(cache) = &self.complete_cache { cache.physical_position(entry_id) }
         else { self.physical_positions.get(entry_id).copied() }
@@ -245,10 +247,10 @@ impl HistoryBrowser {
             // fixed-source receipt before adopting the cached branch leaf.
             self.source_refresh = true;
         } else {
-            // Revalidate the cached rail with the fresh page before using
-            // its coordinates under this selection.
+            // Keep the resident window's rail visible while the new selection
+            // obtains its own read ticket. A different producer starts cold.
             self.index_ticket = None;
-            self.displayed_index_ticket = None;
+            if new_producer || self.retained.is_none() { self.displayed_index_ticket = None; }
         }
         self.error = None;
         self.index_pager = None;
@@ -327,8 +329,7 @@ impl HistoryBrowser {
             params[if latest { "tailFromEntryId" } else { "anchorEntryId" }] = json!(entry_id);
             if let HistoryAction::RefreshSpan { through, .. } = &action { params["throughEntryId"] = json!(through); }
         }
-        if self.retained.is_some() && self.loaded() && self.image_page_ticket.is_none()
-            && (refresh || latest && !self.can_newer()) {
+        if self.awaiting_window_confirmation() && (refresh || latest && !self.can_newer()) {
             params["cachedRevision"] = json!(self.revision);
         }
         let request = HistoryRequest { ticket, method, params };
@@ -565,7 +566,7 @@ impl HistoryBrowser {
             self.displayed_index_ticket = None;
         }
         self.context_preview = None;
-        if self.index.is_some() && self.displayed_index_ticket.is_none() {
+        if self.index.is_some() && (self.displayed_index_ticket.is_none() || self.awaiting_window_confirmation()) {
             self.displayed_index_ticket = Some(pending.request.ticket);
         }
         self.index_ticket = self.displayed_index_ticket;

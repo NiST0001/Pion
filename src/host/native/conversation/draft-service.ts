@@ -19,6 +19,28 @@ export interface NativeDraftServicePorts {
   canonicalTarget(target: NativeConversationTarget): NativeConversationTarget
   assertSelected(target: NativeConversationTarget): () => void
 }
+
+/** Journal loads and input history both issue fresh, independently sendable IDs. */
+export function restoreDraftMedia(ports: Pick<NativeDraftServicePorts, 'attachments' | 'textReferences'> & { owner: object },
+  scope: NativeConversationTarget, snapshot: NativeDraftSnapshot | null, guard: () => void) {
+  let attachments: NativeAttachmentReceipt[] = []
+  let references: NativeTextReferenceReceipt[] = []
+  try {
+    if (snapshot) {
+      attachments = ports.attachments.restore(ports.owner, scope, snapshot.attachments, guard)
+      references = ports.textReferences.restore(ports.owner, scope, snapshot.references, guard)
+    }
+    guard()
+  } catch (error) {
+    // Synchronous admission has no external work. Roll back fresh IDs using
+    // the original owner/scope even if its publication guard just retired.
+    if (references.length) ports.textReferences.release(ports.owner, { target: scope, ids: references.map(r => r.id) }, () => {})
+    if (attachments.length) ports.attachments.release(ports.owner, { target: scope, ids: attachments.map(a => a.id) }, () => {})
+    throw error
+  }
+  return { attachments, references }
+}
+
 export interface NativeDraftDisplay extends NativeDraftWriteReceipt {
   target: NativeConversationTarget
   text: string
@@ -210,21 +232,7 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
         // IDs already owned in the same conversation remain valid by Store scope.
         return { key: loaded.key, revision: loaded.revision, present: loaded.present, target: intent }
       }
-      let attachments: NativeAttachmentReceipt[] = []
-      let references: NativeTextReferenceReceipt[] = []
-      try {
-        if (loaded.snapshot) {
-          attachments = ports.attachments.restore(ports.owner, scope, loaded.snapshot.attachments, guard)
-          references = ports.textReferences.restore(ports.owner, scope, loaded.snapshot.references, guard)
-        }
-        guard()
-      } catch (error) {
-        // Synchronous admission has no external work. Roll back fresh IDs using
-        // the original owner/scope even if its publication guard just retired.
-        if (references.length) ports.textReferences.release(ports.owner, { target: scope, ids: references.map(r => r.id) }, () => {})
-        if (attachments.length) ports.attachments.release(ports.owner, { target: scope, ids: attachments.map(a => a.id) }, () => {})
-        throw error
-      }
+      const { attachments, references } = restoreDraftMedia(ports, scope, loaded.snapshot, guard)
       const previous = keys.get(id)
       if (previous && previous !== receipt) { previous.live = false; receipts.delete(previous) }
       receipt.loadGeneration += 1

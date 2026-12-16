@@ -27,6 +27,7 @@ mod layout;
 mod run_indicator;
 pub(crate) use run_indicator::RunStyle;
 mod input_history;
+pub(crate) use input_history::InputStep;
 use crate::inline_trigger::{self, InlineTrigger};
 use pion_native_dev::image_reference::{self, ImageReferenceInsertion, ImageReferenceTokens};
 
@@ -191,6 +192,7 @@ struct EditorSlot {
     inline_changes: Rc<Cell<usize>>,
     image_tokens: Rc<RefCell<ImageReferenceTokens>>,
     recalled: Option<input_history::Recall>,
+    retired_media: DraftMedia,
     clipboard_revision: u64,
     paste_focus_revision: u64,
     clipboard_selection: (std::ops::Range<usize>, usize),
@@ -249,19 +251,19 @@ impl EditorSlot {
     }
 
     fn replace_draft(&mut self, text: &str, media: &DraftMedia, clock: &Cell<u64>, window: &mut Window, cx: &mut App) -> bool {
-        let replaced = self.input.update(cx, |input, cx| {
-            if input.marked_text_range(window, cx).is_some() { return false; }
-            input.set_value(text.to_owned(), window, cx);
-            true
-        });
-        if !replaced { return false; }
+        if self.has_preedit(window, cx) { return false; }
+        self.set_unmarked_draft(text, media, clock, window, cx);
+        true
+    }
+
+    fn set_unmarked_draft(&mut self, text: &str, media: &DraftMedia, clock: &Cell<u64>, window: &mut Window, cx: &mut App) {
+        self.input.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
         self.media = media.clone();
-        self.recalled = None;
+        self.end_recall();
         self.image_tokens.borrow_mut().clear();
         // Base's set_value emits no Change; advance the revision for the whole draft.
         self.revision.set(next_revision(clock));
         self.scroll.cancel();
-        true
     }
 }
 
@@ -394,7 +396,7 @@ impl ComposerView {
                 if this.slash.dismiss() { cx.notify(); }
             }
             if matches!(event, InputEvent::Change) {
-                this.editor.recalled = None;
+                this.editor.end_recall();
                 this.sync_slash(true, window, cx);
                 if this.backend.is_some() { cx.notify(); }
             }
@@ -405,7 +407,8 @@ impl ComposerView {
                 if !composing { eprintln!("[oneiron-native] send disabled; local draft retained"); }
             }
         });
-        EditorSlot { input, recalled: None, media: DraftMedia::default(), revision, inline_changes, image_tokens, scroll, saw_preedit: false,
+        EditorSlot { input, recalled: None, media: DraftMedia::default(), retired_media: DraftMedia::default(),
+            revision, inline_changes, image_tokens, scroll, saw_preedit: false,
             frozen: false, clipboard_revision: 0, paste_focus_revision: 0, clipboard_selection: (0..0, 0),
             _composition: composition, _events: events }
     }
@@ -1442,17 +1445,19 @@ impl MainView {
             let hover_admitted = effects && window.is_window_hovered() && !cx.has_active_drag()
                 && !window.last_input_was_keyboard() && !window.last_input_was_touch()
                 && gpui_base::active_focus_trap(window, cx).is_none();
-            let (hover_changed, hover_moving) = self.chat.advance_session_hover(seconds, hover_admitted, immediate);
+            let (feedback_changed, feedback_moving) = if effects {
+                self.chat.advance_session_feedback(seconds, hover_admitted, immediate)
+            } else { (false, false) };
             let meter = running && effects && !self.oneiron_home && self.chat.run_activity(self.run_meter.style).is_some();
-            if changed || hover_changed || meter { cx.notify(); }
-            moving || hover_moving || meter
+            if changed || feedback_changed || meter { cx.notify(); }
+            moving || feedback_moving || meter
         } else {
             false
         };
         self.picker_frame = (now, immediate);
-        let (picker_changed, picker_moving) = self.advance_model_picker(window, cx);
-        if picker_changed { cx.notify(); }
-        (self.composer_hidden(), running && self.slide.active(now), status_moving || corner_moving || picker_moving)
+        let (page_changed, page_moving) = self.advance_status_pages(window, cx);
+        if page_changed { cx.notify(); }
+        (self.composer_hidden(), running && self.slide.active(now), status_moving || corner_moving || page_moving)
     }
 
     fn advance_corner_focus(&mut self, now: f64, reduced: bool, window: &Window, cx: &mut Context<Self>) -> bool {

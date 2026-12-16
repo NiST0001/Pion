@@ -5,6 +5,7 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import { PROJECT_EXT, type CreationGuard, type CreationProject, type OpenProject, type ProjectEntry, type Sequence } from '../../shared/creation'
 import { writeAtomicJson } from '../atomic-json-file'
 import { copyContents } from './assets'
+import { reconcileFolders } from './folders'
 import { builtinTypes } from './entities'
 import { lanes, subject } from './lanes'
 import { alignClips, checkTrackLocks } from './timeline'
@@ -343,6 +344,7 @@ export class CreationProjects {
     const name = draft.name.trim()
     if (!name) throw new Error('请输入工程名称')
     const project = { ...draft, name, id: entry.id, revision: before.revision + 1, updatedAt: Date.now() }
+    reconcileFolders(project)
     const key = revisionKey(project)
     if (action) {
       step[action === 'undo' ? 'redo' : 'undo'] = key

@@ -1,6 +1,7 @@
 use std::time::Duration;
+use crate::creation::CreationPage;
 
-use pion_ui::animation::ScalarTransition;
+pub(super) use pion_ui::animation::SelectionFade;
 
 pub(super) const TABS: [TabId; 3] = [TabId::Chat, TabId::Memory, TabId::Status];
 pub(crate) const HOLD: Duration = Duration::from_millis(400);
@@ -18,9 +19,14 @@ pub enum TabId {
     Review,
     Terminal,
     GitTree,
+    Creation(CreationPage),
 }
 
 impl TabId {
+    pub(crate) fn creation(self) -> Option<CreationPage> {
+        if let Self::Creation(page) = self { Some(page) } else { None }
+    }
+
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Chat => "chat",
@@ -31,6 +37,15 @@ impl TabId {
             Self::Review => "review",
             Self::Terminal => "terminal",
             Self::GitTree => "gitCommitTree",
+            Self::Creation(page) => match page {
+                CreationPage::Home => "creation",
+                CreationPage::Assets => "creation.assets",
+                CreationPage::Entities => "creation.entities",
+                CreationPage::Images => "creation.images",
+                CreationPage::Video => "creation.video",
+                CreationPage::Nodes => "creation.nodes",
+                CreationPage::Permissions | CreationPage::Settings => unreachable!("internal creation route"),
+            },
         }
     }
 
@@ -44,6 +59,7 @@ impl TabId {
             Self::Review => "审查",
             Self::Terminal => "终端",
             Self::GitTree => "提交树",
+            Self::Creation(page) => super::oneiron::CREATION_LINKS[super::oneiron::creation_index(page)].1,
         }
     }
 }
@@ -109,8 +125,8 @@ pub(super) enum Release {
 }
 
 impl Gesture {
-    pub(super) fn new(order: &[TabId], from: usize, origin: [f32; 2], down: Duration) -> Self {
-        Self { tab: order[from], from, origin, down, phase: Phase::Press }
+    pub(super) fn new(tab: TabId, from: usize, origin: [f32; 2], down: Duration) -> Self {
+        Self { tab, from, origin, down, phase: Phase::Press }
     }
 
     fn moved(&self, [x, y]: [f32; 2]) -> bool {
@@ -170,30 +186,6 @@ pub(super) fn title_fade(published: f32, age: Duration) -> Option<f32> {
     Some(published * remaining * remaining * (3.0 - 2.0 * remaining))
 }
 
-/// The Oneiron route's glyph color and underline share one displayed selection amount.
-#[derive(Default)]
-pub(super) struct SelectionFade {
-    selected: bool,
-    displayed: f32,
-    curve: ScalarTransition,
-}
-
-impl SelectionFade {
-    pub(super) fn advance(&mut self, now: f64, selected: bool, immediate: bool) -> (f32, bool) {
-        let target = if selected { 1. } else { 0. };
-        if immediate {
-            self.curve = ScalarTransition::new(target);
-        } else if self.selected != selected {
-            // Start at the last rendered amount, even if the next frame is late.
-            self.curve = ScalarTransition::new(self.displayed);
-            self.curve.retarget(now, target, if selected { 0.160 } else { 0.220 });
-        }
-        self.selected = selected;
-        self.displayed = self.curve.sample(now);
-        (self.displayed, self.curve.active(now))
-    }
-}
-
 pub(super) fn reorder<const N: usize>(mut order: [TabId; N], from: usize, to: usize) -> [TabId; N] {
     if from < to { order[from..=to].rotate_left(1); }
     if from > to { order[to..=from].rotate_right(1); }
@@ -209,7 +201,7 @@ mod tests {
     const LAST: [f32; 2] = [55.0, 10.0];
 
     fn down() -> Gesture {
-        Gesture::new(&TABS, 0, START, Duration::ZERO)
+        Gesture::new(Chat, 0, START, Duration::ZERO)
     }
 
     #[test]
@@ -231,7 +223,7 @@ mod tests {
     #[test]
     fn title_brightness_tracks_hold_progress_then_stays_full() {
         let started = Duration::from_millis(250);
-        let mut press = Gesture::new(&TABS, 2, LAST, started);
+        let mut press = Gesture::new(Status, 2, LAST, started);
         let at = |ms| title_progress(Some(&press), started + Duration::from_millis(ms));
         assert_eq!(title_progress(None, HOLD), None);
         assert_eq!(title_progress(Some(&press), Duration::ZERO), Some((Status, 0.0)));
@@ -298,7 +290,7 @@ mod tests {
         let mut drag = down();
         drag.motion(HOLD, LAST, Target::Slot(2));
         assert_eq!(drag.release(HOLD, [35.0, 10.0], Target::Slot(1)), Release::Reorder { from: 0, to: 1 });
-        let mut drag = Gesture::new(&TABS, 2, LAST, Duration::ZERO);
+        let mut drag = Gesture::new(Status, 2, LAST, Duration::ZERO);
         assert!(drag.motion(HOLD, START, Target::Slot(0)));
         assert_eq!(drag.displayed(TABS), [Status, Chat, Memory]);
     }
@@ -307,7 +299,7 @@ mod tests {
     fn content_clears_sort_preview_and_release_requests_dock_for_original_source() {
         let content = [55.0, 100.0];
         assert_eq!(down().release(HOLD, content, Target::Content), Release::Cancel);
-        let mut drag = Gesture::new(&TABS, 2, LAST, Duration::ZERO);
+        let mut drag = Gesture::new(Status, 2, LAST, Duration::ZERO);
         assert!(drag.motion(HOLD, START, Target::Slot(0)));
         assert!(drag.motion(HOLD, content, Target::Content));
         assert_eq!(drag.drag_preview(), Some((content, Target::Content)));

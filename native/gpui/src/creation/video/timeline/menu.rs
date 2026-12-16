@@ -115,7 +115,7 @@ impl CreationPanel {
                 move |this, cx| this.add_generation(mode, cx)));
         }
         let assets = rows(&self.data["project"]["assets"]);
-        let mut choices: Vec<_> = (0..assets.len()).filter(|&i| audio(&assets[i]) == sound).collect();
+        let mut choices: Vec<_> = self.page_assets().filter_map(|(i, a)| (audio(a) == sound).then_some(i)).collect();
         if let Some(i) = choices.iter().position(|&i| id(&assets[i]) == self.video.asset) { choices[..=i].rotate_right(1); }
         if !choices.is_empty() {
             let height = px(36. * choices.len() as f32).min((window.viewport_size().height - px(232.)).clamp(px(36.), px(216.)));
@@ -134,7 +134,7 @@ impl CreationPanel {
                     }).collect()
                 }).unwrap_or_default()
             });
-            body = body.child(studio::caption("从素材库添加", self.palette).px_3().py_1())
+            body = body.child(studio::caption("从本视频素材添加", self.palette).px_3().py_1())
                 .child(div().id("video-menu-assets").w_full().h(height).flex().flex_col().overflow_y_scroll().child(entries));
         }
         body

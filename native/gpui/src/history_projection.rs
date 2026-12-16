@@ -141,7 +141,7 @@ pub(crate) fn root_tool(value: &Value) -> bool {
 
 pub(crate) fn tool_input<'a>(part: &'a Value, name: &str) -> (Option<&'a str>, Option<&'a str>) {
     let file = matches!(name, "read" | "edit" | "write" | "ls" | "grep" | "find");
-    if !file && !matches!(name, "bash" | "powershell") { return (None, None); }
+    if !file && !matches!(display_tool_name(name), "bash" | "powershell" | "oneiron_ask_user") { return (None, None); }
     let input = &part["_pionToolInput"];
     let known = input["version"] == 1;
     let path = if !file { None } else if known { tool_id(&input["path"]) }
@@ -179,6 +179,8 @@ pub fn tool_detail(value: &Value) -> (Option<String>, bool) {
 
 /// Validate the host's optional metadata-only summary.
 pub(crate) fn tool_summary(value: &Value) -> (Option<String>, bool) {
+    // Only the correlated output can be an answer, never a status label.
+    if value["toolName"].as_str().map(display_tool_name) == Some("oneiron_ask_user") { return (None, false); }
     let Some(text) = value["_pionToolSummary"].as_str() else {
         return (None, false);
     };

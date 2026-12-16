@@ -18,8 +18,8 @@ pub(super) fn workbench(
     cx.subscribe_in(sidebar, window, |this: &mut RootView, owner, event: &project_picker::OpenProjectPicker, window, cx| {
         if owner == &this.sidebar { this.open_project_picker(event, window, cx); }
     }).detach();
-    cx.subscribe_in(sidebar, window, |this: &mut RootView, sidebar, event: &crate::sidebar::RenameTarget, window, cx| {
-        if *sidebar == this.sidebar { this.open_project_rename(event, window, cx); }
+    cx.subscribe_in(sidebar, window, |this: &mut RootView, sidebar, event: &crate::sidebar::ProjectIntent, window, cx| {
+        if *sidebar == this.sidebar { this.open_project_action(event, window, cx); }
     }).detach();
     cx.subscribe_in(sidebar, window, |this: &mut RootView, sidebar, event: &crate::sidebar::organizer::FolderIntent, window, cx| {
         if *sidebar == this.sidebar { this.open_folder_dialog(&event.cwd, Some(&event.id), event.action, window, cx); }
@@ -64,12 +64,15 @@ pub(super) fn workbench(
         window.refresh();
     }).detach();
     cx.observe(view, |_: &mut RootView, _, cx| cx.notify()).detach();
-    let creation = view.read(cx).creation.clone();
-    cx.observe(&creation, |this: &mut RootView, panel, cx| {
-        if !this.settings_open && this.creation_page.is_some_and(|page| page != panel.read(cx).page()) {
-            this.creation_page = Some(panel.read(cx).page());
-            cx.notify();
-        }
+    cx.subscribe_in(view, window, |this: &mut RootView, _, link: &crate::business_workbench::CreationLink, window, cx| {
+        let from = TabId::Creation(link.from);
+        let to = TabId::Creation(link.to);
+        if !this.dock_page_exposed(from, window) { return; }
+        this.topbar.update(cx, |bar, cx| {
+            if !this.dock.pane_visible(to) { bar.select(from, window, cx); }
+            bar.select(to, window, cx);
+        });
+        cx.notify();
     }).detach();
     // GitTree is a second projection of GitPanel, not its Render impl.
     let git = view.read(cx).git();
@@ -86,8 +89,8 @@ pub(super) fn workbench(
             || (event.params["domain"] == "tasks" && event.params["operation"] == "snapshot"
                 && this.tasks_exposed(window));
         let allowed = if event.params["domain"] == "creation" {
-            !this.graphics.borrow().closing && (read || this.hosted_destination() == Some(Destination::Creation)
-                && this.workbench_input_allowed(window, cx))
+            !this.graphics.borrow().closing && (read || this.settings_destination() == Some(Destination::Creation)
+                && this.workbench_input_allowed(window, cx) || this.creation_exposed(window) && this.workbench_overlay_clear(window, cx))
         } else if event.params["domain"] == "bots" {
             this.bot_panes(window, cx).contains(&true) && (read || this.workbench_overlay_clear(window, cx))
         } else if read { this.workbench_presented(window, cx) }

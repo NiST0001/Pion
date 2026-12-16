@@ -135,7 +135,7 @@ Oneiron 普通启动沿用原 profile，数据目录、配置文件名、环境�
 
 当前日常行为对齐范围见[源码记录](native/history/gpui-daily-behavior-parity.md)：图片 helper 复用锁定 `image` codec，预览支持 PNG/JPEG/GIF/WebP/BMP/TIFF/ICO 七类栅格及本机 SVG；原文件附件保留格式，AVIF/HEIC 预览由独立图片 worker 按需加载系统 `libheif.so.1`，需对应 AV1／HEVC 解码器。缺少解码器时仍可发送原文件。Enter 复用原 Bridge 的发送／运行中 steer 与队列语义，队列单击操作；草稿保存与发送解耦，草稿、阅读位置、模型选择按所属会话隔离，普通文字引用与符号链接沿原读取路径。业务工作区一次关窗即退休 owner，无额外草稿读取、保存、清理、IME 门、回执等待或再次点击要求；已接纳的文件事务与 Node 子进程操作在正常窗口关闭后沿原 owner shutdown 收尾。picker 的 UI／App 继续持有实际 Future 收尾，关闭意图一次退休，沿原 GPU 收尾路径退出。这些业务交互沿用原验收范围；新增启动收据仅覆盖隔离场景，既有收据仍归各自快照。
 
-API key 提交、登录与登出复用原 `ProviderAuthService`。交互工作区的[终端](feature-contracts.md#原生窗口与终端)复用 `TerminalService`，点击打开时才加载 `node-pty`。默认使用项目依赖，`PION_NATIVE_NODE_PTY_ROOT` 可指定已准备的私有模块，无自动安装。Linux 通知默认从 PATH 调用 `notify-send`，可选显式 helper；状态读取仅读本地状态，无系统探测。终端的本机隔离验证范围见上述契约。
+API key 提交、登录与登出复用原 `ProviderAuthService`。交互工作区的[终端](feature-contracts.md#原生窗口与终端)按可见窗格自动打开，首次启动 Shell 时由 `TerminalService` 加载 `node-pty`。默认使用项目依赖，`PION_NATIVE_NODE_PTY_ROOT` 可指定已准备的私有模块，无自动安装。Linux 通知默认从 PATH 调用 `notify-send`，可选显式 helper；状态读取仅读本地状态，无系统探测。终端的本机隔离验证范围见上述契约。
 
 ### 以下旧原生 UI 操作与收据限历史快照
 
@@ -229,6 +229,8 @@ npm run install:local -- --without-creation  # 选装基础版，和上一行二
 ```
 
 安装按 `package.json` 当前版本构建 GPUI release 和本次的六个 Node 入口、共享块。已有同平台 GPUI 程序时可用 `bash scripts/install-local.sh --binary /绝对路径/pion-native-dev` 省去 Rust 构建，Node 后端照常重建。脚本复用当前 Node 和锁文件列出的本机生产依赖，包含嵌套依赖。安装与启动都无需从源码目录加载旧构建结果。
+
+[智能体运行包](bots.md#运行条件)按 `PION_BOT_RUNTIME_ROOT`、当前工作树、`.pion-worktrees/Pion-feature-bot` 的顺序定位。安装脚本将已准备的 PostgreSQL 和 Hindsight dev4 复制到程序的 `runtime-assets/stage2/`，两种版本共用。缺少运行包时会提示启动前指定资源根。
 
 - 默认位置为 `~/.local/share/pion/versions/<版本>`。绝对 `XDG_DATA_HOME` 可替代 `~/.local/share`。安装完成后，`~/.local/bin/pion` 绑定实际程序目录，应用菜单显示 Oneiron，百合图标来自 `native/gpui/icons/lily.png`。Wayland 按 `dev.pion.native` 匹配窗口。
 - 同版重装直接替换；升级后移除本安装根内原启动器指向的 GPUI 程序，无备份、无自动版本递增。构建失败保留现有入口。历史 Electron 目录、已有独立备份与其他程序目录保持原样。
@@ -556,8 +558,8 @@ P6 原生终端、系统端口与私有 Node ABI 准备见 [P6 历史记录](nat
 - 标题栏的“…”菜单提供目标面板与方向图标，也支持键盘操作，不使用原生位置下拉框。每条分隔线可独立拖动或用方向键调整比例。
 - 布局树只用于计算矩形；各面板保持固定 React 兄弟节点，移动保会话、草稿和终端身份，隐藏暂时折叠分栏。
 - 当前 `pion:dock-layout-v3` 保存布局树及比例。严格读取旧 v1/无版本四槽与 v2，验证整树后剪除 browser、折叠单支并补合法缺失提交图；其它比例/顺序保持。读取不写回，显式修改才保存 v3，旧 key 和初始坏缓存保留。
-- 终端按钮按打开时所选项目/worktree 启动 shell；切换项目不会对已有 shell 注入 cd。
-  在另一个项目点击终端可打开或复用该项目的终端。
+- 切到「终端」后直接输入。可见分栏也会按当前项目或工作树打开或复用进程。原进程保留自己的目录。退出后保留末屏，可点「重新打开」或下次切入时重开。
+- Linux 使用 `/bin/bash --noprofile --norc -i` 和 Oneiron 提示符，保留宿主 PATH 与工具链环境。Shell 启动文件、个人 Readline 配置和磁盘命令历史均跳过。终端共用「设置 → 外观 → 页面字体」的代码字体。
 - GPUI 的 Alacritty 终端保留 3000 行回滚。隐藏面板保留 Shell；点击「结束终端」或关闭窗口后，等待真实 onExit 才释放目录占用。服务缓存最近 8 个退出快照，应用重启后无命令重放。
 - Ctrl+C 中断命令，Ctrl+Shift+C 复制选区，Ctrl+Shift+V 粘贴纯文本。终端按当前系统用户权限运行，可访问项目外目录，独立于 Agent 工具确认。
 - 浏览器入口和商店网页标签已删除。GPUI 工作台新增常驻插件页，目录、已安装和手工源使用原生组件；用户级安装/卸载需明确风险确认，项目级暂未接入。

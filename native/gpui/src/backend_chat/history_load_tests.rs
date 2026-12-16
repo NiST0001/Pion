@@ -54,14 +54,7 @@ fn chat() -> (BackendChat, HistoryRequest) {
 }
 #[test]
 fn tool_disclosure_reads_one_result_without_replacing_the_window() {
-    let mut chat = BackendChat::new(Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1))), "/work".into()).unwrap();
-    let wire = test_wire(&mut chat);
-    let scope = Selection { route: "a".into(), revision: 1, target: ConversationTarget {
-        cwd: "/work".into(), session_path: Some("/sdk/a.jsonl".into()), session_id: Some("a".into()),
-    } };
-    chat.revision = 1;
-    chat.selected = Some(scope.clone());
-    chat.activate_history(&scope).unwrap();
+    let (mut chat, wire, scope) = windowed_chat();
     chat.start_initial_history();
     let initial = take_read(&wire);
     let mut result = json!({"type":"message","id":"result","message":{"role":"toolResult","toolName":"read",
@@ -95,7 +88,7 @@ fn tool_disclosure_reads_one_result_without_replacing_the_window() {
     chat.advance_history_load();
     assert!(matches!(source(&chat), OutputDetail::Text(t) if &*t == "real output"));
     assert_eq!(chat.history().unwrap().completed_read_ticket(), Some(initial.ticket));
-    chat.request_output(key);
+    chat.request_output(key.clone());
     assert!(wire.borrow().is_empty());
     chat.read_history(HistoryAction::ExtendOlder, Some("user")).unwrap();
     let older = take_read(&wire);
@@ -106,8 +99,65 @@ fn tool_disclosure_reads_one_result_without_replacing_the_window() {
                 {"type":"message","id":"earlier","message":{"role":"user","content":"earlier"}}],
                 "toolResults":[],"mode":"build"}})) }));
     assert_eq!(chat.history().unwrap().completed_read_ticket(), Some(older.ticket));
-    assert!(matches!(source(&chat), OutputDetail::Text(t) if &*t == "real output"));
+    let OutputDetail::Text(original) = source(&chat) else { panic!() };
+    assert_eq!(&*original, "real output");
     assert!(wire.borrow().is_empty());
+
+    // B deliberately has the same revision, assistant, call and result IDs.
+    let switch = |chat: &mut BackendChat, next: Selection| {
+        chat.retire_display();
+        chat.revision = next.revision;
+        chat.selected = Some(next.clone());
+        chat.admission.selected = true;
+        chat.activate_history(&next).unwrap();
+        chat.start_initial_history();
+    };
+    let page = |read: &HistoryRequest, revision: &str| OwnerEvent::Response(Response {
+        connection_epoch: 1, id: read.ticket, ticket: read.ticket, method: Method::HistoryPage,
+        result: Ok(json!({"target":read.params["target"],"sourceRevision":revision,
+            "page":{"start":1,"end":4,"total":4,"leafId":"result","entries":rows,"toolResults":[],"mode":"build"}})),
+    });
+    switch(&mut chat, Selection { route: "b".into(), revision: 2, target: ConversationTarget {
+        cwd: "/work".into(), session_path: Some("/sdk/b.jsonl".into()), session_id: Some("b".into()),
+    } });
+    chat.handle_event(page(&take_read(&wire), "r1"));
+    let OutputDetail::Deferred(other) = source(&chat) else { panic!() };
+    chat.request_output(other);
+    let late = take_read(&wire);
+
+    switch(&mut chat, Selection { revision: 3, ..scope });
+    assert!(chat.history().unwrap().showing_retained_page());
+    chat.request_output(key.clone());
+    assert!(wire.borrow().is_empty());
+    let jobs = manual_executor(&mut chat);
+    let refresh = |chat: &mut BackendChat| {
+        chat.read_history(HistoryAction::RefreshTail { entry_id: "user".into() }, None).unwrap();
+        take_read(&wire)
+    };
+    let back = refresh(&mut chat);
+    assert_eq!(back.params["cachedRevision"], "r1");
+    chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: back.ticket, ticket: back.ticket,
+        method: Method::HistoryPage, result: Ok(json!({"target":back.params["target"], "sourceRevision":"r1",
+            "retainedWindow":{"total":4,"leafId":"result"}})) }));
+    drain(&jobs);
+    chat.advance_history_load();
+    result["message"]["_pionToolOutput"]["text"] = json!("B only");
+    chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: late.ticket, ticket: late.ticket,
+        method: Method::HistoryPage, result: Ok(json!({"sourceRevision":"r1","page":{"entries":[result]}})) }));
+    drain(&jobs);
+    chat.advance_history_load();
+    assert!(matches!(source(&chat), OutputDetail::Text(text) if Arc::ptr_eq(&text, &original)));
+    assert!(wire.borrow().is_empty());
+
+    let changed = refresh(&mut chat);
+    chat.handle_event(page(&changed, "r2"));
+    drain(&jobs);
+    chat.advance_history_load();
+    let OutputDetail::Deferred(updated) = source(&chat) else { panic!() };
+    chat.request_output(key);
+    assert!(wire.borrow().is_empty());
+    chat.request_output(updated);
+    assert_eq!(take_read(&wire).params["sourceRevision"], "r2");
 }
 
 #[test]

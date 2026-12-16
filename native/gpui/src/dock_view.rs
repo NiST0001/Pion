@@ -135,6 +135,7 @@ pub(crate) struct WorkspaceStyle {
 pub(crate) struct PaneSurfaces {
     pub bots: Option<Entity<crate::bots::BotPanel>>,
     pub memory: Option<Entity<crate::bots::BotPanel>>,
+    pub creation: Vec<(crate::creation::CreationPage, Entity<crate::creation::CreationPanel>)>,
     pub tasks: Option<Entity<pion_native_dev::p4_tasks::RustTasksPanel>>,
     pub metrics: Option<AnyElement>,
     pub git: Option<Entity<GitPanel>>,
@@ -184,7 +185,7 @@ pub(crate) fn workspace(
     let fg = rgb(if forced { 0xffffff } else { 0xe8f4f5 });
     let epoch = dock.close_epoch();
     // Keep siblings in tab-identity order, even when a drop changes model order.
-    for tab in crate::workspace_dock::ALL_TABS {
+    for tab in crate::workspace_dock::dock_tabs() {
         let Some(&(_, rect)) = panels.iter().find(|&&(id, _)| id == tab) else { continue; };
         let mut panel = pane(rect, tab).when(dock.profile(), |pane| {
             pane.role(Role::TabPanel).aria_label(tab.title())
@@ -200,6 +201,8 @@ pub(crate) fn workspace(
             TabId::Status => surfaces.metrics.take(),
             TabId::Memory => Some(surfaces.memory.take().map(|panel| panel.into_any_element())
                 .unwrap_or_else(|| empty_page(tab, split, fg, forced, style.oneiron).into_any_element())),
+            TabId::Creation(page) => surfaces.creation.iter().find(|(id, _)| *id == page)
+                .map(|(_, pane)| pane.clone().into_any_element()),
             TabId::Projects => unreachable!("projects are shell chrome"),
             TabId::Review | TabId::Terminal | TabId::GitTree => surfaces.render(tab, style, cx),
         };
@@ -260,7 +263,7 @@ fn measure_workspace(dock: &DockHandle, glass: &DividerGlass, close_lights: &Doc
     }, |_, _, _, _| {}).absolute().inset_0().size_full()
 }
 
-fn place(rect: Rect) -> Div {
+pub(crate) fn place(rect: Rect) -> Div {
     div().absolute()
         .left(relative(rect.x)).top(relative(rect.y))
         .w(relative(rect.w)).h(relative(rect.h))
@@ -449,7 +452,7 @@ fn close_button(
     ).absolute().inset_0().size_full())
 }
 
-fn divider_strip(Divider { axis, rect, ratio, .. }: Divider) -> Div {
+pub(crate) fn divider_strip(Divider { axis, rect, ratio, .. }: Divider) -> Div {
     let [[left, right], [top, bottom]] = rect.seam_insets();
     let strip = div().absolute().overflow_hidden();
     let width = px(axis.strip_width());
@@ -504,7 +507,7 @@ fn divider_view(divider: Divider, dock: &DockHandle, forced: bool, optical: Opti
     strip.child(grab)
 }
 
-fn preview(rect: Rect, edge: Edge, forced: bool) -> Div {
+pub(crate) fn preview(rect: Rect, edge: Edge, forced: bool) -> Div {
     let title = match edge {
         Edge::Left => "← 左侧分区",
         Edge::Right => "右侧分区 →",

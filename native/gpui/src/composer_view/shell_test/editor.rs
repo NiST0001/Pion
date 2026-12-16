@@ -245,7 +245,8 @@ fn input_history_restores_multiline_draft_in_the_original_editor() {
             editor.set_value(draft, window, cx);
             editor.set_selected_range(0..3, cx);
         });
-        let step = |up, window: &mut Window, cx: &mut App| composer.update(cx, |v, cx| v.step_input_history(&rows, up, window, cx));
+        let step = |up, window: &mut Window, cx: &mut App| composer.update(cx, |v, cx|
+            matches!(v.step_input_history(&rows, up, None, |_| true, window, cx), Some(InputStep::Applied)));
         assert!(!step(true, window, cx));
         input.update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
         for (up, want) in [(true, "最近一条"), (true, "早一条"), (false, "最近一条"), (false, draft)] {
@@ -255,6 +256,60 @@ fn input_history_restores_multiline_draft_in_the_original_editor() {
         }
         assert!(!step(false, window, cx));
         assert_eq!(input, composer.read(cx).editor.input);
+    });
+}
+
+#[test]
+fn input_history_swaps_whole_messages_and_restores_original_image_bindings() {
+    use crate::chat_view::{BackendHistory, BackendRow, history_image_strip::Strip};
+    use crate::draft_media::DraftMediaItem;
+    with_backend_composer(|main, window, cx| {
+        let route = "session:photos";
+        let item = |id: &str| DraftMediaItem { id: id.into(), name: id.into() };
+        let original = DraftMedia { attachments: vec![item("draft.png")], references: vec![item("draft.txt")] };
+        let recalled = DraftMedia { attachments: vec![item("first.png"), item("second.gif")], references: vec![] };
+        let rows = [(1, "早一条"), (2, "")].map(|(key, text)| BackendRow {
+            render_key: Some(key), user: true, text: text.into(), latest_page: true, sdk_id: Some(key.to_string()),
+            message_time: None, turn_time: None, turn_files: None, tool_group: None, reasoning_summary: None,
+            user_images: (key == 2).then(|| Strip::new([(0, None), (1, None)].into_iter(), 0)),
+        });
+        main.update(cx, |view, cx| {
+            view.set_chat_context(false, route, CHAT_TAB, window, cx);
+            view.set_backend_chat(route, rows.into(), BackendHistory::Ready, String::new(), false, None);
+            view.composer.update(cx, |v, cx| {
+                v.headless_sender = true;
+                v.editor.input.update(cx, |editor, cx| editor.focus(window, cx));
+            });
+            let draft = view.backend_draft_receipt(route, cx).unwrap();
+            assert!(view.replace_backend_media(route, &draft, &original, window, cx));
+            let draft = view.backend_draft_receipt(route, cx).unwrap();
+            assert!(view.insert_backend_media_reference(route, &draft, "draft.png", None, window, cx));
+        });
+        let input = main.read(cx).composer.read(cx).editor.input.clone();
+        input.update(cx, |state, cx| state.set_selected_range(0..0, cx));
+        main.update(cx, |view, cx| {
+            let draft = view.backend_draft_receipt(route, cx).unwrap();
+            assert!(draft.text.contains("@\"图像 1\""));
+            assert!(matches!(view.recall_input(route, true, None, |_| true, window, cx),
+                Some(InputStep::Fetch { key: 2, entry_id }) if entry_id == "2"));
+            assert_eq!(view.backend_media(route, cx), Some(original.clone()));
+            assert!(view.finish_input_recall(route, &draft, 2, "2", "", &recalled, window, cx));
+            let images = view.backend_draft_receipt(route, cx).unwrap();
+            assert!(images.text.is_empty() && images.reference_ids.is_empty());
+            assert_eq!(images.attachment_ids, recalled.attachment_ids());
+            assert!(matches!(view.recall_input(route, true, None, |_| true, window, cx), Some(InputStep::Applied)));
+            assert!(view.backend_media(route, cx).unwrap().is_empty());
+            assert!(!view.finish_input_recall(route, &draft, 2, "2", "", &recalled, window, cx));
+            assert!(matches!(view.recall_input(route, false, None, |_| true, window, cx), Some(InputStep::Fetch { key: 2, .. })));
+            // A second ↓ overtakes the fetch and restores the parked draft.
+            assert!(matches!(view.recall_input(route, false, Some(2), |_| true, window, cx), Some(InputStep::Applied)));
+            assert_eq!(view.backend_media(route, cx), Some(original));
+            let restored = view.backend_draft_receipt(route, cx).unwrap();
+            assert_eq!(restored.text, draft.text);
+            assert_eq!(view.take_retired_media(cx), recalled);
+            assert!(view.replace_backend_media(route, &restored, &DraftMedia::default(), window, cx));
+            assert!(!input.read(cx).value().contains("图像 1"));
+        });
     });
 }
 

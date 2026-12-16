@@ -11,7 +11,7 @@ use pion_ui::{animation::ScalarTransition, effects::motion::MotionClock};
 mod model;
 mod oneiron;
 mod render;
-pub(crate) use oneiron::OneironNav;
+pub(crate) use oneiron::{OneironNav, CREATION_LINKS};
 pub use model::TabId;
 pub(crate) use model::{HOLD, SLOP_SQUARED};
 use model::{Gesture, Order, Release, TABS, Target, index};
@@ -19,6 +19,9 @@ use crate::dock_host::DockHandle;
 use crate::workspace_dock::ALL_TABS as PROFILE_TABS;
 
 type ProfileOrder = [TabId; PROFILE_TABS.len()];
+// The fixed child slots follow the reorderable strip in the hit table, not
+// in visual order. Collapsed children have empty bounds.
+type Slots = [Bounds<Pixels>; PROFILE_TABS.len() + CREATION_LINKS.len() - 1];
 
 fn profile_step(order: impl AsRef<[TabId]>, tab: TabId, backwards: bool) -> TabId {
     model::step(order.as_ref(), tab, backwards)
@@ -80,7 +83,7 @@ impl WindowControl {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Layout {
-    slots: [Bounds<Pixels>; PROFILE_TABS.len()],
+    slots: Slots,
     clip: Option<Bounds<Pixels>>,
     bar: Bounds<Pixels>,
     viewport: Size<Pixels>,
@@ -308,7 +311,7 @@ impl TopbarView {
                 if this.dock.profile() {
                     let nav = match this.selected_navigation() {
                         nav @ OneironNav::Creation(_) => nav,
-                        _ => OneironNav::Tab(this.selected),
+                        _ => this.selected.into(),
                     };
                     this.reveal_navigation(nav);
                     cx.notify();
@@ -322,13 +325,15 @@ impl TopbarView {
                 if !window.is_visible() { this.rollback(window, cx); }
             }),
         ];
-        for (id, handle) in PROFILE_TABS.into_iter().zip(&focus) {
-            if dock.profile() {
+        let nav_focus = std::array::from_fn(|_| cx.focus_handle());
+        let creation = CREATION_LINKS.into_iter().map(|(page, _)| TabId::Creation(page)).zip(&nav_focus[3..]);
+        for (id, handle) in PROFILE_TABS.into_iter().zip(&focus).chain(creation) {
+            if dock.profile() || id.creation().is_some() {
                 subscriptions.push(cx.on_focus(handle, window, move |this: &mut Self, _, cx| {
                     // Pointer focus must not scroll a partly clipped source out
                     // from under an armed press. Selection can reveal it on release.
                     if this.gesture.is_none() {
-                        this.reveal_navigation(OneironNav::Tab(id));
+                        this.reveal_navigation(id.into());
                         cx.notify();
                     }
                 }));
@@ -338,13 +343,6 @@ impl TopbarView {
                     || this.title_fade.is_some_and(|fade| fade.tab == id) {
                     this.rollback(window, cx);
                 }
-            }));
-        }
-        let nav_focus = std::array::from_fn(|_| cx.focus_handle());
-        for ((page, _), handle) in oneiron::CREATION_LINKS.into_iter().zip(&nav_focus[3..]) {
-            subscriptions.push(cx.on_focus(handle, window, move |this: &mut Self, _, cx| {
-                this.reveal_navigation(OneironNav::Creation(page));
-                cx.notify();
             }));
         }
         Self {
@@ -487,6 +485,7 @@ impl TopbarView {
     }
 
     pub(crate) fn selected_slot(&self) -> usize {
+        if let Some(page) = self.selected.creation() { return oneiron::creation_index(page); }
         if self.dock.profile() { index(self.display_order(self.profile_order), self.selected) }
         else { index(self.display_order(self.order), self.selected) }
     }
@@ -684,7 +683,7 @@ impl TopbarView {
     fn publish_selection(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = tab;
         if self.dock.profile() || self.oneiron.enabled {
-            self.reveal_navigation(OneironNav::Tab(tab));
+            self.reveal_navigation(tab.into());
             // On overflow, scroll and the selection marker appear together.
             self.layout_changed |= self.tab_scroll.max_offset().x > px(0.);
         }
@@ -698,6 +697,21 @@ impl TopbarView {
         self.gesture.as_ref().map_or(order, |(g, _)| g.displayed(order))
     }
 
+    fn slot_tab(&self, slot: usize) -> TabId {
+        if slot >= PROFILE_TABS.len() {
+            TabId::Creation(CREATION_LINKS[slot - PROFILE_TABS.len() + 1].0)
+        } else { self.tab_order()[slot] }
+    }
+
+    // Branch children can split and swap panes, but stay beside their parent.
+    fn drag_target(&self, source: TabId, target: Target) -> Target {
+        let child = |id: TabId| id.creation().is_some() || self.oneiron.enabled && id == TabId::Memory;
+        match target {
+            Target::Slot(i) if child(source) || child(self.slot_tab(i)) => Target::Neither,
+            _ => target,
+        }
+    }
+
     fn pointer_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Left { return; }
         let Some(layout) = *self.measured.borrow() else { return; };
@@ -708,11 +722,10 @@ impl TopbarView {
         cx.stop_propagation();
         self.rollback(window, cx);
         if !self.accepts_input(window) || !layout.current(window) { return; }
-        let order: &[TabId] = if self.dock.profile() { &self.profile_order } else { &self.order };
-        let gesture = Gesture::new(order, slot, coords(event.position), self.started.elapsed());
-        let tab = gesture.tab;
+        let tab = self.slot_tab(slot);
+        let gesture = Gesture::new(tab, slot, coords(event.position), self.started.elapsed());
         self.gesture = Some((gesture, layout));
-        window.focus(&self.focus[index(PROFILE_TABS, tab)], cx);
+        window.focus(self.navigation_focus(tab.into()), cx);
         self.dock.begin(tab);
         cx.notify();
         window.refresh();
@@ -768,19 +781,19 @@ impl TopbarView {
 
     fn valid_title_layout(&self, tab: TabId, layout: Layout, window: &Window) -> bool {
         layout.current(window) && *self.measured.borrow() == Some(layout)
-            && self.focus[index(PROFILE_TABS, tab)].is_focused(window)
+            && self.navigation_focus(tab.into()).is_focused(window)
     }
 
     fn pointer_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, layout)) = self.gesture.as_ref() else { return; };
+        let Some((gesture, layout)) = self.gesture.as_ref() else { return; };
         // Wayland implicit grabs may deliver motion outside the viewport before Leave.
         if !layout.in_window(event.position) || event.pressed_button != Some(MouseButton::Left)
             || !self.valid_gesture(window) {
             self.rollback(window, cx);
             return;
         }
+        let target = self.drag_target(gesture.tab, layout.target(event.position));
         let Some((gesture, layout)) = &mut self.gesture else { return; };
-        let target = layout.target(event.position);
         let now = self.started.elapsed();
         if !gesture.motion(now, coords(event.position), target) {
             // Only early slop reaches this branch after the live-scope checks.
@@ -814,11 +827,13 @@ impl TopbarView {
         } else { None };
         self.retire_hold();
         self.layout_changed |= gesture.dragging();
-        let release = gesture.release(now, coords(event.position), layout.target(event.position));
+        let target = layout.target(event.position);
+        let target = if gesture.dragging() { self.drag_target(gesture.tab, target) } else { target };
+        let release = gesture.release(now, coords(event.position), target);
         let docked = matches!(release, Release::Dock(tab) if self.dock.drop_at(tab, event.position));
         self.dock.cancel();
         match release {
-            Release::Click(tab) => self.request_navigation(OneironNav::Tab(tab), window, cx),
+            Release::Click(tab) => self.request_navigation(tab.into(), window, cx),
             Release::Dock(tab) if docked => self.publish_selection(tab, window, cx),
             Release::Reorder { from, to } if from != to => {
                 if self.dock.profile() {

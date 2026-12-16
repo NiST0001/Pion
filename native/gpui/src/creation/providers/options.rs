@@ -103,7 +103,7 @@ fn caption(key: &str, value: &Value) -> String {
 }
 
 impl CreationPanel {
-    pub(in crate::creation) fn model_options(&self, spec: &Value, state: &Value, seconds: &str,
+    pub(in crate::creation) fn model_options(&self, spec: &Value, state: &Value, seconds: &str, layer: Option<&studio::Surface>,
         window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut controls = div().flex().flex_col().gap_2().flex_none();
         let video = self.page == CreationPage::Video;
@@ -126,7 +126,7 @@ impl CreationPanel {
                 let mut text = option_name(key).to_owned();
                 if !current.is_null() { text.push_str(&format!(" · {}", caption(key, current))); }
                 text.push_str(if open { " ▴" } else { " ▾" });
-                let chip = self.action(format!("node-option-{key}"), &text, window, cx, move |this, _| {
+                let chip = self.action_on(layer, format!("node-option-{key}"), &text, window, cx, move |this, _| {
                     this.form["nodeOption"] = if open { Value::Null } else { json!(field) };
                 }).h(px(28.)).px_2().text_size(px(14.));
                 chips = chips.child(studio::active(chip, open || !current.is_null(), self.palette, window, cx));
@@ -141,7 +141,7 @@ impl CreationPanel {
                     .map(|r| label(&r[0]).to_owned()).collect();
                 let field = key.to_owned();
                 let target = value.clone();
-                let button = self.action(format!("option-{service}-{key}-{raw}"), &caption(key, value), window, cx, move |this, cx| {
+                let button = self.action_on(layer, format!("option-{service}-{key}-{raw}"), &caption(key, value), window, cx, move |this, cx| {
                     let apply = |state: &mut Value| {
                         if let Some(options) = state.get_mut("options").and_then(Value::as_object_mut) {
                             for key in &reset { options.remove(key); }

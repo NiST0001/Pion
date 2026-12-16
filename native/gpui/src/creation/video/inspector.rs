@@ -522,7 +522,7 @@ impl CreationPanel {
         let t = find(&lane["generations"], &self.video.track).unwrap_or(lane);
         let mut panel = pane(self.palette, cx).child(div().min_w_0().flex().flex_none().items_center().gap_2()
             .child(heading).child(studio::caption(label(&t["name"]), self.palette).flex_1().min_w_0().truncate())
-            .when(kind(t) == "aiVideo" && lane["locked"] != true, |d| d.child(self.preview_button(window, cx))));
+            .when(kind(t) == "aiVideo" && lane["locked"] != true, |d| d.child(self.preview_button(None, window, cx))));
         if kind(t) == "aiAudio" && lane["locked"] != true {
             panel = panel.child(self.action("video-audio-prepare", "创建本地编排", window, cx, Self::prepare_audio));
         }

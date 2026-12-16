@@ -19,6 +19,7 @@ struct Output {
     muted: bool,
     stop: bool,
     finished: bool,
+    next: Option<Target>,
     error: Option<String>,
 }
 
@@ -59,6 +60,8 @@ impl CreationPanel {
 
 #[derive(Deserialize)]
 struct Plan {
+    #[serde(default)]
+    start: i64,
     width: u32,
     height: u32,
     #[serde(rename = "viewHeight")]
@@ -81,7 +84,7 @@ impl Movie {
             Self::Cached { file, .. } => VideoSource::start_monitor(VideoConfig {
                 path: file.into(), ffmpeg_path: ffmpeg, ffprobe_path: helper("PION_CREATION_FFPROBE", "/usr/bin/ffprobe")
             }, seek_seconds(first, rate)),
-            Self::Composite { live } => VideoSource::start_composite(ffmpeg, live.video.clone(), live.width, live.height, first),
+            Self::Composite { live } => VideoSource::start_composite(ffmpeg, live.video.clone(), live.width, live.height, first - live.start),
         }
     }
 
@@ -102,8 +105,33 @@ enum Target {
     Play { first: i64, repeat: Option<Interval> },
 }
 
+enum Source { Movie(Movie), Audio(String) }
+
+impl Source {
+    fn result(asset: &Value, path: &std::path::Path) -> Self {
+        let file = || path.to_string_lossy().into_owned();
+        if kind(asset) == "audio" { return Self::Audio(file()); }
+        let audio = asset["audioStreams"].as_u64().unwrap_or(0) > 0;
+        // Originals can lack a color tag (including VP9 with alpha). Use the editor's
+        // direct decode rather than treating them as a tagged monitor proxy.
+        if asset["color"].is_null()
+            && let (Some(w), Some(h)) = (asset["width"].as_u64(), asset["height"].as_u64()) {
+            let input = |graph: &str| CompositeInput {
+                sources: vec![path.into()], seeks: vec![], decoders: vec![], graph: graph.into(),
+            };
+            let mut video = input("[0:V:0]setpts=PTS-STARTPTS,format=rgba");
+            if let Some(decoder) = asset["videoDecoder"].as_str() { video.decoders.push(Some(decoder.into())); }
+            return Self::Movie(Movie::Composite { live: Plan {
+                start: 0, width: w as u32, height: h as u32, view_height: None, video,
+                audio: audio.then(|| input("[0:a:0]asetpts=PTS-STARTPTS")),
+            } });
+        }
+        Self::Movie(Movie::Cached { file: file(), audio })
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Playback {
+pub(in crate::creation) struct Playback {
     active: Option<Visit>,
     target: Option<Target>,
     started: bool,
@@ -116,9 +144,16 @@ impl Playback {
         self.image.as_ref()?.get(angle).cloned()
     }
 
-    pub(super) fn playing(&self) -> bool { matches!(self.target, Some(Target::Play { .. })) }
+    pub(in crate::creation) fn playing(&self) -> bool { matches!(self.target, Some(Target::Play { .. })) }
 
-    pub(super) fn needs_source(&self) -> bool { !self.started && self.target.is_some() }
+    pub(super) fn requested_start(&self) -> Option<i64> {
+        if self.started { return None; }
+        match self.target? {
+            Target::Still(first) | Target::Play { first, .. } => Some(first),
+        }
+    }
+
+    pub(super) fn needs_source(&self) -> bool { self.requested_start().is_some() }
 
     pub(super) fn pause(&mut self) {
         self.target = None;
@@ -129,7 +164,7 @@ impl Playback {
         }
     }
 
-    pub(super) fn stop(&mut self) {
+    pub(in crate::creation) fn stop(&mut self) {
         self.pause();
         self.started = false;
         self.image = None;
@@ -152,7 +187,7 @@ impl Playback {
         self.target = Some(Target::Play { first, repeat });
     }
 
-    fn launch(&mut self, movie: Movie, target: Target, rate: f64, cx: &mut App) {
+    fn launch(&mut self, source: Source, target: Target, rate: f64, cx: &mut App) {
         if !cx.has_global::<Jobs>() {
             cx.on_app_quit(|cx| {
                 let drain = CreationPanel::finish_playback(cx);
@@ -166,7 +201,11 @@ impl Playback {
         self.started = true;
         let clock = cx.background_executor().clone();
         let task = cx.background_executor().spawn(async move {
-            let result = play(&movie, target, rate, &output, || clock.timer(Duration::from_millis(5))).await;
+            let wait = || clock.timer(Duration::from_millis(5));
+            let result = match source {
+                Source::Movie(movie) => play(&movie, target, rate, &output, wait).await,
+                Source::Audio(file) => audio::listen(&file, &output, wait).await,
+            };
             let mut slot = output.lock().unwrap();
             if let Err(error) = result { slot.error = Some(format!("播放失败：{error}")); }
             slot.finished = true;
@@ -177,38 +216,68 @@ impl Playback {
     }
 
     fn collect(&mut self, seq: &Value, cursor: &mut i64, error: &mut Option<String>) {
-        let Some(visit) = &self.active else { return };
+        if let Some(pts) = self.receive_frame(error) { *cursor = seconds_to_frames(seq, pts); }
+    }
+
+    fn receive_frame(&mut self, error: &mut Option<String>) -> Option<f64> {
+        let visit = self.active.as_ref()?;
+        let mut position = None;
         let mut slot = visit.lock().unwrap();
         if !slot.stop {
             if let Some((pts, image)) = slot.frame.take() {
-                *cursor = seconds_to_frames(seq, pts);
+                position = Some(pts);
                 self.image = Some(image);
             }
             self.muted = slot.muted;
             if let Some(message) = slot.error.take() { *error = Some(message); }
-            if slot.finished { self.target = None; }
+            if slot.finished {
+                self.target = slot.next.take();
+                if self.target.is_some() { self.started = false; }
+            }
         }
         if slot.finished {
             drop(slot);
             self.active = None;
         }
+        position
+    }
+
+    pub(in crate::creation) fn toggle_result(&mut self) {
+        if self.playing() { self.stop(); }
+        else { self.muted = false; self.start(0, None); }
+    }
+
+    // A history take plays its own local original, independent of the timeline cursor and recipe.
+    pub(in crate::creation) fn result_frame(&mut self, asset: &Value, path: &std::path::Path, error: &mut Option<String>,
+        window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+        self.receive_frame(error);
+        if let Some(target) = self.target {
+            if self.active.is_none() {
+                self.launch(Source::result(asset, path), target, asset["fps"].as_f64().unwrap_or(30.), cx);
+            }
+            window.request_animation_frame();
+        }
+        self.retain_image(window, cx);
+        self.view(0)
     }
 
     pub(super) fn update(&mut self, source: Option<&Value>, seq: &Value, cursor: &mut i64, error: &mut Option<String>,
         window: &mut Window, cx: &mut App) {
+        if let Some(Target::Still(frame)) = self.target && (frame != *cursor || frame >= extent(seq)) {
+            self.stop();
+            return;
+        }
         let Some(source) = source else {
             if self.started { self.stop(); }
             return;
         };
+        let requested = self.target;
         self.collect(seq, cursor, error);
         if let Some(target) = self.target {
-            if let Target::Still(frame) = target && (frame != *cursor || frame >= extent(seq)) {
-                self.stop();
-                return;
-            }
-            if self.active.is_none() {
+            // A loop returning to an earlier in-point needs that frame's recipe on the next paint.
+            if self.active.is_none() && self.target == requested {
                 match Movie::deserialize(source) {
-                    Ok(movie) => self.launch(movie, target, fps(seq), cx),
+                    Ok(movie) => self.launch(Source::Movie(movie), target, fps(seq), cx),
                     Err(e) => {
                         self.stop();
                         *error = Some(format!("读取播放数据失败：{e}"));
@@ -218,6 +287,10 @@ impl Playback {
             }
             window.request_animation_frame();
         }
+        self.retain_image(window, cx);
+    }
+
+    fn retain_image(&self, window: &mut Window, cx: &mut App) {
         let Some(image) = self.image.as_ref() else { return };
         // All visible views of a frame share one atlas lifetime, including a paused program.
         let atlas = window.use_keyed_state("video-monitor-atlas", cx, |window, cx: &mut Context<Option<Pictures>>| {
@@ -271,6 +344,10 @@ async fn play<F: Future>(movie: &Movie, target: Target, rate: f64, output: &Visi
         }
         result?;
         let Some(range) = repeat else { break };
+        if matches!(movie, Movie::Composite { live } if range.first < live.start) {
+            output.lock().unwrap().next = Some(Target::Play { first: range.first, repeat });
+            break;
+        }
         first = range.first;
     }
     Ok(())
@@ -372,6 +449,19 @@ mod tests {
             source.finish_blocking().unwrap();
         }
         eprintln!("seek to RGBA (ms): {times:?}");
+        // A live cut retains the GOP preroll and lets the fps filter select the source frame.
+        let live = CompositeInput {
+            sources: vec![path.clone()], decoders: vec![], seeks: vec![Some(86. / rate)],
+            graph: "[0:V:0]fps=30000/1001:start_time=0,trim=start_frame=87,\
+                colorspace=all=bt709:trc=iec61966-2-1:format=yuv444p,format=rgba,setpts=N+87".into(),
+        };
+        let mut cut = VideoSource::start_composite("/usr/bin/ffmpeg".into(), live, linear[0].width, linear[0].height, 0).unwrap();
+        for (n, expected) in linear[87..].iter().enumerate() {
+            let frame = next(&mut cut, Duration::from_secs(n as u64));
+            assert_eq!(frame.pts_seconds, expected.pts_seconds);
+            assert_eq!(frame.rgba, expected.rgba, "live frame {}", n + 87);
+        }
+        cut.finish_blocking().unwrap();
         let second = next(&mut background, Duration::from_secs(1));
         assert_eq!((second.source, second.sequence), (wallpaper.source, 1));
         background.finish_blocking().unwrap();
@@ -423,13 +513,23 @@ mod tests {
             assert!(slot.error.is_none(), "{:?}", slot.error);
             let pending = slot.retained.lock().unwrap();
             assert!(pending.audio.is_empty() && pending.video.is_empty());
-            frames.into_inner()
+            (frames.into_inner(), slot.next)
         };
         let repeat = Some(Interval { first: 4, last: 14 });
-        let played = run(&data, Target::Play { first: 6, repeat }, 22);
-        assert_eq!(played, (6..=14).chain(4..=14).chain(4..=5).collect::<Vec<_>>());
+        let at = |mut data: Value, start| {
+            let live = &mut data["live"];
+            live["start"] = json!(start);
+            live["video"]["graph"] = json!(format!("{},trim=start_frame={start}", label(&live["video"]["graph"])));
+            data
+        };
+        let (first, next) = run(&at(data.clone(), 6), Target::Play { first: 6, repeat }, 22);
+        assert_eq!(first, (6..=14).collect::<Vec<_>>());
+        assert_eq!(next, Some(Target::Play { first: 4, repeat }));
+        let (played, _) = run(&at(data.clone(), 4), next.unwrap(), 13);
+        assert_eq!(played, (4..=14).chain(4..=5).collect::<Vec<_>>());
         data["live"].as_object_mut().unwrap().remove("audio");
-        let resumed = run(&data, Target::Play { first: *played.last().unwrap(), repeat: None }, 6);
+        let last = *played.last().unwrap();
+        let (resumed, _) = run(&at(data, last), Target::Play { first: last, repeat: None }, 6);
         assert_eq!(resumed, [5, 6, 7, 8, 9, 10]);
     }
 
@@ -490,6 +590,30 @@ mod tests {
         assert!(slot.stop && slot.error.is_none());
         let pending = slot.retained.lock().unwrap();
         assert!(pending.audio.is_empty() && pending.video.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires a short untagged 64×48 video with audio; SDL dummy output only"]
+    fn node_history_plays_an_original_and_its_audio_and_retires_both() {
+        let path = PathBuf::from(std::env::var_os("PION_CREATION_TAKE_FIXTURE").unwrap());
+        let visit = Visit::default();
+        let now = std::time::Instant::now();
+        let wait = || {
+            assert!(now.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+            std::future::ready(())
+        };
+        let asset = json!({"kind":"video","width":64,"height":48,"audioStreams":1});
+        let Source::Movie(movie) = Source::result(&asset, &path) else { panic!() };
+        let target = Target::Play { first: 0, repeat: None };
+        pollster::block_on(play(&movie, target, 10., &visit, wait)).unwrap();
+        let Source::Audio(file) = Source::result(&json!({"kind":"audio"}), &path) else { panic!() };
+        pollster::block_on(audio::listen(&file, &visit, wait)).unwrap();
+        let slot = visit.lock().unwrap();
+        assert!(slot.frame.as_ref().unwrap().0 > 0.);
+        assert!(slot.error.is_none() && !slot.muted, "{:?}", slot.error);
+        let retained = slot.retained.lock().unwrap();
+        assert!(retained.audio.is_empty() && retained.video.is_empty());
     }
 
     #[test]

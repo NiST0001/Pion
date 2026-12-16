@@ -3,6 +3,7 @@ import { mkdir, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { CreationGuard, OpenProject } from '../../shared/creation'
 import { importAssets } from './assets'
+import { canvasFolder } from './folders'
 import { findNode, nodeInputs } from './nodes'
 import { renderSound } from './render'
 
@@ -22,9 +23,12 @@ export async function renderNodeAudio(open: OpenProject, id: unknown, concatenat
   try {
     await renderSound(open, clips, length, file)
     guard()
-    const [result] = await importAssets(open, [file])
+    const [result] = await importAssets(open, [file], canvasFolder(node.canvasId))
     result.name = `${clips.length === 1 ? '提取音频' : concatenate ? '拼接' : '混音'} · ${open.project.assets.length}.wav`
     node.assetId = result.id
+    // Local renders are project edits, not provider jobs. Keep earlier takes when the pin changes.
+    node.audioOutputs ??= []
+    node.audioOutputs.push({ assetId: result.id, createdAt: result.updatedAt })
   } finally {
     await rm(file, { force: true })
   }

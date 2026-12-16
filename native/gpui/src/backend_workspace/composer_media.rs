@@ -4,7 +4,7 @@ use crate::{
     backend_chat::Selection,
     backend_interactions::{InlineReferenceAction, InlineReferenceControls, InlineReferenceRequest},
     backend_media::{MediaContext, MediaEvent, MediaKind, ReleaseOutcome},
-    composer_view::{BackendPasteTarget, BackendPickedFiles, MainView},
+    composer_view::{BackendPasteTarget, BackendPickedFiles, InputStep, MainView},
     draft_media::DraftMedia,
     glass_window::clipboard_attachment::PastePayload,
     inline_trigger::InlineTrigger,
@@ -41,6 +41,24 @@ impl Workspace {
         if content.read(cx).active_backend_media_route(cx) != Some(selection.route.as_str()) { return None; }
         let draft = content.update(cx, |view, cx| view.completed_backend_draft_receipt(&selection.route, window, cx))?;
         Some(MediaContext { selection, draft })
+    }
+
+    pub(crate) fn recall_input(&mut self, up: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> bool {
+        let Some(selection) = self.chat.selection() else { return false; };
+        let pending = self.media.pending_recall();
+        let cursor = pending.filter(|(c, _)| c.selection == *selection
+            && content.read(cx).backend_draft_receipt(&selection.route, cx).as_ref() == Some(&c.draft)).map(|(_, key)| key);
+        let Some(step) = content.update(cx, |view, cx| view.recall_input(&selection.route, up, cursor,
+            |sdk| self.chat.history().is_some_and(|h| h.user_media_known(sdk)), window, cx)) else { return false; };
+        if pending.is_some() { self.media.retire(); }
+        self.retire_inline_references(cx);
+        self.notice = None;
+        if let InputStep::Fetch { key, entry_id } = step
+            && self.media_context(content, window, cx).is_none_or(|c| self.media.recall(c, key, entry_id).is_err()) {
+            self.notice = Some("附件取回失败，原稿已保留。");
+        }
+        self.dirty = true;
+        true
     }
 
     fn paste_context(&self, target: &BackendPasteTarget, content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> Option<MediaContext> {
@@ -382,7 +400,7 @@ impl Workspace {
                     if paste_allowed && (!rejected.is_empty() || !unused.is_empty())
                         && let Some(current) = self.media_context(content, window, cx).filter(|c| c.selection == context.selection)
                     {
-                        let _ = self.media.release_unadopted(current, rejected, unused);
+                        let _ = self.media.release_unused(current, rejected, unused);
                     }
                     if authorized || (paste_allowed && self.chat.selection() == Some(&context.selection)) {
                         self.notice = if !applied { Some(PASTE_NOT_ADDED) }
@@ -396,6 +414,21 @@ impl Workspace {
                     self.notice = if !applied { Some("附件未加入 · 已有草稿保留") }
                         else if failure.is_some() || count != selected { Some("已加入部分文件 · 其余文件未加入") }
                         else { None };
+                }
+            }
+            MediaEvent::Recalled { context, key, entry_id, result } => {
+                let route = &context.selection.route;
+                let current = key.filter(|_| paste_allowed && self.chat.selection() == Some(&context.selection));
+                match result {
+                    Ok((text, media)) => {
+                        content.update(cx, |view, cx| {
+                            let applied = current.is_some_and(|key| view.finish_input_recall(route, &context.draft,
+                                key, &entry_id, &text, &media, window, cx));
+                            if !applied { view.retire_recall_media(route, media, cx); }
+                        });
+                    }
+                    Err(_) if current.is_some() => self.notice = Some("附件取回失败，原稿已保留。"),
+                    Err(_) => {}
                 }
             }
             MediaEvent::Preview { context, id, result } => {

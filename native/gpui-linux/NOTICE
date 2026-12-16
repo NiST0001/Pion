@@ -7,4 +7,6 @@ See LICENSE-APACHE for the license text.
 
 Pion modified the Wayland keyboard dispatch and clipboard implementation and
 added an asynchronous, offer-scoped clipboard reader for Composer Ctrl+V
-and terminal Ctrl+Shift+V.
+and terminal Ctrl+Shift+V. Oneiron also patched asynchronous clipboard
+selection, file URI and copied-files exchange, and pointer modality on
+Wayland data-device entry for the file browser.

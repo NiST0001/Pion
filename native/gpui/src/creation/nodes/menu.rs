@@ -17,7 +17,7 @@ pub(super) struct Menu {
 enum Page { Commands, Name { create: bool }, Destinations }
 
 #[derive(Clone)]
-enum Action { Add(&'static str), Open, Folder, Rename, Move, Place(String), Remove }
+enum Action { Add(&'static str), Open, Folder, Rename, Move, Place(String), Remove, History }
 
 impl CreationPanel {
     pub(super) fn visit_folder(&mut self, key: &str) {
@@ -92,6 +92,11 @@ impl CreationPanel {
             }
             Action::Place(key) => self.place_items(&key, cx),
             Action::Add(kind) => self.insert_item(kind, menu.world, None, cx),
+            Action::History => {
+                window.focus(&menu.trigger, cx);
+                self.open_node_history(window, cx);
+                return;
+            }
             Action::Open => self.visit_folder(&self.selected.clone()),
             Action::Remove => self.remove_node(cx),
         }
@@ -135,7 +140,7 @@ impl CreationPanel {
         };
         if matches!(menu.page, Page::Destinations) {
             // Prune every moving subtree before walking the same destination tree as the sidebar.
-            let folders = rows(&self.data["project"]["nodeFolders"]).iter().filter(|f| !self.picked(id(f)))
+            let folders = members(&self.data["project"]["nodeFolders"], &self.board.canvas).filter(|f| !self.picked(id(f)))
                 .map(|f| OrganizerFolder { id: id(f).into(), name: label(&f["name"]).into(),
                     parent: f["folderId"].as_str().map(str::to_owned), collapsed: false, order: None }).collect::<Vec<_>>();
             let parent = (!self.board.folder.is_empty()).then_some(self.board.folder.as_str());
@@ -155,6 +160,7 @@ impl CreationPanel {
             let count = self.board.group.len();
             if folder { list = list.child(item("open", "打开文件夹", Action::Open)); }
             if count == 0 {
+                if !folder { list = list.child(item("history", "节点历史", Action::History)); }
                 list = list.child(item("rename", if folder { "重命名文件夹…" } else { "重命名节点…" }, Action::Rename));
             } else { list = list.child(studio::caption(&format!("已选 {count} 项"), p).px_3().py_1()); }
             let remove = if count > 0 { "删除所选项" } else if folder { "删除文件夹，保留内容" } else { "删除节点" };
@@ -172,7 +178,7 @@ impl CreationPanel {
             let enabled = !submit || self.ready() && !self.fields[NAME].read(cx).value().trim().is_empty();
             let focus = menu.focus.clone();
             footer = footer.child(self.floating_action(key, title, enabled, &option, window, cx)
-                .when(submit && enabled, |b| b.text_color(rgb(p.selection_ink())))
+                .when(submit && enabled, |b| studio::accent(b, p, window, cx))
                 .on_click(cx.listener(move |this, event, window, cx| {
                     if !primary_activation(event) || this.board.menu.as_ref().is_none_or(|m| m.focus != focus)
                         || this.settings_composing(window, cx) { return; }

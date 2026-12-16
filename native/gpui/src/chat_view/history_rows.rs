@@ -161,13 +161,13 @@ impl BackendRowContent {
             self.markdown = OwnedBlocks::default();
         } else {
             self.user_text = SharedString::default();
-            self.markdown.update(&row.text);
+            self.markdown.update_body(&row.text, row.tool_group.as_ref());
         }
     }
 
     fn matches_text(&self, row: &BackendRow) -> bool {
         let old = &self.rows[self.index];
-        !self.dirty && old.user == row.user && old.text == row.text
+        !self.dirty && old.same_body(row)
     }
 
     fn progress(&self, row: &BackendRow, now: f64) -> RevealProgress {
@@ -288,8 +288,7 @@ impl BackendHistoryRows {
         }
         let animate = self.animate_reply(window, cx);
         let body = (|| {
-            if !row.user && row.text.is_empty() && (row.turn_time.is_some() || row.turn_files.is_some())
-            {
+            if !row.user && !row.has_body() && (row.turn_time.is_some() || row.turn_files.is_some()) {
                 return div().into_any_element(); // Metadata-only fallback, no message bubble.
             }
             let Some(key) = unique_key else {
@@ -302,7 +301,7 @@ impl BackendHistoryRows {
                     return message(index, true, row.text.clone(), &self.frame, self.forced, self.oneiron).into_any_element();
                 }
                 let mut markdown = OwnedBlocks::default();
-                markdown.update(&row.text);
+                markdown.update_body(&row.text, row.tool_group.as_ref());
                 let body = if measure_only { markdown.measure(self.forced, false) }
                     else { markdown.render(self.forced, false, false, self.markdown_now, &self.markdown_receipts, None, search, index) };
                 if row.user { return user_bubble(row, body, index, &self.frame, self.forced, self.oneiron).into_any_element(); }
@@ -364,7 +363,7 @@ impl BackendHistoryRows {
                 .child(div().text_size(px(17.)).line_height(px(24.)).font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(ink(self.forced, 0xff946c)).child(format!("回复失败 · {reason}")))
                 .child(div().text_size(px(15.)).line_height(px(22.)).text_color(ink(self.forced, FOREGROUND)).child(advice));
-            if row.text.is_empty() { detail.into_any_element() }
+            if !row.has_body() { detail.into_any_element() }
             else { div().min_w_0().flex().flex_col().gap(px(4.)).child(body).child(detail).into_any_element() }
         } else { body };
         let Some(card) = row.turn_files.as_ref().filter(|_| self.row_actions && self.ready) else { return body; };

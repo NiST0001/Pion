@@ -308,8 +308,8 @@ fn long_activity_drawer_preserves_scroll_extent_during_disclosure() {
                     route.disclosure.amount = step as f32 / 8.;
                     route.detail.clone()
                 });
-                // The first slot holds the optional status label; the next owns the activity list.
-                let height = scroll.bounds_for_item(1).unwrap().size.height;
+                // The wheel now sits outside the tracked body, which owns slot zero.
+                let height = scroll.bounds_for_item(0).unwrap().size.height;
                 assert!(height > px(14000.));
                 assert_eq!(*full.get_or_insert(height), height);
                 eprintln!("drawer {step} height={height:?} elapsed={:?}", start.elapsed());
@@ -330,7 +330,7 @@ fn long_activity_drawer_preserves_scroll_extent_during_disclosure() {
                 let chat = &mut layout.chat;
                 chat.backend.as_mut().unwrap().status_label = "updated".into();
             });
-            assert!(scroll.bounds_for_item(1).unwrap().size.height > full.unwrap());
+            assert!(scroll.bounds_for_item(0).unwrap().size.height > full.unwrap());
             assert_eq!(scroll.offset().y, offset);
         }).unwrap();
         quit(cx);

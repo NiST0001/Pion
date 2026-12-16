@@ -677,10 +677,23 @@ fn disclosure_mark(open: bool) -> impl IntoElement {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Mark { New, Tools, Archive, Search, Project, Branch, Folder, Star, Filter, Refresh }
+pub(crate) enum Mark { New, Tools, Archive, Search, Project, Branch, Folder, Star, Filter, Refresh, Home, Drive, Eye(bool) }
 
 /// Thin foreground marks on the existing sidebar surface. No new lamp or asset.
-pub(super) fn project_icon(mark: Mark, warm: bool) -> impl IntoElement {
+pub(super) fn project_icon(mark: Mark, warm: bool) -> impl IntoElement + gpui::Styled {
+    let ink = if !warm { 0xeff5f8 } else { match mark {
+        Mark::Project | Mark::Star => SIGNAL_ORANGE,
+        Mark::New | Mark::Branch | Mark::Search => WHITE,
+        _ => TOOL_MUTED,
+    }};
+    mark_icon(mark, ink, if warm { SIGNAL_ORANGE } else { WHITE })
+}
+
+pub(crate) fn place_icon(mark: Mark, ink: u32) -> impl IntoElement + gpui::Styled {
+    mark_icon(mark, ink, ink)
+}
+
+fn mark_icon(mark: Mark, ink: u32, face_ink: u32) -> impl IntoElement + gpui::Styled {
     gpui::canvas(|_,_,_|(),move |b,_,window,_| {
         let b = crate::p4_models::panel_style::projected_icon(b);
         let p = |x: f32, y: f32| gpui::point(b.left() + b.size.width * (x / 16.), b.top() + b.size.height * (y / 16.));
@@ -690,12 +703,31 @@ pub(super) fn project_icon(mark: Mark, warm: bool) -> impl IntoElement {
             for &(x,y) in &points[1..] { path.line_to(p(x,y)); }
         };
         match mark {
+            Mark::Home => {
+                line(&[(0.8, 7.8), (8., 1.5), (15.2, 7.8)]);
+                line(&[(2.5, 6.5), (2.5, 14.), (6.2, 14.), (6.2, 9.), (9.8, 9.), (9.8, 14.), (13.5, 14.), (13.5, 6.5)]);
+            }
+            Mark::Drive => {
+                line(&[(1., 9.), (3.5, 3.), (12.5, 3.), (15., 9.), (15., 13.), (1., 13.), (1., 9.), (15., 9.)]);
+                line(&[(10.5, 11.), (13., 11.)]);
+            }
+            Mark::Eye(visible) => {
+                if !visible { line(&[(1.7, 1.7), (14.3, 14.3)]); }
+                path.move_to(p(0.8, 8.));
+                path.cubic_bezier_to(p(15.2, 8.), p(5., 1.3), p(11., 1.3));
+                path.cubic_bezier_to(p(0.8, 8.), p(11., 14.7), p(5., 14.7));
+                path.move_to(p(10.2, 8.));
+                for i in 1..=20 {
+                    let a = std::f32::consts::TAU * i as f32 / 20.;
+                    path.line_to(p(8. + 2.2 * a.cos(), 8. + 2.2 * a.sin()));
+                }
+            }
             Mark::Project => {
                 // A solid top face and two open layers stay legible at sidebar size.
                 let mut face = gpui::PathBuilder::fill();
                 face.add_polygon(&[p(8., 0.9), p(15.4, 4.5), p(8., 8.1), p(0.6, 4.5)], true);
                 if let Ok(face) = face.build() {
-                    window.paint_path(face, rgb(if warm { SIGNAL_ORANGE } else { WHITE }));
+                    window.paint_path(face, rgb(face_ink));
                 }
                 for y in [8., 11.4] {
                     line(&[(1.3, y), (8., y + 3.25), (14.7, y)]);
@@ -740,11 +772,6 @@ pub(super) fn project_icon(mark: Mark, warm: bool) -> impl IntoElement {
             Mark::Search=>{line(&[(10.,10.),(14.,14.)]); path.move_to(p(11.5,6.7));
                 for i in 1..=24 { let a=std::f32::consts::TAU*i as f32/24.; path.line_to(p(6.7+4.8*a.cos(),6.7+4.8*a.sin())); }}
         }
-        let ink = if !warm { 0xeff5f8 } else { match mark {
-            Mark::Project | Mark::Star => SIGNAL_ORANGE,
-            Mark::New | Mark::Branch | Mark::Search => WHITE,
-            _ => TOOL_MUTED,
-        }};
         if let Ok(path) = path.build() { window.paint_path(path, rgb(ink)); }
     }).size(px(if matches!(mark, Mark::Project) { 19. } else { 16. })).flex_none()
 }

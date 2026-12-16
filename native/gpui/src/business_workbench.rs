@@ -19,6 +19,9 @@ const PREFERENCES: usize = 8;
 const BOTS: usize = 9;
 const MEMORY: usize = 10;
 const CREATION: usize = 11;
+mod creation;
+use creation::CreationDock;
+pub(crate) use creation::CreationLink;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Destination { General, Session, Appearance, About, Diagnostics, Models, Providers, Subagents, Capabilities, Security, Questions, Notifications, TaskHistory, Verification, SessionAction, Archive, Clone, Usage, Plugins, Creation }
 
@@ -192,6 +195,7 @@ pub struct BusinessWorkbench {
     pub(crate) memory: Entity<crate::bots::BotPanel>,
     pub(crate) creation: Entity<crate::creation::CreationPanel>,
     creation_scope: BusinessScope,
+    creation_dock: CreationDock,
     plugins: Entity<PluginsPanel>,
     preferences: Entity<PreferencesPanel>,
     input_enabled: bool,
@@ -245,17 +249,17 @@ impl BusinessWorkbench {
         let bots = cx.new(|_| crate::bots::BotPanel::new(tickets.clone(), false));
         let memory = cx.new(|_| crate::bots::BotPanel::new(tickets.clone(), true));
         let creation = cx.new(|_| crate::creation::CreationPanel::new(tickets.clone()));
+        let creation_dock = CreationDock::new(tickets.clone(), creation.clone());
         let preferences = cx.new(|cx| PreferencesPanel::new(tickets, NativePalette::default(), window, cx));
         macro_rules! subscribe { ($pane:ident, $index:expr) => { cx.subscribe(&$pane, |this, _, request: &BusinessRequest, cx| {
             if this.pending.contains_key(&request.ticket) { return; }
-            let epoch = if $index == CREATION { this.creation_scope.epoch } else { this.scope.epoch };
-            this.pending.insert(request.ticket, (epoch, $index));
+            this.pending.insert(request.ticket, (this.scope.epoch, $index));
             if this.accepts(request, cx) { cx.emit(request.clone()); }
             else { this.rejected(request.ticket, cx); } // Retired before reaching Root: never submitted.
         }) }; }
         let subscriptions = vec![subscribe!(models, 0), subscribe!(capabilities, 1), subscribe!(tasks, 2), subscribe!(git, 3),
             subscribe!(verification, 4), subscribe!(sessions, 5), subscribe!(usage, 6), subscribe!(plugins, PLUGINS), subscribe!(preferences, PREFERENCES),
-            subscribe!(bots, BOTS), subscribe!(memory, MEMORY), subscribe!(creation, CREATION),
+            subscribe!(bots, BOTS), subscribe!(memory, MEMORY), Self::listen_creation(&creation, 0, cx),
             cx.subscribe(&bots, |_, _, event: &crate::bots::BotOpen, cx| cx.emit(event.clone())),
             cx.subscribe(&preferences, |this, _, event: &PreferencesEvent, cx| {
                 // Confirmed display writes are already filtered by the pane's receipt
@@ -302,7 +306,7 @@ impl BusinessWorkbench {
             })];
         Self { models, capabilities, tasks, git, verification, sessions, usage, plugins, preferences, input_enabled: true, refresh_pending: false, auth, destination: None, navigation_revision: 0,
             scope: BusinessScope { target: None, epoch: 0, selection: 0, active: false },
-            creation, creation_scope: BusinessScope { target: None, epoch: 0, selection: 1, active: false },
+            creation, creation_dock, creation_scope: BusinessScope { target: None, epoch: 0, selection: 1, active: false },
             palette: NativePalette::default(), pending: BTreeMap::new(), _subscriptions: subscriptions,
             switch_subscribed: false, dock_git: None, dock_tasks: false, dock_usage: false, dock_bots: [false; 2], bots, memory,
             focus: cx.focus_handle(),
@@ -337,7 +341,7 @@ impl BusinessWorkbench {
     pub(crate) fn set_creation_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         if self.creation_scope == scope { return; }
         self.creation_scope = scope.clone();
-        self.creation.update(cx, |pane, cx| pane.set_scope(scope, cx));
+        self.creation_dock.bind(scope, cx);
         cx.notify();
     }
     pub fn navigation_revision(&self) -> u64 { self.navigation_revision }
@@ -411,8 +415,7 @@ impl BusinessWorkbench {
     }
 
     fn sync_creation_input(&self, cx: &mut Context<Self>) {
-        let enabled = self.input_enabled && self.destination == Some(Destination::Creation);
-        self.creation.update(cx, |pane, cx| pane.set_input_enabled(enabled, cx));
+        self.creation_dock.input(self.input_enabled, self.destination == Some(Destination::Creation), cx);
     }
 
     /// Pass the overlay height for Settings, or zero when the topbar reserves its own space.
@@ -603,8 +606,8 @@ impl BusinessWorkbench {
                 && request_matches(&self.scope, 3, request) && self.git.read(cx).can_dispatch(request);
         }
         if request.params["domain"] == "creation" {
-            return (settings_read(request) || self.destination == Some(Destination::Creation))
-                && request_matches(&self.creation_scope, CREATION, request) && self.creation.read(cx).can_dispatch(request);
+            return request_matches(&self.creation_scope, CREATION, request)
+                && self.creation_dock.accepts(request, self.destination == Some(Destination::Creation), cx);
         }
         if request.params["domain"] == "bots" {
             return request_matches(&self.scope, BOTS, request) &&
@@ -630,7 +633,9 @@ impl BusinessWorkbench {
         }
     }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) {
-        self.palette = palette; each!(self, cx, pane, cx, { pane.set_palette(palette, cx); }); cx.notify();
+        self.palette = palette; each!(self, cx, pane, cx, { pane.set_palette(palette, cx); });
+        for panel in self.creation_dock.extra() { panel.update(cx, |pane, cx| pane.set_palette(palette, cx)); }
+        cx.notify();
     }
     pub fn receive(&mut self, response: &Response, cx: &mut Context<Self>) {
         if response.method != AgentMethod::BusinessRequest
@@ -640,7 +645,8 @@ impl BusinessWorkbench {
         match tab { 0 => receive!(models), 1 => receive!(capabilities), 2 => receive!(tasks), 3 => receive!(git),
             4 => receive!(verification), 5 => receive!(sessions), 6 => receive!(usage),
             PLUGINS => receive!(plugins), PREFERENCES => receive!(preferences),
-            BOTS => receive!(bots), MEMORY => receive!(memory), CREATION => receive!(creation), _ => {} };
+            BOTS => receive!(bots), MEMORY => receive!(memory),
+            CREATION.. => self.creation_dock.receive(tab - CREATION, response, cx) };
         cx.notify();
     }
     pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) {
@@ -649,7 +655,8 @@ impl BusinessWorkbench {
         match tab { 0 => rejected!(models), 1 => rejected!(capabilities), 2 => rejected!(tasks), 3 => rejected!(git),
             4 => rejected!(verification), 5 => rejected!(sessions), 6 => rejected!(usage),
             PLUGINS => rejected!(plugins), PREFERENCES => rejected!(preferences),
-            BOTS => rejected!(bots), MEMORY => rejected!(memory), CREATION => rejected!(creation), _ => {} };
+            BOTS => rejected!(bots), MEMORY => rejected!(memory),
+            CREATION.. => self.creation_dock.rejected(tab - CREATION, ticket, cx) };
         cx.notify();
     }
     pub fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
@@ -665,7 +672,7 @@ impl BusinessWorkbench {
         self.preferences.update(cx, |p, cx| p.owner_closed(epoch, cx));
         self.bots.update(cx, |p, cx| p.owner_closed(epoch, cx));
         self.memory.update(cx, |p, cx| p.owner_closed(epoch, cx));
-        self.creation.update(cx, |p, cx| p.owner_closed(epoch, cx));
+        self.creation_dock.owner_closed(epoch, cx);
         if self.creation_scope.epoch == epoch && self.creation_scope.active {
             self.set_creation_scope(BusinessScope { active: false, ..self.creation_scope.clone() }, cx);
         }

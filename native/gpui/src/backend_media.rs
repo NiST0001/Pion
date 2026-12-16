@@ -75,6 +75,7 @@ pub enum MediaEvent {
     /// skip unsupported inputs; `selected` includes them for the final notice.
     Prepared { context: MediaContext, media: DraftMedia, selected: usize, failure: Option<MediaError>,
         paste: bool, retired: bool, unused: DraftMedia },
+    Recalled { context: MediaContext, key: Option<u64>, entry_id: String, result: Result<(String, DraftMedia), MediaError> },
     Preview { context: MediaContext, id: String, result: Result<DraftPreview, MediaError> },
     /// Private reclamation result; it never authorizes editor changes.
     Released(ReleaseOutcome),
@@ -170,6 +171,7 @@ impl Batch {
 
 enum Operation {
     Prepare(Batch),
+    Recall { key: Option<u64>, entry_id: String },
     Preview(MediaKind, String),
     Release(VecDeque<(MediaKind, Vec<String>)>),
 }
@@ -273,10 +275,23 @@ impl BackendMedia {
         self.queue_prepare(context, base, 1, true, true, VecDeque::from([Ok(pick)]))
     }
 
+    pub fn pending_recall(&self) -> Option<(&MediaContext, u64)> {
+        let Intent { context, op: Operation::Recall { key: Some(key), .. } } = self.intent.as_ref()? else { return None; };
+        Some((context, *key))
+    }
+
+    pub fn recall(&mut self, context: MediaContext, key: u64, entry_id: String) -> Result<(), &'static str> {
+        // Background release receipts have no editor effect. Keep the RPC, yield the lane to ↑/↓.
+        if matches!(self.intent.as_ref().map(|i| &i.op), Some(Operation::Release(_))) { self.retire(); }
+        self.admit(&context)?;
+        self.intent = Some(Intent { context, op: Operation::Recall { key: Some(key), entry_id } });
+        Ok(())
+    }
+
     pub fn deactivate(&mut self) {
         // The OS picker is allowed to complete before reactivation. Drop and
         // preview intents lose display authority immediately on deactivation.
-        if self.intent.as_ref().is_some_and(|i| matches!(&i.op, Operation::Preview(..))
+        if self.intent.as_ref().is_some_and(|i| matches!(&i.op, Operation::Preview(..) | Operation::Recall { .. })
             || matches!(&i.op, Operation::Prepare(batch) if batch.dropped)) { self.retire(); }
     }
 
@@ -296,8 +311,8 @@ impl BackendMedia {
         self.release_groups(context, vec![(kind, vec![id.to_owned()])])
     }
 
-    /// Only exact, fresh prepare receipts that were never put in an editor.
-    pub fn release_unadopted(&mut self, context: MediaContext, media: DraftMedia, unused: DraftMedia) -> Result<(), &'static str> {
+    /// Fresh unused receipts or retired history media after the journal catches up.
+    pub fn release_unused(&mut self, context: MediaContext, media: DraftMedia, unused: DraftMedia) -> Result<(), &'static str> {
         self.release_groups(context, vec![
             (MediaKind::Attachment, media.attachment_ids().into_iter().chain(unused.attachment_ids()).collect()),
             (MediaKind::Reference, media.reference_ids().into_iter().chain(unused.reference_ids()).collect()),
@@ -326,6 +341,7 @@ impl BackendMedia {
                 batch.retired = true;
                 batch.picks.clear();
             }
+            Some(Operation::Recall { key, .. }) if self.flight.is_some() => *key = None,
             Some(Operation::Release(groups)) if self.flight.is_some() => groups.truncate(1),
             _ => self.intent = None,
         }
@@ -360,6 +376,8 @@ impl BackendMedia {
                 }
                 break (picked.kind.prepare(), json!({"target": target, "path": picked.path}), Some(picked));
             }
+            Operation::Recall { entry_id, .. } => (Method::AttachmentsRecall,
+                json!({"target": target, "entryId": entry_id}), None),
             Operation::Preview(kind, id) => (match kind {
                 MediaKind::Attachment => Method::AttachmentsPreview,
                 MediaKind::Reference => Method::ReferencesPreview,
@@ -465,6 +483,14 @@ impl BackendMedia {
         }
         let Intent { context, op } = self.intent.take()?;
         match op {
+            Operation::Recall { key, entry_id } => {
+                let result = match reply {
+                    Reply::Response(v) => decode_recall(v, &target, &entry_id).ok_or(MediaError::InvalidReceipt),
+                    Reply::HostRejected(_) => Err(MediaError::HostRejected),
+                    Reply::NotSent => Err(MediaError::NotSent("media transport rejected")),
+                };
+                Some(MediaEvent::Recalled { context, key, entry_id, result })
+            }
             Operation::Preview(kind, id) => {
                 let result = match reply {
                     Reply::Response(v) => match kind {
@@ -493,6 +519,7 @@ impl BackendMedia {
         let Intent { context, op, .. } = self.intent.take()?;
         Some(match op {
             Operation::Prepare(batch) => batch.finish(context, Some(error)),
+            Operation::Recall { key, entry_id } => MediaEvent::Recalled { context, key, entry_id, result: Err(error) },
             Operation::Preview(_, id) => MediaEvent::Preview { context, id, result: Err(error) },
             Operation::Release(..) => MediaEvent::Released(ReleaseOutcome::NotSent(error)),
         })
@@ -506,6 +533,12 @@ impl BackendMedia {
 
 fn exact(value: &Value, keys: &[&str]) -> bool {
     value.as_object().is_some_and(|o| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k)))
+}
+
+fn decode_recall(value: &Value, target: &Value, entry_id: &str) -> Option<(String, DraftMedia)> {
+    if &value["target"] != target || value["entryId"].as_str()? != entry_id { return None; }
+    let media = DraftMedia::parse(&value["attachments"], &value["references"])?;
+    Some((value["text"].as_str()?.into(), media))
 }
 
 fn decode_text_preview(value: &Value, id: &str) -> Option<DraftPreview> {
@@ -665,6 +698,24 @@ mod tests {
             Some(MediaEvent::Prepared { retired: true, context, .. }) if context == old));
         assert_eq!(media.intent.as_ref().unwrap().context, new);
         assert!(!media.is_pending() && media.is_busy());
+    }
+
+    #[test]
+    fn input_history_late_recall_retires_its_own_ids_and_leaves_the_new_request() {
+        let mut c = context();
+        c.selection.target.session_id = Some("session".into());
+        c.selection.target.session_path = Some("/work/history.jsonl".into());
+        let mut media = BackendMedia::new(7);
+        media.recall(c.clone(), 10, "first".into()).unwrap();
+        media.flight = Some(Flight { ticket: 2, method: Method::AttachmentsRecall, picked: None, byte_len: None });
+        media.retire();
+        media.recall(c.clone(), 20, "second".into()).unwrap();
+        let reply = OwnerEvent::Response(Response { connection_epoch: 7, ticket: 2, id: 2, method: Method::AttachmentsRecall,
+            result: Ok(json!({"target": c.selection.target.wire(1), "entryId": "first", "text": "", "references": [],
+                "attachments": [{"id": ID, "name": "image-1.png", "mimeType": "image/png", "width": 0, "height": 0, "byteLength": 7}]})) });
+        assert!(matches!(media.on_event(7, &reply, Some(&c)),
+            Some(MediaEvent::Recalled { key: None, result: Ok((_, retired)), .. }) if retired.attachment_ids() == [ID]));
+        assert_eq!(media.pending_recall(), Some((&c, 20)));
     }
 
     #[test]

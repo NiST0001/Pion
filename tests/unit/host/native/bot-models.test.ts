@@ -5,8 +5,25 @@ import { expect, it, vi } from 'vitest'
 import { createBotsDomain } from '../../../../src/host/native/business/bots'
 import { modelPairUnion } from '../../../../src/host/native/business/models'
 import { BotCollection } from '../../../../src/main/bots/collection'
-import { localProvider } from '../../../../src/main/bots/local-models'
+import { localModels, localProvider } from '../../../../src/main/bots/local-models'
 import { ProviderVisibilityStore } from '../../../../src/main/provider-visibility'
+
+it('lists all LM Studio embedding keys without loading them or inferring a width from a chat model', async () => {
+  const models = [
+    { type: 'embedding', key: 'acme/new-encoder', embedding_length: 768, loaded_instances: [] },
+    { type: 'embedding', key: 'text-embedding-qwen3-embedding-4b', embedding_length: 2560 },
+    { type: 'embedding', key: 'private/encoder-without-width', loaded_instances: [{ id: 'session-name' }] },
+    { type: 'llm', key: 'chat', loaded_instances: [] }
+  ]
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ models }))
+  try {
+    const { embeddings } = await localModels(2345)
+    expect(embeddings.map(e => [e.identifier, e.dimensions])).toEqual([
+      ['acme/new-encoder', 768], ['text-embedding-qwen3-embedding-4b', 2560], ['private/encoder-without-width', undefined]
+    ])
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:2345/api/v1/models')
+  } finally { fetch.mockRestore() }
+})
 
 it('filters cold Bot choices and loaded LM Studio instances with the same provider settings', async () => {
   const root = await mkdtemp(join(tmpdir(), 'oneiron-bot-models-'))

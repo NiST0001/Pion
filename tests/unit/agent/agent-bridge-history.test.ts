@@ -202,7 +202,7 @@ describe('ordinary SDK history source', () => {
   it.each(['before-stat-return', 'after-open'])('does not reinstall deleted source membership (%s)', async timing => {
     const bridge = makeBridge()
     const internals = bridge as unknown as { forgetRemovedSessionSource(path: string): void;
-      sessionManagers: Map<string, SessionManager>; historyMembership?: unknown }
+      sessionManagers: Map<string, SessionManager>; branchMemberships?: WeakMap<SessionManager, unknown> }
     const open = vi.spyOn(SessionManager, 'open').mockReturnValue({ getSessionFile: () => path } as SessionManager)
     let finishStat!: (value: typeof stamp) => void
     io.stat.mockReset().mockImplementationOnce(() => new Promise(resolve => { finishStat = resolve }))
@@ -216,7 +216,7 @@ describe('ordinary SDK history source', () => {
       await expect(pending).rejects.toThrow()
       expect(open).toHaveBeenCalledTimes(timing === 'after-open' ? 1 : 0)
       expect(internals.sessionManagers.has(path)).toBe(false)
-      expect(internals.historyMembership).toBeUndefined()
+      expect(internals.branchMemberships).toBeUndefined()
     } finally { open.mockRestore(); io.stat.mockReset() }
   })
 
@@ -255,9 +255,11 @@ describe('ordinary SDK history source', () => {
     })
     const caches = bridge as unknown as {
       sessionManagers: Map<string, SessionManager>; sessionManagerSignatures: Map<string, string>
-      historyMembership?: { path: string; snapshot: unknown }
+      branchMemberships: WeakMap<SessionManager, unknown>
     }
     const open = vi.spyOn(SessionManager, 'open')
+    const branch = vi.spyOn(SessionManager.prototype, 'getBranch')
+    const context = vi.spyOn(SessionManager.prototype, 'buildContextEntries')
     io.stat.mockReset().mockImplementation(fs.stat)
     const sync = await vi.importActual<typeof import('node:fs')>('node:fs')
     io.statSync.mockReset().mockImplementation(sync.statSync)
@@ -268,24 +270,34 @@ describe('ordinary SDK history source', () => {
       await save(a, 'A')
       await save(b, 'B')
       const aSnapshot = await bridge.getSessionHistorySnapshot(a)
-      expect(caches.historyMembership?.snapshot).toBe(aSnapshot)
-      await bridge.deleteSession(a) // Bridge is already parked outside A.
+      const aManager = caches.sessionManagers.get(a)!
+      const bSnapshot = await bridge.getSessionHistorySnapshot(b)
+      const bManager = caches.sessionManagers.get(b)!
+      // Both activation/index reads and history reads return to A without
+      // rebuilding its SDK branch or Pi context.
+      expect((await bridge.getHistoryIndex(a))?.leafId).toBe(aSnapshot.leafId)
+      expect(await bridge.getSessionHistorySnapshot(a)).toBe(aSnapshot)
+      expect(await bridge.getSessionHistorySnapshot(b)).toBe(bSnapshot)
+      expect(branch).toHaveBeenCalledTimes(2)
+      expect(context).toHaveBeenCalledTimes(2)
+      expect(caches.branchMemberships.has(aManager)).toBe(true)
+      await bridge.deleteSession(a)
       expect(caches.sessionManagers.has(a)).toBe(false)
       expect(caches.sessionManagerSignatures.has(a)).toBe(false)
-      expect(caches.historyMembership).toBeUndefined()
+      expect(caches.branchMemberships.has(aManager)).toBe(false)
       await expect(fs.stat(a)).rejects.toMatchObject({ code: 'ENOENT' })
 
       await save(a, 'A2')
-      await bridge.getSessionHistorySnapshot(a)
-      const bSnapshot = await bridge.getSessionHistorySnapshot(b)
-      const bManager = caches.sessionManagers.get(b)
+      expect((await bridge.getSessionHistorySnapshot(a)).sessionId).toBe('A2')
       await bridge.deleteSession(a)
-      expect(caches.historyMembership?.snapshot).toBe(bSnapshot)
       expect(caches.sessionManagers.get(b)).toBe(bManager)
       expect(await bridge.getSessionHistorySnapshot(b)).toBe(bSnapshot)
       expect(open).toHaveBeenCalledTimes(3)
       expect(io.statSync).toHaveBeenCalledTimes(3)
-    } finally { open.mockRestore(); io.stat.mockReset(); io.statSync.mockReset(); await rm(cwd, { recursive: true, force: true }) }
+    } finally {
+      branch.mockRestore(); context.mockRestore(); open.mockRestore(); io.stat.mockReset(); io.statSync.mockReset()
+      await rm(cwd, { recursive: true, force: true })
+    }
   })
 
   it('rechecks after manager acquisition, before capturing SDK membership', async () => {

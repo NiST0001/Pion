@@ -78,7 +78,20 @@ fn click_filtered_card(page: ModelsPage) {
             assert_eq!(args["provider"], "b");
             assert_eq!(args["providerOffset"], 1);
             assert_eq!(args["visible"], false);
-            assert!(panel.snapshot.as_ref().unwrap().providers[1].visible);
+            let providers = &panel.snapshot.as_ref().unwrap().providers;
+            assert!(providers[1].visible && !panel.provider_shown(&providers[1]));
+            assert!(panel.provider_shown(&providers[0]));
+            let ticket = panel.pending.as_ref().unwrap().ticket;
+            view.as_ref().unwrap().update(cx, |panel, cx| {
+                panel.rejected(ticket, cx);
+                assert!(panel.provider_shown(&panel.snapshot.as_ref().unwrap().providers[1]));
+                for preset in ["none", "all", "configured"] {
+                    let request = panel.state.request("setProviderVisible", json!({"preset":preset})).unwrap();
+                    let rows = &panel.snapshot.as_ref().unwrap().providers;
+                    assert!(rows.iter().all(|row| panel.provider_shown(row) == (preset != "none")));
+                    panel.state.rejected(request.ticket);
+                }
+            });
         }).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });

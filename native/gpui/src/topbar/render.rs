@@ -2,6 +2,32 @@
 
 use super::*;
 
+impl TopbarView {
+    pub(super) fn tab_title(&self, id: TabId, slot: usize, window: &Window) -> gpui::Div {
+        let label = div().child(id.title());
+        let press = self.gesture.as_ref().filter(|(g, _)| g.tab == id && !g.dragging() && self.valid_gesture(window));
+        if self.reduced_motion || self.forced {
+            return label.when(self.hold_ready && press.is_some(), |d| d.font_weight(gpui::FontWeight::BOLD));
+        }
+        let now = self.started.elapsed();
+        let progress = press.and_then(|(g, layout)| model::title_progress(Some(g), now).map(|(_, value)| (value, *layout)))
+            .or_else(|| {
+                let fade = self.title_fade.filter(|fade| fade.tab == id && self.valid_title_fade(*fade, window))?;
+                Some((fade.strength(now)?, fade.layout))
+            });
+        label.when_some(progress, |d, (strength, layout)| {
+            let state = self.shared.clone();
+            let measured = self.measured.clone();
+            d.relative().child(canvas(move |bounds, window, _| {
+                HeldTitle::measured(bounds, window.content_mask().bounds, layout.slots[slot], strength)
+            }, move |_, title, _, _| {
+                // Reject reflow after all primary and child slots have prepainted.
+                if *measured.borrow() == Some(layout) { state.borrow_mut().held_title = title; }
+            }).absolute().inset_0().size_full())
+        })
+    }
+}
+
 impl Render for TopbarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.shared.clone();
@@ -127,7 +153,8 @@ impl Render for TopbarView {
                 self.tab_hover_displayed[i] = 0.;
             }
             let pitch = if compact { 82. } else { 100. };
-            let (creation_width, mut creation_links) = self.creation_links(pitch, immediate, now, window, cx);
+            let slots = Rc::new(RefCell::new(Slots::default()));
+            let (creation_width, mut creation_links) = self.creation_links(&slots, pitch, immediate, now, window, cx);
             let strip_width = (order.len() - 1) as f32 * pitch + oneiron::child_width(TabId::Memory.title(), compact, memory) + creation_width;
             let mut tabs = div().id("workspace-tabs").flex().flex_1().min_w_0().h_full()
                 .when(oneiron, |row| row.max_w(px(strip_width)))
@@ -139,23 +166,12 @@ impl Render for TopbarView {
                 Target::Slot(slot) => Some(slot),
                 _ => None,
             });
-            let ready = gesture.filter(|g| self.hold_ready && !g.dragging()).map(|g| g.tab);
             let static_feedback = self.reduced_motion || forced;
-            let progress = if static_feedback { None } else {
-                let now = self.started.elapsed();
-                model::title_progress(gesture, now)
-                    .zip(self.gesture.as_ref().map(|(_, layout)| *layout))
-                    .or_else(|| {
-                        let fade = self.title_fade.filter(|fade| self.valid_title_fade(*fade, window))?;
-                        Some(((fade.tab, fade.strength(now)?), fade.layout))
-                    })
-            };
             let guide_ink = self.drag_ink();
             let title_ink = if forced { fg } else if oneiron { rgb(0xaaa59e) } else { rgb(0xb1c3c8) };
-            let selected_index = order.iter().position(|&tab| tab == self.selected).expect("visible tab identity");
+            let selected_index = self.selected_slot();
             let position = if dragging.is_some() || self.layout_changed { selected_index as f32 } else { self.position };
             let count = order.len();
-            let slots = Rc::new(RefCell::new([Bounds::default(); PROFILE_TABS.len()]));
             let mut visual: Vec<_> = order.iter().copied().enumerate().collect();
             if oneiron {
                 visual.retain(|&(_, id)| id != TabId::Memory || memory > 0.);
@@ -179,21 +195,7 @@ impl Render for TopbarView {
                 let (selection, selected_bar) = oneiron.then(|| self.oneiron_indicator(4 + identity, selected, inset, now, window))
                     .map_or((0., None), |(selection, bar)| (selection, Some(bar)));
                 let label = id.title();
-                let title = div().child(label)
-                    .when(static_feedback && ready == Some(id), |d| d.font_weight(gpui::FontWeight::BOLD))
-                    .when_some(progress.filter(|((tab, _), _)| *tab == id), |d, ((_, strength), title_layout)| {
-                        let state = state.clone();
-                        let measured = measured.clone();
-                        d.relative().child(canvas(move |bounds, window, _| {
-                            HeldTitle::measured(bounds, window.content_mask().bounds, title_layout.slots[i], strength)
-                        }, move |_, title, _, _| {
-                            // All slots have prepainted by now. Reject reflow in this
-                            // frame even if render still saw the previous layout.
-                            if *measured.borrow() == Some(title_layout) {
-                                state.borrow_mut().held_title = title;
-                            }
-                        }).absolute().inset_0().size_full())
-                    });
+                let title = self.tab_title(id, i, window);
                 let lamp_slot = canvas(move |bounds, window, _| {
                     let mut slots = slots.borrow_mut();
                     slots[i] = if child && !memory_open { Bounds::default() } else { bounds };

@@ -47,7 +47,11 @@ fn terminal_selection_tracks_scrollback_and_preserves_wide_and_combining_text() 
     v.select(at(1), Some(1));
     v.select(at(3), None);
     assert_eq!(v.term.selection_to_string().as_deref(), Some("中e\u{301}"));
-    assert!(v.grid().rows[0][0].flags.contains(Flags::INVERSE));
+    let grid = v.grid();
+    let range = grid.selection.unwrap();
+    assert!(range.contains(Point::new(Line(0), Column(1))));
+    assert!(!range.contains(Point::new(Line(0), Column(3))));
+    assert!(!grid.rows[0][0].flags.contains(Flags::INVERSE));
     v.select(at(5), Some(2));
     assert_eq!(v.term.selection_to_string().as_deref(), Some("test"));
     v.follow_input();

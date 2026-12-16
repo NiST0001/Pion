@@ -31,6 +31,9 @@ impl RootView {
         self.graphics.borrow().closing || self.modal_context() || self.archive_composing(window, cx) || !window.is_visible() || !window.is_window_active()
             || self.project_modal.is_some() || self.sidebar.read(cx).project_dialog_open() || self.media_dialog_open(cx)
             || self.workbench_child_open(cx) || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
+            || !self.settings_open && self.backend.as_ref().and_then(|backend| backend.workbench()).is_some_and(|view|
+                view.read(cx).creation_panes().into_iter().any(|(_, panel)|
+                    panel.update(cx, |pane, cx| pane.settings_composing(window, cx))))
             || self.sidebar.update(cx, |v,cx| v.project_composing(window,cx,admit))
             || self.content.update(cx, |v,cx| v.navigation_blocked(window,cx,admit))
     }
@@ -51,29 +54,34 @@ impl RootView {
         if !self.leave_archive(window, cx) { return; }
         if nav == OneironNav::Settings {
             self.set_settings_page(!self.settings_open, window, cx);
-        } else if let OneironNav::Creation(page) = nav {
-            let Some(panel) = self.creation_panel(cx).filter(|p| p.read(cx).available()) else { return; };
-            self.creation_page = None;
-            self.set_settings_page(false, window, cx);
-            self.creation_page = Some(page);
-            self.sync_workbench(window, cx);
-            panel.update(cx, |pane, cx| pane.show(page, cx));
         } else {
             let tab = match nav {
                 OneironNav::Home | OneironNav::Bot => TabId::Chat,
                 OneironNav::Tab(tab) => tab,
-                OneironNav::Settings | OneironNav::Creation(_) => unreachable!(),
+                OneironNav::Creation(page) => {
+                    if !self.creation_panel(cx).is_some_and(|p| p.read(cx).available()) { return; }
+                    TabId::Creation(page)
+                }
+                OneironNav::Settings => unreachable!(),
             };
+            let revisit = tab.creation().filter(|_| self.dock_page_exposed(tab, window));
             if oneiron && matches!(nav, OneironNav::Home | OneironNav::Bot | OneironNav::Tab(TabId::Chat)) {
                 if !self.switch_chat_mode(nav == OneironNav::Bot, window, cx) { return; }
             }
-            self.creation_page = None;
             self.set_settings_page(false, window, cx);
             self.dock.set_home(nav == OneironNav::Home);
             self.topbar.update(cx, |view, cx| view.select(tab, window, cx));
             self.sync_chat_page(window, cx);
+            if let Some(page) = revisit && let Some(view) = self.backend.as_ref().and_then(|b| b.workbench())
+                && let Some((_, panel)) = view.read(cx).creation_panes().into_iter().find(|&(p, _)| p == page) {
+                panel.update(cx, |pane, cx| pane.show(page, cx));
+            }
         }
-        self.topbar.update(cx, |view, cx| view.focus_navigation(nav, window, cx));
+        if nav == OneironNav::Tab(TabId::Terminal) && self.dock_page_exposed(TabId::Terminal, window) {
+            self.terminal.update(cx, |pane, cx| pane.activate(window, cx));
+        } else {
+            self.topbar.update(cx, |view, cx| view.focus_navigation(nav, window, cx));
+        }
         cx.notify();
         window.refresh();
     }
@@ -85,11 +93,6 @@ impl RootView {
         if settings { self.graphics.borrow().sidebar.borrow_mut().section = 0; }
         else {
             self.graphics.borrow_mut().cancel_panel();
-            if let Some(page) = self.creation_page && let Some(panel) = self.creation_panel(cx)
-                && panel.read(cx).page() == CreationPage::Settings && panel.read(cx).available() {
-                self.sync_workbench(window, cx);
-                panel.update(cx, |pane, cx| pane.show(page, cx));
-            }
             let allowed = self.backend_input_allowed(window, cx);
             restore_f12_search_focus(&self.panel_focus, &mut self.panel_search_focus, window, cx,
                 |window, cx| allowed.then(|| self.content.read(cx).model_search_focus(window, cx)).flatten());
@@ -182,7 +185,7 @@ impl RootView {
             && (self.chat_pane_visible(window) || self.full_page() || self.bot_panes(window, cx).contains(&true)
                 || self.dock_page_exposed(TabId::Status, window) || self.dock_page_exposed(TabId::Tasks, window)
                 || self.dock_page_exposed(TabId::Review, window) || self.dock_page_exposed(TabId::GitTree, window)
-                || self.dock_page_exposed(TabId::Terminal, window))
+                || self.dock_page_exposed(TabId::Terminal, window) || self.creation_exposed(window))
     }
 
     pub(super) fn workbench_overlay_clear(&self, window: &Window, cx: &App) -> bool {
@@ -209,14 +212,15 @@ impl RootView {
         Some(self.backend.as_ref()?.workbench()?.read(cx).creation.clone())
     }
 
-    pub(super) fn full_page(&self) -> bool { self.settings_open || self.creation_page.is_some() }
+    pub(super) fn full_page(&self) -> bool { self.settings_open }
 
-    pub(super) fn hosted_destination(&self) -> Option<Destination> {
-        if self.settings_open { self.settings_destination() } else { self.creation_page.map(|_| Destination::Creation) }
+    pub(super) fn creation_exposed(&self, window: &Window) -> bool {
+        !self.settings_open && self.context_page.is_none() && window.is_visible() && !self.graphics.borrow().closing
+            && self.dock.projection().panels().iter().any(|(tab, _)| tab.creation().is_some())
     }
 
     pub(crate) fn workbench_input_allowed(&self, window: &Window, cx: &App) -> bool {
-        self.session_action_allowed(window, cx) || (self.hosted_destination().is_some() || self.context_page.is_some() && self.backend_visible(window, cx)
+        self.session_action_allowed(window, cx) || (self.settings_destination().is_some() || self.context_page.is_some() && self.backend_visible(window, cx)
             && self.backend.as_ref().is_some_and(|backend| backend.workbench_scope_matches(self.context_scope.as_ref(), true)))
             && self.workbench_overlay_clear(window, cx)
     }
@@ -276,7 +280,7 @@ impl RootView {
     }
 
     pub(super) fn workbench_presented(&self, window: &Window, cx: &App) -> bool {
-        window.is_visible() && !self.graphics.borrow().closing && (self.hosted_destination().is_some()
+        window.is_visible() && !self.graphics.borrow().closing && (self.settings_destination().is_some() || self.creation_exposed(window)
             || self.context_page.is_some() || self.session_action_scope().is_some() || self.dock.pane_visible(TabId::Tasks) || self.bot_panes(window, cx).contains(&true)
             || (self.global_stats && self.dock.pane_visible(TabId::Status))
             || self.dock.pane_visible(TabId::Review) || self.dock.pane_visible(TabId::GitTree))
@@ -296,10 +300,13 @@ impl RootView {
         let clone = self.clone_drawer_allowed(window, cx)
             && self.backend.as_ref().is_some_and(|backend| backend.clone_drawer_current(cx));
         let bots = self.bot_panes(window, cx);
+        let creation: Vec<_> = if self.creation_exposed(window) {
+            self.dock.projection().panels().iter().filter_map(|(tab, _)| tab.creation()).collect()
+        } else { Vec::new() };
         let allowed = clone || self.workbench_input_allowed(window, cx) || self.dock_git_allowed(window, cx)
-            || bots.contains(&true) && self.workbench_overlay_clear(window, cx);
+            || (bots.contains(&true) || !creation.is_empty()) && self.workbench_overlay_clear(window, cx);
         let presented = clone || self.workbench_presented(window, cx);
-        let destination = self.context_page.or_else(|| self.hosted_destination())
+        let destination = self.context_page.or_else(|| self.settings_destination())
             .or(self.session_action_scope().map(|_| Destination::SessionAction))
             .or(clone.then_some(Destination::Clone));
         let review = self.dock_page_exposed(TabId::Review, window);
@@ -312,6 +319,9 @@ impl RootView {
             if !clone { backend.retire_clone_drawer(cx); }
             backend.set_workbench_destination(destination, cx);
             backend.sync_workbench_dock(dock, tasks, usage, bots, cx);
+            if let Some(view) = backend.workbench() {
+                view.update(cx, |view, cx| view.set_creation_pages(&creation, cx));
+            }
             backend.set_workbench_input_enabled(allowed, cx);
             backend.sync_workbench(presented, cx);
             if dock.is_some() && let Some(view) = backend.workbench() {

@@ -64,7 +64,7 @@ impl MainView {
         }
         // A publication can arrive between host ticks. Adopt its target at
         // the last host timestamp and use the same clock for later frames.
-        if self.advance_model_picker(window, cx).1 { window.request_animation_frame(); }
+        if self.advance_status_pages(window, cx).1 { window.request_animation_frame(); }
         let show_child = self.child.is_some() && self.chat_tab == CHAT_TAB && !self.settings && presented;
         let collect = (chat_visible || show_child) && !self.forced_colors;
         let frame = ChatGlassFrame::reusing(collect, &self.chat_scratch);

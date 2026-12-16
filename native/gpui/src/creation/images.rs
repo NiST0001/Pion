@@ -1,11 +1,13 @@
-//! Image drafts and the project-wide generation inbox. Video reviews reuse the receipt display.
+//! Image editor and the project-wide generation inbox. Video reviews reuse the receipt display.
 use super::*;
 use crate::controls::StatusHint;
 use pion_native_dev::row_band::RowBand;
 
 mod canvas;
 mod confirmation;
+mod layout;
 mod parameters;
+pub(super) use layout::Desk;
 pub(super) use parameters::CODEX_MODELS;
 mod redraft;
 
@@ -90,7 +92,7 @@ pub(super) fn media_title(kind: &str) -> &str {
     match kind { "image" => "图像", "video" => "视频", "audio" => "音频", other => other }
 }
 
-fn requested(job: &Value) -> String {
+pub(super) fn requested(job: &Value) -> String {
     let input = &job["input"];
     let codex = input["provider"] == "codex";
     let mode = job["remote"]["mode"].as_str().unwrap_or_else(|| {
@@ -139,28 +141,30 @@ impl CreationPanel {
     }
 
     pub(super) fn show_jobs(&mut self, open: bool) {
+        self.image_desk.cancel();
         self.picker.retire();
         if matches!(self.page, CreationPage::Video | CreationPage::Nodes) {
             if open { self.video.stop(); self.board.cancel(); }
         } else if let Some(job) = focused_job(&self.data["project"], &self.selected) {
-            self.selected = rows(&self.data["project"]["assets"]).iter()
-                .find(|a| a["kind"] == "image" && is_job_result(job, a))
-                .map(|a| label(&a["id"]).to_owned()).unwrap_or_default();
+            let result = self.page_assets().find(|(_, a)| a["kind"] == "image" && is_job_result(job, a))
+                .map(|(_, a)| label(&a["id"]).to_owned());
+            self.selected = result.unwrap_or_default();
         }
+        if !open && self.page == CreationPage::Images { self.form["catalogRead"] = Value::Null; }
         self.form["nodeJob"] = Value::Null;
         self.form["jobsOpen"] = json!(open);
         self.scroll.set_offset(Default::default());
     }
 
-    pub(super) fn park_image_draft(&mut self) {
-        let Some(id) = self.data["project"]["id"].as_str() else { return };
+    // Keep the current inputs while visiting the project's references or entities.
+    pub(super) fn park_image_editor(&mut self) {
         let mut values = json!({});
         for key in ["image", "provider", "quality", "codexModel", "compareImage"] {
             values[key] = self.form[key].take();
         }
         let mut fields = std::mem::take(&mut self.fields);
         fields.retain(|key, _| key.starts_with("image."));
-        self.image_drafts.insert(id.to_owned(), ImageDraft {
+        self.image_editor = Some(ImageEditor {
             values, fields, prompt: self.bodies.remove("image.prompt"), selected: std::mem::take(&mut self.selected),
         });
     }
@@ -190,7 +194,8 @@ impl CreationPanel {
         let mut body = div().min_w_0().flex().flex_col().gap_2().child(toolbar);
         if image["pickImages"] == true || !ids.is_empty() {
             let items = rows(&project["assets"]).iter().enumerate().filter_map(|(i, a)|
-                (a["kind"] == "image" && (image["pickImages"] == true || ids.contains(&a["id"]))).then_some(i)).collect();
+                (a["kind"] == "image" && (ids.contains(&a["id"])
+                    || image["pickImages"] == true && assets::in_folder(a, assets::IMAGE_FOLDER))).then_some(i)).collect();
             body = body.child(div().id("image-references").w_full().max_h(px(258.)).overflow_y_scroll()
                 .flex().flex_col().child(self.image_grid(items, None, cx)));
             for id in ids.iter().filter(|id| !rows(&project["assets"]).iter().any(|a| a["id"] == **id && a["kind"] == "image")) {
@@ -280,16 +285,16 @@ impl CreationPanel {
             owner.update(cx, |view, cx| {
                 visible.map(|i| {
                     let asset = &view.data["project"]["assets"][items[i]];
-                    let mark = if let Some(current) = &current {
-                        if asset["id"] == view.form["compareImage"] { "对照".to_owned() }
-                        else if label(&asset["id"]) == current.as_str() { "✓".to_owned() } else { String::new() }
-                    } else {
-                        rows(&view.form["image"]["assetIds"]).iter().position(|id| id == &asset["id"])
-                            .map_or_else(String::new, |n| format!("✓ {}", n + 1))
-                    };
-                    let title = format!("#{id} · {name}", id = items[i] + 1, name = label(&asset["name"]));
-                    let title = if mark.is_empty() { title } else { format!("{mark} {title}") };
-                    view.image_tile(asset, current.as_deref(), &title, !mark.is_empty(), grid.bounds(i).size.width.as_f32(), window, cx)
+                    let mut title = format!("#{} · {}", items[i] + 1, label(&asset["name"]));
+                    let selected = if let Some(current) = &current {
+                        let pinned = asset["id"] == view.form["compareImage"];
+                        if pinned { title = format!("对照 {title}"); }
+                        pinned || label(&asset["id"]) == current
+                    } else if let Some(n) = rows(&view.form["image"]["assetIds"]).iter().position(|id| id == &asset["id"]) {
+                        title = format!("{} · {title}", n + 1);
+                        true
+                    } else { false };
+                    view.image_tile(asset, current.as_deref(), &title, selected, grid.bounds(i).size.width.as_f32(), window, cx)
                 }).collect()
             }).unwrap_or_default()
         })
@@ -310,9 +315,8 @@ impl CreationPanel {
             .overflow_hidden().p(px(8.)).gap_1()
             .child(self.thumb(label(&asset["thumbnail"]), (side - 16.).max(1.), (side - 42.).max(1.)))
             .child(div().w_full().text_left().truncate().text_size(px(15.)).line_height(px(20.))
-                .text_color(rgb(if selected { p.selection_ink() } else { p.colors().text }))
-                .child(title.to_owned()));
-        style::selection_feedback(button, id, self.wire.scope().epoch, enabled, 15., p, window, cx)
+                .text_color(rgb(p.colors().text)).child(title.to_owned()));
+        self.asset_feedback(button, id, selected, window, cx)
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.ready() { return; }
                 if history {
@@ -341,7 +345,7 @@ impl CreationPanel {
         }
         actions.child(self.action(format!("reuse-image-{source}-{id}"), "载入图像编辑器", window, cx, move |this, _| {
             let Some(job) = focused_job(&this.data["project"], &id) else { return; };
-            let input = job["input"].clone();
+            let input = redraft::redraft_input(job);
             this.show_jobs(false);
             this.reset_image_editor();
             let service = label(&input["provider"]);
@@ -521,10 +525,10 @@ impl CreationPanel {
         inbox = inbox.child(self.provider_controls(window, cx));
         if jobs.is_empty() {
             return inbox.child(style::settings_surface(p, cx).items_center().py_6()
-                .child(studio::caption("此工程还没有生成任务。图像和视频草案会在这里一起确认。", p)));
+                .child(studio::caption("此工程还没有生成任务。", p)));
         }
         if jobs.iter().any(|job| matches!(label(&job["status"]), "draft" | "quoted")) {
-            inbox = inbox.child(style::settings_hint("确认只使用卡片上的内容。修改后请另建草案，新建只保存到本机。", p));
+            inbox = inbox.child(style::settings_hint("确认时使用任务卡上的描述、参数和原件。", p));
         }
         let assets: BTreeMap<_, _> = rows(&project["assets"]).iter().map(|a| (label(&a["id"]), a)).collect();
         let entities = looks(project);
@@ -606,14 +610,15 @@ impl CreationPanel {
                     item = item.child(format!("任务：{thread} / {run}"));
                 }
                 if let Some(error) = job["error"].as_str() {
-                    item = item.child(error.replace("请取消原卡片，重新创建生成草案", "请另建草案，原卡可保留。"));
+                    item = item.child(error.replace("请取消原卡片，重新创建生成草案", "请在编辑器中重新选择模型和参数。"));
                 }
                 let output = if let Some(id) = job["outputId"].as_str() { assets.get(id).copied() }
                     else if job["status"] == "done" { assets.values().copied().find(|a| is_job_result(job, a)) }
                     else { None };
                 if let Some(asset) = output {
                     if focus.is_some() && asset["kind"] == "image" {
-                        item = item.child(self.image_preview(asset, "任务结果", 268.));
+                        let thumbnail = asset["thumbnail"].as_str().map(std::path::Path::new);
+                        item = item.child(self.image_preview(asset, thumbnail, "任务结果", Some(268.)));
                     }
                     item = item.child(format!("本地结果：{}", confirmation::original_details(asset)));
                     if let Some(note) = redraft::duration_difference(input, asset) {
@@ -632,7 +637,8 @@ impl CreationPanel {
                     let key = key.to_owned();
                     item = item.child(style::actions().child(self.action(format!("creation-view-node-{id}"), "定位到节点", window, cx,
                         move |this, cx| this.locate_node(&key, cx))));
-                } else if input["provider"] != "dreamina" && matches!(job["status"].as_str(), Some("draft" | "done" | "failed")) {
+                } else if input["kind"] != "image" && input["provider"] != "dreamina"
+                    && matches!(job["status"].as_str(), Some("draft" | "done" | "failed")) {
                     item = item.child(self.redraft_row(job, track, target.is_some_and(|(t,_)| t["locked"] == true), window, cx));
                 }
                 if input["kind"] == "image" && self.page == CreationPage::Images {
@@ -713,6 +719,7 @@ mod tests {
         panel.page = CreationPage::Images;
         panel.data["project"] = project;
         panel.data["project"]["assets"][1]["kind"] = json!("image");
+        panel.data["project"]["assets"][1]["links"] = json!(["image"]);
         panel.selected = "done".into();
         assert!(panel.jobs_visible());
         panel.show_jobs(true);
@@ -721,6 +728,22 @@ mod tests {
         panel.show_jobs(false);
         assert!(!panel.jobs_visible());
         assert_eq!(panel.selected, "result");
+        panel.data["project"]["assets"][1]["links"] = json!(["canvas:default"]);
+        panel.selected = "done".into();
+        panel.show_jobs(false);
+        assert!(panel.selected.is_empty() && panel.page_assets().next().is_none());
+    }
+
+    #[test]
+    fn preview_uses_the_project_original_even_with_a_cached_thumbnail() {
+        let mut panel = CreationPanel::new(Default::default());
+        panel.data = json!({"entry":{"file":"/工程/海/project.oneironproj"}});
+        let mut asset = json!({"id":"a","path":"assets/日落.png","thumbnail":"/工程/海/Cache/a.jpg"});
+        assert_eq!(panel.original_path(&asset).unwrap(), std::path::Path::new("/工程/海/assets/日落.png"));
+        asset["path"] = json!("assets/重连.png");
+        assert_eq!(panel.original_path(&asset).unwrap(), std::path::Path::new("/工程/海/assets/重连.png"));
+        asset["path"] = Value::Null;
+        assert!(panel.original_path(&asset).is_none());
     }
 
     #[test]

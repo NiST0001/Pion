@@ -85,9 +85,9 @@ it.runIf(hasMediaTools)('30000/1001 多轨：从原声裁头、成组复制后�
   expect(restored.sequences).toEqual(cut.sequences)
 
   const owner = { projectId: restored.id, revision: restored.revision, sequenceId }
-  const direct = await run('playback.live', { sequenceId })
+  const direct = await run('playback.live', { sequenceId, start: position.frame })
   expect(direct).toMatchObject({ playback: { ...owner, useProxies: false, hasAudio: true,
-    live: { width, height, video: { graph: expect.stringContaining('overlay=') }, audio: { graph: expect.stringContaining('amix=') } } } })
+    live: { start: position.frame, width, height, video: { graph: expect.stringContaining('overlay=') }, audio: { graph: expect.stringContaining('amix=') } } } })
   expect(direct).not.toHaveProperty('playback.file')
   const files = join(root, '本机剪辑', 'assets')
   const stored = await readdir(files)
@@ -132,7 +132,7 @@ it.runIf(hasMediaTools)('30000/1001 多轨：从原声裁头、成组复制后�
   const { still, cache } = await compare(35, 64)
   const { project, entry } = await run('frames.capture', { sequenceId, frame: 35, trackId: 'marks' }) as OpenProject
   const captured = project.assets.at(-1)!
-  expect(captured).toMatchObject({ kind: 'image', width, height })
+  expect(captured).toMatchObject({ kind: 'image', width, height, folderId: `video:${sequenceId}` })
   expect(project.sequences[0].tracks.at(-1)?.generations?.[0].frames).toMatchObject([{ at: 5, assetId: captured.id }])
   expect(project.jobs).toEqual([])
   await rm(cache)

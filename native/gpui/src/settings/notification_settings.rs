@@ -59,10 +59,11 @@ impl NotificationSettings {
         let queued = !self.reads.is_empty();
         let planned = self.reads.settled();
         if reply.current && (!queued || planned || reply.operation == "completion.set") {
-            self.data = (!reply.error).then(|| Snapshot::parse(&reply.payload)).flatten()
+            let data = (!reply.error).then(|| Snapshot::parse(&reply.payload)).flatten()
                 .filter(|snapshot| expected.is_none_or(|want| want == snapshot.enabled));
-            self.error = self.data.is_none().then_some("通知设置未获确认，请重试");
+            self.error = data.is_none().then_some("通知设置未获确认，请重试");
             if self.error.is_some() { self.reads.retire(); }
+            if data.is_some() || expected.is_none() { self.data = data; }
         }
         true
     }
@@ -112,12 +113,15 @@ impl NotificationSettings {
         }
         if let Some(data) = &self.data {
             let stamp = self.stamp.clone();
-            let enabled = data.enabled;
-            let toggle = panel_style::action("notifications-completion", if enabled { "关闭通知" } else { "开启通知" },
+            let next = !data.enabled;
+            let enabled = self.wire.pending_args("completion.set").and_then(|a| a["enabled"].as_bool()).unwrap_or(data.enabled);
+            let id = "notifications-completion";
+            let toggle = panel_style::action(id, if enabled { "关闭通知" } else { "开启通知" },
                 !self.wire.busy(), generation, palette, window, cx)
+                .text_color(panel_style::selection_text(id, enabled, palette, window, cx))
                 .on_click(cx.listener(move |pane, _, _, cx| {
                     if Rc::ptr_eq(&stamp, &pane.notifications.stamp)
-                        && let Some(request) = pane.notifications.submit(Some(!enabled)) {
+                        && let Some(request) = pane.notifications.submit(Some(next)) {
                         cx.emit(request); cx.notify();
                     }
                 }));
@@ -138,7 +142,7 @@ mod tests {
     use crate::agent_wire::AgentMethod;
 
     #[test]
-    fn global_setting_waits_for_receipt_and_retires_hidden_publication() {
+    fn global_setting_previews_then_restores_on_failure_and_retires_hidden_publication() {
         let mut pane = NotificationSettings::new(Rc::new(Cell::new(0)));
         let mut scope = BusinessScope { target: None, selection: 0, epoch: 3, active: true };
         pane.set_scope(&scope);
@@ -165,6 +169,23 @@ mod tests {
         let data = pane.data.as_ref().unwrap();
         assert!(data.close_unknown);
         assert_eq!(data.delivery, None);
-        assert_eq!(pane.submit(Some(true)).unwrap().params["args"], json!({"enabled":true}));
+        let request = pane.submit(Some(true)).unwrap();
+        assert_eq!(request.params["args"], json!({"enabled":true}));
+        assert_eq!(pane.wire.pending_args("completion.set"), Some(&request.params["args"]));
+        assert!(!pane.data.as_ref().unwrap().enabled);
+        response.ticket = request.ticket;
+        response.result = Err("failed".into());
+        assert!(pane.receive(&response) && pane.error.is_some());
+        assert!(!pane.data.as_ref().unwrap().enabled && pane.wire.pending_args("completion.set").is_none());
+        let request = pane.submit(Some(true)).unwrap();
+        response.ticket = request.ticket;
+        response.result = Ok(json!({"payload":{"completionEnabled":true,"available":true,"pending":0,
+            "closeUnknown":false,"activation":"unavailable","lastDelivery":"none"}}));
+        assert!(pane.receive(&response) && pane.data.as_ref().unwrap().enabled);
+        assert!(pane.wire.pending_args("completion.set").is_none());
+        pane.submit(Some(false)).unwrap();
+        scope.active = false; pane.set_scope(&scope);
+        scope.active = true; pane.set_scope(&scope);
+        assert!(pane.wire.busy() && pane.wire.pending_args("completion.set").is_none());
     }
 }

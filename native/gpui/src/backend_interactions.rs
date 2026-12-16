@@ -18,6 +18,7 @@ mod auth_input;
 mod auth_layout;
 mod command_drawer;
 mod picker_motion;
+pub(crate) use picker_motion::{DrawerPage, Presentation as DrawerPresentation};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use picker_motion::headless_tests::ModelLayouts;
 mod permission;
@@ -26,7 +27,7 @@ mod thinking_slider;
 mod workspace_buttons;
 use auth_input::AuthEditor;
 use thinking_slider::ThinkingSlider;
-pub(super) use command_drawer::{CommandDrawer, MODEL_KEYS, PickerSurface, RESUME_KEYS};
+pub(super) use command_drawer::{CommandDrawer, MODEL_KEYS, RESUME_KEYS};
 pub(super) use queue_drawer::{QueueButtons, QueueDrawer, status as queue_status};
 
 const MODEL_CURSOR: &str = "backend-model-cursor";
@@ -304,11 +305,24 @@ mod keyboard_tests {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct QueueRow {
+    pub line: SharedString,
+    pub buttons: Option<QueueButtons>,
+    pub images: Vec<Option<std::sync::Arc<gpui::RenderImage>>>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QueueDetail {
     pub status: Option<SharedString>,
     pub notice: Option<&'static str>,
-    pub rows: Vec<(SharedString, Option<QueueButtons>)>,
+    pub rows: Vec<QueueRow>,
+}
+
+impl QueueDetail {
+    fn contains(&self, op: QueueOperation, token: u64) -> bool {
+        self.rows.iter().any(|row| row.buttons.is_some_and(|s| s.token(op) == Some(token)))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -759,7 +773,7 @@ pub struct InteractionPanel {
     model_search: Option<(SharedString, ModelSearch)>,
     model_query: String,
     model_row_focus: BTreeMap<usize, FocusHandle>,
-    picker_presentation: picker_motion::Presentation,
+    pub(crate) picker_presentation: DrawerPresentation,
     thinking_scale: Option<ThinkingScale>,
     thinking_slider: Option<ThinkingSlider>,
     #[cfg(test)]
@@ -872,12 +886,11 @@ impl InteractionPanel {
         }
     }
 
-    pub(super) fn bind_picker_scroll(&mut self, scroll: gpui::ScrollHandle) {
+    pub(super) fn bind_picker_scroll(&mut self, scroll: crate::controls::SmoothScrollHandle) {
         self.picker_presentation.attach_scroll(scroll);
     }
 
-    pub(super) fn advance_picker(&mut self, route: Option<&str>, visible: bool, interactive: bool, now: f64, immediate: bool) -> (bool, bool) {
-        let page = route.filter(|_| visible).and_then(|route| self.model_search(route)).map(|search| search.kind);
+    pub(super) fn advance_drawer(&mut self, page: Option<DrawerPage>, interactive: bool, now: f64, immediate: bool) -> (bool, bool) {
         self.picker_presentation.advance(page, interactive, now, immediate || self.forced_colors)
     }
 
@@ -956,8 +969,8 @@ impl InteractionPanel {
         // Retire old button identities without disturbing drafts or snapshot receipts.
         self.input_generation = self.input_generation.saturating_add(1);
         if let Some(queue) = self.controls.as_mut().and_then(|controls| controls.queue_detail.as_mut()) {
-            for (_, slots) in &mut queue.rows {
-                if let Some(slots) = slots { *slots = QueueButtons::default(); }
+            for row in &mut queue.rows {
+                if let Some(slots) = &mut row.buttons { *slots = QueueButtons::default(); }
             }
         }
         self.workspace_key_press = None;
@@ -993,8 +1006,7 @@ impl InteractionPanel {
                     && self.auth_input_generation == activation.scope_generation
                     && self.auth_editor.as_ref().is_some_and(|editor| current.auth_text.as_ref() == Some(&editor.challenge))
             } else if let WorkspaceAction::QueueRow(op, token) = request.action {
-                current.queue_detail.as_ref().is_some_and(|q|
-                    q.rows.iter().any(|(_, slots)| slots.is_some_and(|s| s.token(op) == Some(token))))
+                current.queue_detail.as_ref().is_some_and(|q| q.contains(op, token))
             } else {
                 current.actions.iter().any(|(action, _)| *action == request.action)
             })
@@ -1030,9 +1042,13 @@ impl InteractionPanel {
                 self.auth_pointer_press = None;
                 self.auth_submit = None;
             }
-            self.workspace_key_press = None;
             let same_selection = self.controls.as_ref().map(|controls| controls.revision)
                 == controls.as_ref().map(|controls| controls.revision);
+            // An arriving thumbnail leaves an unchanged queue button's key press intact.
+            self.workspace_key_press = self.workspace_key_press.filter(|(_, action, _)| {
+                same_selection && matches!(*action, WorkspaceAction::QueueRow(op, token)
+                    if controls.as_ref().and_then(|c| c.queue_detail.as_ref()).is_some_and(|q| q.contains(op, token)))
+            });
             if let (Some(scale), Some(slider)) = (&self.thinking_scale, &mut self.thinking_slider) {
                 let admits = |controls: &WorkspaceControls| controls.thinking_choices_enabled(scale);
                 if !controls.as_ref().is_some_and(admits) {
@@ -1362,7 +1378,7 @@ impl InteractionPanel {
                         }).unwrap_or_default()
                     }).into_any_element()
                 });
-                return commands.render(controls, self.clone_label.as_ref(), palette, interactive, choices, slider, &self.picker_presentation);
+                return commands.render(controls, self.clone_label.as_ref(), palette, choices, slider);
             }
             if queue_only {
                 let revision = controls.revision;

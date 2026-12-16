@@ -85,6 +85,7 @@ pub(super) struct TerminalModel {
     flights: BTreeMap<u64, Op>,
     sessions: BTreeMap<String, Session>,
     order: VecDeque<String>,
+    visited: Option<String>,
     open: Option<(String, Size)>,
     pub open_error: Option<String>,
     exposed: bool,
@@ -92,7 +93,8 @@ pub(super) struct TerminalModel {
 impl TerminalModel {
     pub fn new(epoch: u64, interactive: bool) -> Self {
         Self { availability: if interactive { Availability::Checking } else { Availability::Unavailable },
-            epoch, flights: BTreeMap::new(), sessions: BTreeMap::new(), order: VecDeque::new(), open: None, open_error: None, exposed: false }
+            epoch, flights: BTreeMap::new(), sessions: BTreeMap::new(), order: VecDeque::new(),
+            visited: None, open: None, open_error: None, exposed: false }
     }
     pub fn current(&self, cwd: &str) -> Option<&Session> {
         self.order.iter().rev().filter_map(|id| self.sessions.get(id)).find(|s| s.vt.meta.cwd == cwd || s.opened_from.as_deref() == Some(cwd))
@@ -102,18 +104,24 @@ impl TerminalModel {
         self.sessions.get_mut(&id)
     }
     pub fn opening(&self) -> bool { self.open.is_some() || self.flights.values().any(|op| matches!(op, Op::Open(..))) }
-    pub fn request_open(&mut self, cwd: &str, size: Size) {
-        if self.availability == Availability::Failed || self.current(cwd).is_some_and(|s| s.read_failed) {
+    /// A committed tab visit (also in a split) or an explicit retry. Wait for
+    /// the snapshot, current directory and measured grid in the ordinary pump.
+    pub fn enter(&mut self) {
+        self.visited = None;
+        if self.availability == Availability::Failed || self.sessions.values().any(|s| s.read_failed) {
             self.availability = Availability::Checking;
-            return;
         }
-        if self.availability != Availability::Ready || self.opening() { return; }
-        if let Some(session) = self.current(cwd) {
-            if !session.finished() { return; }
-            // The service returns the old snapshot until it receives Close.
-            if !session.vt.closed { self.request_close(cwd); }
-        }
+    }
+    fn visit(&mut self, cwd: &str, size: Size) {
+        if self.visited.as_deref() == Some(cwd) || self.opening()
+            || self.current(cwd).is_some_and(|s| s.vt.close_requested) { return; }
+        // Consume even for a live shell: exit, failure and repaint stay on
+        // the last screen until the next visit, never a respawn loop.
+        self.visited = Some(cwd.to_owned());
         self.open_error = None;
+        if self.current(cwd).is_some_and(|s| !s.finished()) { return; }
+        // The service returns an exited snapshot until it receives Close.
+        self.request_close(cwd);
         self.open = Some((cwd.to_owned(), size));
     }
     pub fn request_close(&mut self, cwd: &str) {
@@ -136,7 +144,7 @@ impl TerminalModel {
     }
     /// Effects not yet admitted must never follow a new selection or a hidden pane.
     pub fn retire_input(&mut self) {
-        self.open = None;
+        if self.open.take().is_some() { self.visited = None; }
         for s in self.sessions.values_mut() { s.input.clear(); }
     }
     fn admit(&mut self, op: Op, send: &mut Send<'_>) -> bool {
@@ -148,15 +156,13 @@ impl TerminalModel {
     }
     pub fn drive(&mut self, exposed: bool, view: Option<(&str, Size)>, now: Instant, send: &mut Send<'_>) -> bool {
         let mut changed = false;
-        if exposed && !self.exposed && (self.availability == Availability::Failed
-            || self.sessions.values().any(|s| s.read_failed)) {
-            self.availability = Availability::Checking;
-        }
+        if exposed && !self.exposed { self.enter(); }
         self.exposed = exposed;
         if self.availability == Availability::Checking && exposed && !self.pending("snapshot", None) {
             if !self.admit(Op::Snapshot, send) { self.availability = Availability::Failed; return true; }
         }
         if self.availability != Availability::Ready { return changed; }
+        if exposed && let Some((cwd, size)) = view { self.visit(cwd, size); }
         let closing = self.open.as_ref().and_then(|(cwd, _)| self.current(cwd)).is_some_and(|s| s.vt.close_requested);
         if !closing && let Some((cwd, size)) = self.open.take() {
             changed = true;
@@ -246,6 +252,12 @@ impl TerminalModel {
             if existing.vt.meta.cwd != meta.cwd || existing.vt.closed { return None; }
             if opened_from.is_some() { existing.opened_from = opened_from; }
             return Some(());
+        }
+        // Keep the last screen through a failed restart, release it on replacement.
+        if let Some(previous) = self.current(&meta.cwd).filter(|s| s.vt.closed) {
+            let previous = previous.vt.meta.terminal_id.clone();
+            self.sessions.remove(&previous);
+            self.order.retain(|entry| *entry != previous);
         }
         self.order.push_back(id.clone());
         self.sessions.insert(id, Session { vt: Vt::new(meta, size, self.epoch), notice: None, opened_from, next_read: Instant::now(),

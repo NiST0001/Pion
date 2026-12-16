@@ -6,6 +6,7 @@ pub(crate) mod footer_unread;
 mod pending_view;
 pub(crate) mod pending_navigation;
 mod project;
+pub(crate) use project::{Mark as PlaceMark, place_icon};
 mod row_drag;
 mod session_list;
 mod session_menu;
@@ -28,8 +29,12 @@ pub(crate) mod favorites;
 pub(crate) mod organizer;
 
 pub(crate) fn entry_icon(folder: bool) -> gpui::AnyElement {
-    if folder { project::project_icon(project::Mark::Folder, false).into_any_element() }
-    else { session_marker::file_icon().into_any_element() }
+    sized_entry_icon(folder, if folder { 16. } else { session_marker::MARK_BOX })
+}
+
+pub(crate) fn sized_entry_icon(folder: bool, side: f32) -> gpui::AnyElement {
+    if folder { project::project_icon(project::Mark::Folder, false).size(px(side)).into_any_element() }
+    else { session_marker::file_icon().size(px(side)).into_any_element() }
 }
 
 // Card geometry and ink extend behind 3003. Interaction and direct lamps
@@ -82,14 +87,39 @@ pub(crate) struct CreateIntent { pub cwd: String, pub kind: CreateKind }
 impl gpui::EventEmitter<CreateIntent> for SidebarView {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RenameTarget {
+pub(crate) struct ProjectTarget {
     pub project_cwd: String,
     pub cwd: String,
     pub branch: Option<String>,
 }
-impl gpui::EventEmitter<RenameTarget> for SidebarView {}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectAction { RenameProject, RenameBranch, Remove, DeleteProject, DeleteBranch }
 
-impl RenameTarget {
+impl ProjectAction {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::RenameProject => "重命名项目",
+            Self::RenameBranch => "重命名分支",
+            Self::Remove => "移出列表",
+            Self::DeleteProject => "删除磁盘目录",
+            Self::DeleteBranch => "删除分支",
+        }
+    }
+}
+
+pub(crate) struct ProjectIntent { pub action: ProjectAction, pub target: ProjectTarget }
+impl gpui::EventEmitter<ProjectIntent> for SidebarView {}
+
+impl ProjectTarget {
+    pub(crate) fn actions(&self) -> &'static [ProjectAction] {
+        use ProjectAction::*;
+        match &self.branch {
+            None => &[RenameProject, Remove, DeleteProject],
+            Some(_) if self.cwd == self.project_cwd => &[RenameBranch],
+            Some(_) => &[RenameBranch, DeleteBranch],
+        }
+    }
+
     pub(crate) fn destination(&self, name: &str) -> Option<String> {
         let folder = crate::agent_wire::rename_folder_name(name, self.branch.is_some())?;
         let next = std::path::Path::new(&self.cwd).parent()?.join(folder).to_str()?.to_owned();

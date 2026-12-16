@@ -75,7 +75,7 @@ impl HistoryMeasurements {
             self.evicted = self.evicted.drain().filter_map(|(i, progress)| {
                 let before = &self.rows[i];
                 let next = index.unique(before.merge_key()?)?;
-                (before.user == rows[next].user && before.text == rows[next].text).then_some((next, progress))
+                before.same_body(&rows[next]).then_some((next, progress))
             }).collect();
             let (heights, exact) = rows.iter().map(|row| row.merge_key().and_then(|key| {
                 let i = old.unique(key)?;

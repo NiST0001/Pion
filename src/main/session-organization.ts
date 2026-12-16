@@ -48,7 +48,12 @@ export class SessionOrganizationStore {
   }
 
   get(): Promise<SessionOrganization> {
-    return this.serial(async () => (await this.read(this.path())).value)
+    return this.withSnapshot(value => Promise.resolve(value))
+  }
+
+  /** Keep archive edits ordered with the actual removal of selected session files. */
+  withSnapshot<T>(work: (snapshot: SessionOrganization) => Promise<T>): Promise<T> {
+    return this.serial(async () => work((await this.read(this.path())).value))
   }
 
   rename(paths: import('./project-paths').ProjectPaths): Promise<void> {

@@ -334,8 +334,8 @@ impl CreationPanel {
         if !open || status["projectId"] != project["id"] || status["revision"] != project["revision"] { return body; }
         let online: std::collections::BTreeSet<_> = rows(&status["items"]).iter()
             .filter(|item| item["offline"] == false).map(id).collect();
-        let mut choices = rows(assets).iter().filter(|a| hald_image(a) && online.contains(id(a))).peekable();
-        if choices.peek().is_none() { return body.child(hint("请先在素材库导入或重连 Hald 图。", self.palette)); }
+        let mut choices = self.page_assets().map(|(_, a)| a).filter(|a| hald_image(a) && online.contains(id(a))).peekable();
+        if choices.peek().is_none() { return body.child(hint("请先为本视频导入、链接或重连 Hald 图。", self.palette)); }
         for image in choices {
             let owner = scope.to_owned();
             let key = image["id"].clone();

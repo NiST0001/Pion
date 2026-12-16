@@ -61,7 +61,7 @@ export async function renameProject(ports: RenamePorts, input: ProjectRename, cu
     current()
     if (dirname(cwd) === cwd || (branch === null ? cwd === to : branch === name)
       || resolve(cwd) !== cwd || resolve(root) !== root) throw new RenameFailure('target')
-    const paths = await ports.projects.rename(async (projects, registries, publish) => {
+    const paths = await ports.projects.changeDirectories(async (projects, registries, publish) => {
       if (!projects.some(row => row.cwd === root)) throw new RenameFailure('target')
       const registry = await readCatalogWorktrees(root, current, registries.get(root))
       const trees = registry?.worktrees ?? []

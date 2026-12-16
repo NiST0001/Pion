@@ -19,6 +19,9 @@ export interface NativeQueueParameters {
   queue: NativeQueueIdentity
   toRunId?: string
 }
+export interface NativeQueuePreviewParams extends NativeQueueParameters {
+  imageIndex: number
+}
 /** Private retained attachment handle; image bytes remain in the owning host. */
 export interface NativeQueueAttachment {
   id: string
@@ -57,9 +60,16 @@ export function parseNativeQueueParams(method: NativeQueueMethod, raw: unknown):
   return validateNativeQueueParams(method, parsed.ok ? parsed.value : undefined)
 }
 export function validateNativeQueueParams(method: NativeQueueMethod, p: unknown): NativeQueueParameters {
-  if (!(NATIVE_QUEUE_METHODS as readonly string[]).includes(method)
-    || !fields(p, method === 'queue.move' ? ['target', 'queue', 'toRunId'] : ['target', 'queue'])
-    || (method === 'queue.move' && !text(p.toRunId))
+  if (!(NATIVE_QUEUE_METHODS as readonly string[]).includes(method)) throw new Error('Invalid native queue method')
+  return queueParams(p, method === 'queue.move')
+}
+export function validateNativeQueuePreviewParams(p: unknown): NativeQueuePreviewParams {
+  if (!fields(p, ['imageIndex']) || !integer(p.imageIndex, 0)) throw new Error('Invalid queue image index')
+  return { ...queueParams(p, false), imageIndex: p.imageIndex }
+}
+function queueParams(p: unknown, move: boolean): NativeQueueParameters {
+  if (!fields(p, move ? ['target', 'queue', 'toRunId'] : ['target', 'queue'])
+    || (move && !text(p.toRunId))
     || !fields(p.target, ['cwd', 'sessionPath', 'sessionId', 'selectionRevision'])
     || !text(p.target.cwd) || !text(p.target.sessionPath)
     || !text(p.target.sessionId) || !integer(p.target.selectionRevision, 1)
@@ -70,7 +80,7 @@ export function validateNativeQueueParams(method: NativeQueueMethod, p: unknown)
   return Object.freeze({
     target: Object.freeze({ cwd: p.target.cwd, sessionPath: p.target.sessionPath,
       sessionId: p.target.sessionId, selectionRevision: p.target.selectionRevision }),
-    ...(method === 'queue.move' ? { toRunId: p.toRunId as string } : {}),
+    ...(move ? { toRunId: p.toRunId as string } : {}),
     queue: Object.freeze({ backendId: p.queue.backendId, revision: p.queue.revision, runId: p.queue.runId })
   })
 }

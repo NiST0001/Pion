@@ -9,7 +9,12 @@ mod manager;
 use editor::START;
 
 const FILM_RATIO: f32 = 21. / 9.;
-const FILM_HEIGHT: f32 = 240.;
+const FILM_WIDTH: f32 = 1120.;
+const PROJECT_WIDTH: f32 = FILM_WIDTH / 2.;
+const COLUMN_GAP: f32 = 24.;
+pub(super) const HOME_WIDTH: f32 = FILM_WIDTH + COLUMN_GAP + PROJECT_WIDTH;
+const PROJECT_ROW: f32 = 70.;
+const ROW_GAP: f32 = 12.;
 const HEADER_HEIGHT: f32 = 50.;
 
 const GALLERIES: &[(&str, &str, CreationPage)] = &[
@@ -48,10 +53,10 @@ fn project_list(entries: &[Value], all: bool, limit: usize, query: &str) -> Proj
     ProjectList { indices, all, has_recent }
 }
 
-struct ProjectLabel { title: String, file: String }
+struct ProjectLabel { title: String, file: String, cover: String }
 
 // Number only homonyms, in path order, so opening a project never changes its caption.
-fn project_labels(entries: &[Value]) -> BTreeMap<String, ProjectLabel> {
+fn project_labels(entries: &[Value], recent: &[Value]) -> BTreeMap<String, ProjectLabel> {
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for e in entries { groups.entry(label(&e["name"])).or_default().push(e); }
     let mut labels = BTreeMap::new();
@@ -59,7 +64,16 @@ fn project_labels(entries: &[Value]) -> BTreeMap<String, ProjectLabel> {
         group.sort_by_key(|e| label(&e["file"]));
         for (i, e) in group.iter().enumerate() {
             let title = if group.len() > 1 { format!("{} · {name}", i + 1) } else { name.to_owned() };
-            labels.insert(label(&e["id"]).to_owned(), ProjectLabel { title, file: label(&e["file"]).to_owned() });
+            labels.insert(label(&e["id"]).to_owned(), ProjectLabel {
+                title, file: label(&e["file"]).to_owned(), cover: String::new(),
+            });
+        }
+    }
+    // Home already supplies newest-first media. Both project views use the same first available thumbnail.
+    for item in recent {
+        let path = label(&item["thumbnail"]);
+        if !path.is_empty() && let Some(project) = labels.get_mut(label(&item["projectId"])) && project.cover.is_empty() {
+            project.cover = path.to_owned();
         }
     }
     labels
@@ -92,7 +106,7 @@ impl CreationPanel {
                 this.edit_project(None, Some(op));
             }).when(op == "create", |b| b.text_color(rgb(p.selection_ink()))));
         }
-        let projects = Rc::new(project_labels(entries));
+        let projects = Rc::new(project_labels(entries, rows(&self.data["recent"])));
         let limit = self.settings["recentLimit"].as_u64().map_or(entries.len(), |n| n as usize);
         if empty {
             page = page.child(style::settings_surface(p, cx).items_center().py(px(52.)).gap_4()
@@ -106,13 +120,14 @@ impl CreationPanel {
         let films = gallery_indices(rows(&self.data["recent"]), "video");
         let recent = project_list(entries, false, limit, "");
         if !films.is_empty() || recent.has_recent {
-            let mut shelf = div().w_full().min_w_0().flex().flex_wrap().items_start().gap_4();
+            // Matching flex bases and growth keep the preview twice as wide as the list up to the cap.
+            let mut shelf = div().w_full().min_w_0().flex().flex_wrap().items_start().gap(px(COLUMN_GAP));
             if !films.is_empty() {
                 shelf = shelf.child(self.home_gallery("最近视频", CreationPage::Video, films, projects.clone(), window, cx)
-                    .w(px(FILM_HEIGHT * FILM_RATIO)).max_w_full().flex_none());
-            } else { shelf = shelf.max_w(px(FILM_HEIGHT * FILM_RATIO)); }
+                    .w(px(FILM_WIDTH / 2.)).max_w(px(FILM_WIDTH)).min_w_0().flex_grow(2.));
+            }
             if recent.has_recent {
-                shelf = shelf.child(div().w(px(380.)).min_w_0().max_w_full().flex_grow(1.).flex().flex_col().gap_2()
+                shelf = shelf.child(div().w(px(PROJECT_WIDTH / 2.)).max_w(px(PROJECT_WIDTH)).min_w_0().flex_grow(1.).flex().flex_col().gap_2()
                     .child(style::settings_row("最近项目", "", p).min_h(px(HEADER_HEIGHT)))
                     .child(self.recent_rows(recent.indices, projects.clone(), cx)));
             }
@@ -129,24 +144,34 @@ impl CreationPanel {
         cx: &Context<Self>) -> gpui::Stateful<Div> {
         let p = self.palette;
         let owner = cx.weak_entity();
-        let band = RowBand::new(indices.len(), 54., 8., move |visible, _, window, cx| {
+        let height = indices.len() as f32 * (PROJECT_ROW + ROW_GAP) - ROW_GAP;
+        let band = RowBand::new(indices.len(), PROJECT_ROW, ROW_GAP, move |visible, _, window, cx| {
             owner.update(cx, |view, cx| {
                 let entries = rows(&view.data["entries"]);
                 indices[visible].iter().map(|&i| {
                     let id = label(&entries[i]["id"]);
-                    let ProjectLabel { title, file } = &projects[id];
+                    let ProjectLabel { title, file, cover } = &projects[id];
                     let current = view.data["project"]["id"] == id;
+                    let cover = if cover.is_empty() {
+                        div().w(px(72.)).h(px(46.)).flex_none().flex().items_center().justify_center()
+                            .child(crate::sidebar::entry_icon(true))
+                    } else { view.thumb(cover, 72., 46.) };
+                    let info = div().min_w_0().flex_1().flex().flex_col().gap_1()
+                        .child(div().w_full().truncate().text_size(px(19.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD)
+                            .when(current, |d| d.text_color(rgb(p.selection_ink())))
+                            .child(if current { format!("✓  {title}") } else { title.clone() }))
+                        .child(studio::caption(file, p).w_full().truncate());
                     view.open_card(id, CreationPage::Assets, "", format!("打开工程 {title} · {file}\n{id}"), None, window, cx)
-                        .flex_row().items_center().justify_start().gap_4().px_4()
-                        .child(div().truncate().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD)
-                            .flex_none().max_w(gpui::relative(0.48))
-                            .when(current, |d| d.text_color(rgb(p.selection_ink())).child("✓ ")).child(title.clone()))
-                        .child(div().min_w_0().truncate().text_size(px(15.)).text_color(rgb(p.colors().muted))
-                            .flex_1().child(file.clone())).into_any_element()
+                        .flex_row().items_center().gap_3().px_3()
+                        .child(cover).child(info)
+                        .child(div().flex_none().text_size(px(20.)).text_color(rgb(p.colors().muted)).child("›"))
+                        .with_images().into_any_element()
                 }).collect()
             }).unwrap_or_default()
         });
-        div().id("home-recent").w_full().min_w_0().max_h(px(FILM_HEIGHT)).overflow_y_scroll().child(band)
+        // Set both limits: otherwise the aspect ratio also narrows a short list to its content height.
+        div().id("home-recent").w_full().min_w_0().aspect_ratio(FILM_RATIO / 2.)
+            .max_w_full().max_h(px(height)).overflow_y_scroll().child(band)
     }
 
     fn open_card(&self, project: &str, page: CreationPage, object: &str, title: String,
@@ -172,6 +197,37 @@ impl CreationPanel {
                 cx.stop_propagation();
             }
         }))
+    }
+
+    fn film_card(&self, card: style::Projected<Button>, item: &Value, project: &str, slot: gpui::Bounds<gpui::Pixels>,
+        window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = self.palette;
+        let width = (slot.size.width.as_f32() - 20.).max(1.);
+        let h = (slot.size.height.as_f32() - 20.).max(1.);
+        let compact = width < 540.;
+        let gap = if compact { 12. } else { 24. };
+        // Reserve room for the title on small cards, keeping at least half the card for the frame.
+        let w = (width - 120. - gap).clamp(width * 0.55, width * 0.75);
+        let path = label(&item["thumbnail"]);
+        let frame = if self.managing_projects() { None } else { self.hover_frame(item, slot, w, h, window, cx) };
+        let preview = studio::media_well().flex_none().w(px(w)).h(px(h));
+        let preview = if let Some(frame) = frame {
+            preview.child(frame)
+        } else if !path.is_empty() {
+            preview.child(self.thumb(path, w, h))
+        } else {
+            preview.when(p != NativePalette::Contrast, |d| d.bg(gpui::linear_gradient(150.,
+                gpui::linear_color_stop(gpui::rgba(0x16191fee), 0.), gpui::linear_color_stop(gpui::rgba(0x31221ad6), 1.))))
+                .child(studio::pixel_mark(true, p, (h / 55.).clamp(3., 8.).round() as i32))
+        };
+        let small = px(if compact { 15. } else { 18. });
+        let caption = div().min_w_0().flex_1().flex().flex_col().gap_2()
+            .child(div().w_full().truncate().font_weight(FontWeight::SEMIBOLD)
+                .text_size(px((width / 24.).clamp(22., 36.))).child(label(&item["name"]).to_owned()))
+            .child(studio::caption(project, p).w_full().truncate().text_size(small))
+            .child(div().w_full().truncate().mt(px(if compact { 4. } else { 16. }))
+                .text_size(small).text_color(rgb(p.selection_ink())).child("继续剪辑  ›"));
+        card.flex_row().items_center().gap(px(gap)).child(preview).child(caption).with_images().into_any_element()
     }
 
     fn home_gallery(&self, title: &str, page: CreationPage, mut indices: Vec<usize>, projects: Rc<BTreeMap<String, ProjectLabel>>,
@@ -211,26 +267,20 @@ impl CreationPanel {
                         |e| (e.title.as_str(), e.file.as_str()));
                     let card = view.open_card(project_id, page, object_id,
                         format!("{name} · {project}\n{file}\n{object_id}"), None, window, cx);
-                    let size = grid.bounds(i).size;
-                    let width = (size.width.as_f32() - 20.).max(1.);
-                    let h = (size.height.as_f32() - if film { 20. } else { 76. }).max(1.);
+                    let slot = grid.bounds(i);
+                    if film { return view.film_card(card, item, project, slot, window, cx); }
+                    let h = (slot.size.height.as_f32() - 76.).max(1.);
                     let entity = page == CreationPage::Entities;
-                    let w = if film { width * 0.56 } else if entity { h } else { width };
+                    let w = if entity { h } else { (slot.size.width.as_f32() - 20.).max(1.) };
                     let path = label(&item["thumbnail"]);
-                    let cover = if film && !view.managing_projects() { view.hover_thumb(item, grid.bounds(i), w, h, window, cx) }
-                    else if path.is_empty() {
+                    let cover = if path.is_empty() {
                         div().w(px(w)).h(px(h)).flex().items_center().justify_center()
-                            .text_size(px(36.)).text_color(rgb(p.selection_ink()))
-                            .child(if film { "▶".to_owned() } else { name.chars().take(1).collect::<String>() })
+                            .text_size(px(36.)).text_color(rgb(p.selection_ink())).child(name.chars().take(1).collect::<String>())
                     } else { view.thumb(path, w, h) };
-                    let caption = div().min_w_0().flex().flex_col().gap_1()
-                        .when(film, |d| d.flex_1().child(div().text_size(px(15.)).text_color(rgb(p.selection_ink())).child("继续剪辑  ›")))
-                        .when(!film, |d| d.w_full())
-                        .child(div().w_full().truncate().font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(if film { 26. } else { 18. })).child(name.to_owned()))
+                    let caption = div().min_w_0().w_full().flex().flex_col().gap_1()
+                        .child(div().w_full().truncate().font_weight(FontWeight::SEMIBOLD).text_size(px(18.)).child(name.to_owned()))
                         .child(div().w_full().truncate().text_size(px(15.)).text_color(rgb(p.colors().muted)).child(project.to_owned()));
-                    card.when(film, |b| b.flex_row().items_center().gap_3())
-                        .when(entity, |b| b.items_center().text_center())
+                    card.when(entity, |b| b.items_center().text_center())
                         .child(cover).child(caption).with_images().into_any_element()
                 }).collect()
             }).unwrap_or_default()
@@ -321,11 +371,15 @@ mod tests {
     fn equal_names_stay_distinct_in_the_picker_and_gallery_after_reopening() {
         let mut entries = vec![json!({"id":"b", "name":"片", "file":"/z/project.oneironproj"}),
             json!({"id":"a", "name":"片", "file":"/a/project.oneironproj"})];
-        let labels = project_labels(&entries);
+        let recent = [json!({"projectId":"a"}), json!({"projectId":"a","thumbnail":"new.png"}),
+            json!({"projectId":"a","thumbnail":"old.png"})];
+        let labels = project_labels(&entries, &recent);
+        assert_eq!(labels["a"].cover, "new.png");
+        assert!(labels["b"].cover.is_empty());
         assert_ne!(labels["a"].title, labels["b"].title);
         assert_eq!(project_list(&entries, true, 1, "片").indices, vec![1, 0]);
         entries.reverse();
-        assert_eq!(labels["a"].title, project_labels(&entries)["a"].title);
+        assert_eq!(labels["a"].title, project_labels(&entries, &[])["a"].title);
     }
 
     #[cfg(target_os = "linux")]
@@ -345,13 +399,14 @@ mod tests {
         gpui_platform::headless().run(|cx| {
             gpui_base::init(cx);
             content_glass::install(cx);
-            for width in [2100., 1080., 430.] {
+            for width in [2100., 2048., 1440., 1080., 840., 430.] {
                 let frame = Frame::default();
                 let panel = cx.new(|_| {
                     let mut p = CreationPanel::new(Default::default());
                     p.wire.set_scope(BusinessScope { target: None, epoch: 1, selection: 1, active: true });
                     p.enabled = true;
-                    p.settings = json!({"installed":true, "enabled":true, "recentLimit":8});
+                    let limit = if width == 2048. { 1 } else { 8 };
+                    p.settings = json!({"installed":true, "enabled":true, "recentLimit":limit});
                     let entries: Vec<_> = (0..12).map(|i| json!({"id":i.to_string(), "name":"短片",
                         "file":format!("/films/{i}/project.oneironproj"), "openedAt":i})).collect();
                     p.data = json!({"entries":entries, "recent":[
@@ -375,16 +430,23 @@ mod tests {
                     window.draw(cx).clear(cx);
                     let cards: Vec<_> = frame.borrow().surfaces.iter().map(|(s, _)| s.surface)
                         .filter(|s| s.height >= 54.).collect();
-                    assert_eq!(cards.len(), 5, "{width}: {cards:?}");
+                    assert!(cards.len() >= 2, "{width}: {cards:?}");
                     let film = cards[0];
                     let first = cards[1];
                     assert!((film.height - film.width / FILM_RATIO).abs() <= 1., "{film:?}");
+                    assert!(first.width <= 560. && first.x + first.width <= width, "{width}: {cards:?}");
                     if width > 1000. {
-                        assert_eq!(film.width, 560.);
+                        assert!((film.width - first.width * 2.).abs() <= 2., "{width}: {cards:?}");
                         assert!(first.x > film.x + film.width && first.y == film.y, "{cards:?}");
-                        assert_eq!(cards[4].y + cards[4].height, film.y + film.height);
+                        if width >= 2048. {
+                            assert_eq!((film.width, film.height), (1120., 480.));
+                            assert_eq!(first.width, 560.);
+                            assert_eq!(film.x, width - first.x - first.width);
+                            assert_eq!(cards.len(), if width == 2048. { 2 } else { 7 }, "{cards:?}");
+                            if width == 2100. { assert_eq!(cards[6].y + cards[6].height, film.y + film.height); }
+                        }
                     } else {
-                        assert!(film.width < 430. && first.y > film.y + film.height, "{cards:?}");
+                        assert!(film.width < width && first.y > film.y + film.height, "{cards:?}");
                     }
                     let target = if width == 1080. { film } else { first };
                     let position = point(px(target.x + target.width / 2.), px(target.y + target.height / 2.));

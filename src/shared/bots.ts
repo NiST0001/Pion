@@ -19,10 +19,10 @@ export function botSettings(mode: BotSettings['mode']): BotSettings {
     customStages: { enabled: false, stages: { understanding: stage(), decision: stage(), action: stage() } },
     workerProfile: { mode: 'fixed', model: null, thinkingLevel: null }, memoryProfile: { model: null, thinkingLevel: null } }
 }
-export interface Embedding {
-  identifier: string; port: number; modelRevision: string
-  profile: 'BAAI/bge-m3' | 'Qwen/Qwen3-Embedding-8B'
-}
+export type Embedding = {
+  identifier: string; modelRevision: string; dimensions?: number
+  profile?: string // Older memory-models.json files stored the preset instead of the width.
+} & ({ port: number; provider?: never } | { provider: string; port?: never })
 export interface DailyCollection { enabled: boolean; localTime: string }
 export const dailyDefault: DailyCollection = { enabled: false, localTime: '03:00' }
 export interface BotDraft {

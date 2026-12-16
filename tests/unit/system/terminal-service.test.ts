@@ -10,7 +10,7 @@ vi.mock('node:fs/promises', () => ({
   realpath: vi.fn(async (path: string) => path),
   stat: vi.fn(async () => ({ isDirectory: () => true }))
 }))
-afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
+afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); vi.unstubAllEnvs() })
 
 function setup() {
   const processes: Array<{ data?: (data: string) => void; exit?: (event: { exitCode: number }) => void; write: ReturnType<typeof vi.fn>; resize: ReturnType<typeof vi.fn>; kill: ReturnType<typeof vi.fn>; disposeData: ReturnType<typeof vi.fn>; disposeExit: ReturnType<typeof vi.fn> }> = []
@@ -209,6 +209,27 @@ it('scopes an opening to its resolved worktree while project admission is pendin
   expect(() => service.assertWorktreeDeletionIdle(resolve('/project/worktree-other'))).not.toThrow()
   release()
   await expect(opening).resolves.toMatchObject({ cwd: directory })
+})
+
+it.skipIf(process.platform === 'win32')('uses the Oneiron prompt and session history independently of caller shell settings', async () => {
+  for (const key of ['SHELL', 'PS1', 'PROMPT_COMMAND', 'BASH_ENV', 'ENV', 'BASH_FUNC_ls%%', 'INPUTRC',
+    'SHELLOPTS', 'HISTFILE', 'LS_COLORS', 'COLUMNS', 'LINES']) vi.stubEnv(key, 'external')
+  const { service } = setup()
+  const terminal = await service.open(1, resolve('/project'), 80, 24)
+  const [shell, args, { env }] = mock.spawn.mock.calls[0]
+  expect(terminal.shell).toBe('/bin/bash')
+  expect(shell).toBe(terminal.shell)
+  expect(args).toEqual(['--noprofile', '--norc', '-i'])
+  expect(env).toMatchObject({
+    SHELL: shell, TERM_PROGRAM: 'Oneiron', TERM: 'xterm-256color', COLORTERM: 'truecolor',
+    PATH: process.env.PATH, INPUTRC: '/dev/null', HISTFILE: '/dev/null', PS1: expect.stringContaining('Oneiron')
+  })
+  expect(env.PS1).toContain('\\w')
+  expect(env.LS_COLORS).toContain('di=01;94')
+  for (const key of ['PROMPT_COMMAND', 'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASH_FUNC_ls%%', 'COLUMNS', 'LINES']) {
+    expect(env).not.toHaveProperty(key)
+  }
+  expect(process.env.SHELL).toBe('external')
 })
 
 it('binds a shell to its opening project and reuses it without changing cwd', async () => {

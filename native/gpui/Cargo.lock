@@ -3683,6 +3683,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "oneiron-files"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "ordered-float"
 version = "5.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3905,6 +3917,7 @@ dependencies = [
  "image",
  "libc",
  "libloading",
+ "oneiron-files",
  "pion-raytrace-lab",
  "pion-ui",
  "pollster",

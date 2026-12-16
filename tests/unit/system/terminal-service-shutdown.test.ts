@@ -139,7 +139,8 @@ describe('TerminalService shutdown', () => {
       const cwd = `/project-${index}`
       const terminal = await service.open(1, cwd, 80, 24)
       expect(terminal.cwd).toBe(cwd)
-      expect(mocks.spawn).toHaveBeenNthCalledWith(index + 1, expect.any(String), [], expect.objectContaining({ cwd }))
+      expect(mocks.spawn).toHaveBeenNthCalledWith(index + 1, terminal.shell,
+        process.platform === 'win32' ? ['/d'] : ['--noprofile', '--norc', '-i'], expect.objectContaining({ cwd }))
       terminals.push(terminal)
     }
     expect(new Set(terminals.map(({ id }) => id)).size).toBe(8)

@@ -11,9 +11,11 @@ impl CreationPanel {
             #[cfg(feature = "creation")] picker: Default::default(),
             #[cfg(feature = "creation")] import: None,
             #[cfg(feature = "creation")] asset_menu: None,
+            #[cfg(feature = "creation")] asset_grid: Default::default(),
             #[cfg(feature = "creation")] video: Default::default(),
             #[cfg(feature = "creation")] board: Default::default(),
-            #[cfg(feature = "creation")] image_drafts: BTreeMap::new(),
+            #[cfg(feature = "creation")] image_desk: Default::default(),
+            #[cfg(feature = "creation")] image_editor: None,
         }
     }
 
@@ -28,7 +30,7 @@ impl CreationPanel {
         if self.enabled == enabled { return; }
         self.enabled = enabled;
         #[cfg(feature = "creation")]
-        if !enabled { self.picker.retire(); self.video.stop(); self.board.cancel(); }
+        if !enabled { self.picker.retire(); self.video.stop(); self.board.cancel(); self.image_desk.cancel(); }
         #[cfg(feature = "creation")]
         if enabled && !self.wire.busy() { self.resume_properties(cx); }
         cx.notify();
@@ -37,7 +39,7 @@ impl CreationPanel {
         self.fields.values().any(|field| field.update(cx, |input, cx| input.marked_text_range(window, cx).is_some()))
             || self.bodies.values().any(|field| field.update(cx, |input, cx| input.marked_text_range(window, cx).is_some()))
     }
-    fn release(&mut self) {
+    pub(super) fn release(&mut self) {
         self.select("");
         self.data = json!({});
         self.people.clear();
@@ -47,17 +49,21 @@ impl CreationPanel {
             self.video.stop();
             self.video = Default::default();
             self.board = Default::default();
-            self.image_drafts.clear();
+            self.image_desk.cancel();
+            self.image_editor = None;
             self.form = json!({});
         }
     }
     pub(crate) fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         if self.wire.scope() == &scope { return; }
+        self.bind(scope, cx);
+        if self.wire.scope().active { self.refresh(cx); }
+    }
+    pub(crate) fn bind(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         #[cfg(feature = "creation")] self.hover.set_scope(scope.clone());
         self.wire.set_scope(scope);
         self.settings = Value::Null;
         self.release();
-        if self.wire.scope().active { self.refresh(cx); }
         cx.notify();
     }
     pub(crate) fn can_dispatch(&self, request: &BusinessRequest) -> bool {
@@ -65,19 +71,22 @@ impl CreationPanel {
         if self.hover.wire.can_dispatch(request) || self.hover.models.can_dispatch(request) { return true; }
         self.wire.can_dispatch(request)
     }
-    pub(crate) fn project_changed(&mut self, id: &str, revision: u64, cx: &mut Context<Self>) {
-        if !self.enabled || !self.available() || self.page == CreationPage::Settings { return; }
-        if self.page != CreationPage::Home {
-            let project = &self.data["project"];
-            if project["id"] != id || project["revision"].as_u64().is_some_and(|r| r >= revision) { return; }
-            // Retain the editor's original revision for a three-way merge on Save.
-            if self.form["entity"].is_object() || self.form["type"].is_object() {
-                self.notice = Some(format!("协作者已更新到修订 {revision}，保存时将合并改动。"));
-                cx.notify();
-                return;
-            }
+    // Retain the editor's original revision for a three-way merge on Save.
+    pub(super) fn editing_entity(&self) -> bool {
+        self.form["entity"].is_object() || self.form["type"].is_object()
+    }
+    pub(crate) fn project_changed(&mut self, id: &str, revision: u64, cx: &mut Context<Self>) -> bool {
+        if !self.enabled || !self.available() || self.page == CreationPage::Settings { return false; }
+        if self.page == CreationPage::Home { self.refresh(cx); return false; }
+        let project = &self.data["project"];
+        if project["id"] != id || project["revision"].as_u64().is_some_and(|r| r >= revision) { return false; }
+        if self.editing_entity() {
+            self.notice = Some(format!("协作者已更新到修订 {revision}，保存时将合并改动。"));
+            cx.notify();
+            return false;
         }
         self.refresh(cx);
+        self.page != CreationPage::Permissions
     }
     pub(crate) fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
         #[cfg(feature = "creation")] self.hover.owner_closed(epoch);
@@ -105,27 +114,26 @@ impl CreationPanel {
         }
         cx.notify();
     }
-    fn switch_page(&mut self, page: CreationPage, object: &str, _project: Option<&str>) {
+    pub(super) fn switch_page(&mut self, page: CreationPage, object: &str, _project: Option<&str>) {
         #[cfg(feature = "creation")]
         match self.page {
             CreationPage::Video => self.video.stop(),
             CreationPage::Nodes => { self.board.cancel(); self.video.stop(); }
-            CreationPage::Images => self.park_image_draft(),
+            CreationPage::Images => { self.image_desk.cancel(); self.park_image_editor(); }
             _ => {}
         }
         self.page = page;
         self.select(object);
         #[cfg(feature = "creation")]
-        if page == CreationPage::Images {
-            let id = _project.unwrap_or_else(|| label(&self.data["project"]["id"]));
-            if let Some(draft) = self.image_drafts.remove(id) {
-                if let Value::Object(values) = draft.values {
-                    for (key, value) in values { self.form[key] = value; }
-                }
-                self.fields = draft.fields;
-                if let Some(prompt) = draft.prompt { self.bodies.insert("image.prompt".into(), prompt); }
-                if object.is_empty() { self.selected = draft.selected; }
+        if _project.is_some_and(|id| self.data["project"]["id"] != id) {
+            self.image_editor = None;
+        } else if page == CreationPage::Images && let Some(editor) = self.image_editor.take() {
+            if let Value::Object(values) = editor.values {
+                for (key, value) in values { self.form[key] = value; }
             }
+            self.fields = editor.fields;
+            if let Some(prompt) = editor.prompt { self.bodies.insert("image.prompt".into(), prompt); }
+            if object.is_empty() { self.selected = editor.selected; }
         }
         self.scroll.set_offset(Default::default());
         self.error = None;
@@ -138,6 +146,10 @@ impl CreationPanel {
             cx.notify();
             return;
         }
+        self.mount_page(page, true, cx);
+    }
+
+    pub(crate) fn mount_page(&mut self, page: CreationPage, refresh: bool, cx: &mut Context<Self>) {
         if self.page != page {
             #[cfg(feature = "creation")]
             if matches!(self.page, CreationPage::Video | CreationPage::Nodes) {
@@ -147,12 +159,14 @@ impl CreationPanel {
             self.opening = None;
             self.switch_page(page, "", None);
         }
-        self.refresh(cx);
+        if page == CreationPage::Images { self.form["catalogRead"] = Value::Null; }
+        if refresh { self.refresh(cx); }
         cx.notify();
     }
+    pub(crate) fn has_project(&self) -> bool { self.data["project"]["id"].is_string() }
     fn needs_project(&self) -> bool {
         use CreationPage::*;
-        self.data["project"].is_null() && matches!(self.page, Assets | Entities | Images | Video | Nodes)
+        !self.has_project() && matches!(self.page, Assets | Entities | Images | Video | Nodes)
     }
 
     #[cfg(feature = "creation")]
@@ -167,7 +181,7 @@ impl CreationPanel {
         if self.refresh { return; }
         if self.page == CreationPage::Settings || !self.available() {
             self.send("settings", json!({}), cx);
-        } else if self.page == CreationPage::Home || self.data["project"].is_null() {
+        } else if self.page == CreationPage::Home || !self.has_project() {
             #[cfg(feature = "creation")]
             if self.needs_project() && self.open_recent(cx) { return; }
             self.send("home", json!({}), cx);
@@ -185,18 +199,20 @@ impl CreationPanel {
         self.opening = Some((page, object.to_owned()));
         self.send("open", json!({"projectId":id}), cx);
     }
-    pub(crate) fn receive(&mut self, response: &Response, cx: &mut Context<Self>) {
+    // Only a current, successful response may update another visible editor.
+    pub(crate) fn receive(&mut self, response: &Response, cx: &mut Context<Self>) -> bool {
         #[cfg(feature = "creation")]
-        if self.receive_preview(response, cx) { return; }
-        let Some(reply) = self.wire.receive(response) else { return; };
-        if !reply.current { self.resume(cx); return; }
+        if self.receive_preview(response, cx) { return false; }
+        let Some(reply) = self.wire.receive(response) else { return false; };
+        if !reply.current { self.resume(cx); return false; }
         let mut payload = reply.payload;
         let op = reply.operation.as_str();
         let opening = self.opening.take();
         // Switching between project tabs shares the in-flight registry read or first open.
         let entering = self.needs_project() && matches!(op, "home" | "open");
         if entering { self.refresh = false; }
-        if reply.error || payload["error"].is_string() {
+        let success = !reply.error && !payload["error"].is_string();
+        if !success {
             self.error = Some(payload["error"].as_str().unwrap_or("创作操作失败，请刷新后再试").to_owned());
         } else if matches!(op, "settings" | "configure") {
             self.settings = payload["settings"].take();
@@ -208,11 +224,14 @@ impl CreationPanel {
             {
                 self.properties_saved(&payload["project"], cx);
                 self.accept_nodes(op, &payload["project"]);
-                if matches!(op, "assets.update" | "assets.relink") { self.asset_edit_saved(); }
+                if matches!(op, "assets.update" | "assets.relink" | "assets.createFolder") { self.asset_edit_saved(cx); }
             }
-            if let Some((page, object)) = opening {
+            if let Some((page, ref object)) = opening {
                 // The management form asks for its project's current revision before editing.
-                if page != CreationPage::Home { self.switch_page(page, &object, payload["project"]["id"].as_str()); }
+                if page != CreationPage::Home {
+                    let key = if page == CreationPage::Nodes { "" } else { object };
+                    self.switch_page(page, key, payload["project"]["id"].as_str());
+                }
             } else if matches!(op, "create" | "import" | "unpack" | "copy" | "relocate") {
                 let page = if self.page == CreationPage::Home { CreationPage::Assets } else { self.page };
                 self.switch_page(page, "", payload["project"]["id"].as_str());
@@ -228,6 +247,9 @@ impl CreationPanel {
             #[cfg(feature = "creation")]
             if op == "generate.prepare" && matches!(self.page, CreationPage::Images | CreationPage::Video | CreationPage::Nodes) {
                 self.show_jobs(true);
+            } else if op == "generate.confirm" && self.page == CreationPage::Images && !self.jobs_visible()
+                && let Some(id) = payload["imageOutputId"].as_str() {
+                self.selected = id.to_owned();
             }
             if matches!(op, "proxies.build" | "proxies.clear" | "relocate") { self.data["playback"] = Value::Null; }
             self.notice = payload["notice"].as_str().map(str::to_owned);
@@ -235,9 +257,12 @@ impl CreationPanel {
                 for (key, value) in fields { self.data[key] = value; }
             }
             #[cfg(feature = "creation")]
+            if let Some((CreationPage::Nodes, key)) = opening && !key.is_empty() { self.locate_node(&key, cx); }
+            #[cfg(feature = "creation")]
             if entering && op == "home" { self.open_recent(cx); }
         }
         self.resume(cx);
+        success
     }
 
     fn settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -278,14 +303,14 @@ impl CreationPanel {
     #[cfg(feature = "creation")]
     fn workspace_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         use CreationPage::*;
-        if self.ready() && matches!(self.import, Some(AssetImport::Selected(_))) {
+        if self.ready() && matches!(self.import, Some(AssetImport::Selected(..))) {
             cx.defer_in(window, |this, _, cx| this.submit_import(cx));
         }
         let p = self.palette;
         let mut body = div().w_full().min_w_0().flex().flex_col().gap_4().px(px(24.)).py(px(20.))
             .text_size(px(18.)).text_color(rgb(p.colors().text));
         let project = &self.data["project"];
-        let has_project = project["id"].is_string();
+        let has_project = self.has_project();
         let studio = has_project && matches!(self.page, Images | Video | Nodes);
         let inbox = studio && self.jobs_visible();
         let mut bar = style::actions().min_w_0();
@@ -318,7 +343,19 @@ impl CreationPanel {
             }
             bar = bar.child(if studio { studio::caption(&version, p) } else { style::settings_hint(&version, p) });
         }
-        bar = bar.child(self.action("creation-refresh", "刷新", window, cx, Self::refresh));
+        bar = bar.child(self.action("creation-refresh", "刷新", window, cx, |this, cx| {
+            if this.page == Images { this.form["catalogRead"] = Value::Null; }
+            this.refresh(cx);
+        }));
+        if has_project && self.page == Images && !inbox {
+            bar = bar.child(self.action("image-reset-layout", "恢复布局", window, cx, |this, _| {
+                this.image_desk.reset();
+                this.scroll.set_offset(Default::default());
+            }));
+        }
+        if self.page == Home || !has_project {
+            body = body.max_w(px(home::HOME_WIDTH + 48.)).self_center();
+        }
         if studio {
             body = body.px(px(18.)).py(px(12.)).gap_3().text_size(px(16.))
                 .when(matches!(self.page, Video | Nodes) && !inbox, |d| d.px_3().py_2().gap_2());
@@ -348,8 +385,8 @@ impl Render for CreationPanel {
         #[cfg(feature = "creation")]
         let message = message.filter(|_| !self.managing_projects());
         if let Some(message) = message { root = root.child(div().px_5().py_2().child(message.clone())); }
-        // A movie deck fills the pane; short or wrapped desks can still scroll as a unit.
-        let body = if matches!(self.page, CreationPage::Video | CreationPage::Nodes) {
+        // Studio desks fill the pane; short or wrapped desks can still scroll as a unit.
+        let body = if matches!(self.page, CreationPage::Assets | CreationPage::Video | CreationPage::Nodes | CreationPage::Images) {
             body.flex_grow(1.).flex_shrink_0()
         } else { style::scroll_body(px(0.), body) };
         root.child(div().id("creation-scroll").flex_1().min_h_0().w_full().flex().flex_col()

@@ -137,9 +137,9 @@ pub enum AgentMethod {
     TextBegin, TextAppend, TextFinish, TextRead, TextRelease,
     Start, Stop, Send, Abort, SwitchSession, NewSession, TrustGet, TrustSet, PolicyGet, PolicySet,
     PermissionResolve, QuestionResolve, CapabilityGet, CapabilityUpdate,
-    ProjectList, ProjectWorktrees, ProjectCatalog, ProjectAdd, ProjectRemove, ProjectRename, ProjectSelect, ConversationSelect, ConversationStart, ConversationResume, ConversationSend, ConversationAbort, ReadingGet, ReadingSet,
+    ProjectList, ProjectWorktrees, ProjectCatalog, ProjectAdd, ProjectRemove, ProjectDelete, ProjectRename, ProjectSelect, ConversationSelect, ConversationStart, ConversationResume, ConversationSend, ConversationAbort, ReadingGet, ReadingSet,
     GeneratedList, GeneratedPreview, GeneratedReference, RemotePreview, RemoteOpen,
-    AttachmentsPrepare, AttachmentsImportClipboard, AttachmentsRelease, AttachmentsPreview, QueueRemove, QueueEdit, QueueSend, QueueMove, ReferencesList, ReferencesPrepare, ReferencesRelease, ReferencesPreview,
+    AttachmentsPrepare, AttachmentsRecall, AttachmentsImportClipboard, AttachmentsRelease, AttachmentsPreview, QueuePreview, QueueRemove, QueueEdit, QueueSend, QueueMove, ReferencesList, ReferencesPrepare, ReferencesRelease, ReferencesPreview,
 }
 pub type ReadMethod = AgentMethod;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,12 +168,14 @@ impl AgentMethod {
             Self::CapabilityGet => "capability.get", Self::CapabilityUpdate => "capability.update",
             Self::ProjectList => "project.list", Self::ProjectWorktrees => "project.worktrees",
             Self::ProjectCatalog => "project.catalog",
-            Self::ProjectAdd => "project.add", Self::ProjectRemove => "project.remove", Self::ProjectRename => "project.rename", Self::ProjectSelect => "project.select",
+            Self::ProjectAdd => "project.add", Self::ProjectRemove => "project.remove", Self::ProjectDelete => "project.delete", Self::ProjectRename => "project.rename", Self::ProjectSelect => "project.select",
             Self::ConversationSelect => "conversation.select", Self::ConversationStart => "conversation.start",
             Self::ConversationResume => "conversation.resume",
             Self::ConversationSend => "conversation.send",
             Self::ConversationAbort => "conversation.abort", Self::ReadingGet => "reading.get", Self::ReadingSet => "reading.set",
-            Self::AttachmentsPrepare => "attachments.prepare", Self::AttachmentsImportClipboard => "attachments.importClipboard", Self::AttachmentsRelease => "attachments.release",
+            Self::AttachmentsPrepare => "attachments.prepare", Self::AttachmentsRecall => "attachments.recall",
+            Self::AttachmentsImportClipboard => "attachments.importClipboard", Self::AttachmentsRelease => "attachments.release",
+            Self::QueuePreview => "queue.preview",
             Self::QueueRemove => "queue.remove", Self::QueueEdit => "queue.edit", Self::QueueSend => "queue.send", Self::QueueMove => "queue.move",
             Self::ReferencesList => "references.list", Self::ReferencesPrepare => "references.prepare",
             Self::ReferencesRelease => "references.release", Self::ReferencesPreview => "references.preview", Self::AttachmentsPreview => "attachments.preview",
@@ -368,6 +370,12 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
         AgentMethod::ProjectCatalog => exact(p, &["generation", "offset"]) && id(&p["generation"]).is_ok()
             && p["offset"].as_u64().is_some_and(|n| n <= SAFE_INTEGER),
         AgentMethod::ProjectAdd | AgentMethod::ProjectRemove => exact(p, &["cwd"]) && project_path(&p["cwd"]),
+        AgentMethod::ProjectDelete if p["confirmed"] == true => exact(p, &["reviewId", "selected", "confirmed"])
+            && text(&p["reviewId"]) && p["selected"].as_array().is_some_and(|rows|
+                !rows.is_empty() && rows.iter().all(|row| row.as_u64().is_some_and(|i| i <= SAFE_INTEGER))),
+        AgentMethod::ProjectDelete => exact(p, &["projectCwd", "cwd", "branch", "confirmed"]) && p["confirmed"] == false
+            && project_path(&p["projectCwd"]) && project_path(&p["cwd"])
+            && if p["branch"].is_null() { p["cwd"] == p["projectCwd"] } else { text(&p["branch"]) && p["cwd"] != p["projectCwd"] },
         AgentMethod::ProjectRename => exact(p, &["projectCwd", "cwd", "branch", "name"])
             && project_path(&p["projectCwd"]) && project_path(&p["cwd"])
             && (p["branch"].is_null() && p["cwd"] == p["projectCwd"] || p["branch"].as_str().is_some_and(|s| !s.is_empty()))
@@ -430,6 +438,8 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
             && reference_ids(&json!([p["id"]])),
         AgentMethod::AttachmentsPreview => exact(p, &["target", "id"]) && conversation_target(&p["target"], true)
             && attachment_ids(&json!([p["id"]])),
+        AgentMethod::AttachmentsRecall => exact(p, &["target", "entryId"]) && conversation_target(&p["target"], false)
+            && text(&p["entryId"]),
         AgentMethod::AttachmentsImportClipboard => {
             let transfer = &p["transfer"];
             exact(p, &["target", "transfer"]) && conversation_target(&p["target"], true)
@@ -448,10 +458,14 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
                 && conversation_target(&p["target"], true)
                 && (if prepare { text(&p["path"]) } else { attachment_ids(&p["ids"]) })
         },
-        AgentMethod::QueueRemove | AgentMethod::QueueEdit | AgentMethod::QueueSend | AgentMethod::QueueMove => {
+        AgentMethod::QueuePreview | AgentMethod::QueueRemove | AgentMethod::QueueEdit | AgentMethod::QueueSend | AgentMethod::QueueMove => {
             let queue = &p["queue"];
-            (if method == AgentMethod::QueueMove { exact(p, &["target", "queue", "toRunId"]) && text(&p["toRunId"]) }
-                else { exact(p, &["target", "queue"]) }) && conversation_target(&p["target"], false)
+            (match method {
+                AgentMethod::QueueMove => exact(p, &["target", "queue", "toRunId"]) && text(&p["toRunId"]),
+                AgentMethod::QueuePreview => exact(p, &["target", "queue", "imageIndex"])
+                    && p["imageIndex"].as_u64().is_some_and(|n| n <= SAFE_INTEGER),
+                _ => exact(p, &["target", "queue"]),
+            }) && conversation_target(&p["target"], false)
                 && exact(queue, &["backendId", "revision", "runId"]) && text(&queue["backendId"])
                 && queue["revision"].as_u64().is_some_and(|n| n <= SAFE_INTEGER) && text(&queue["runId"])
         },

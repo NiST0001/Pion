@@ -124,6 +124,20 @@ impl Group {
 
     pub(crate) fn user_key(&self) -> Option<u64> { self.user_key }
 
+    pub(crate) fn has_questions(&self) -> bool { self.questions().next().is_some() }
+
+    /// Preserve assistant call order. Progress and missing results carry no answer.
+    pub(super) fn questions(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.calls.iter().filter(|call| call.name == "oneiron_ask_user").filter_map(|call| {
+            let question = call.parameters.as_deref()?;
+            let answer = match (&call.status, &call.detail) {
+                (Status::Success, Detail::Summary(text)) => Some(text.as_ref()),
+                _ => None,
+            };
+            Some((question, answer))
+        })
+    }
+
     pub(super) fn belongs_to_turn(&self, turn: Option<u64>) -> bool {
         turn.is_some() && self.user_key() == turn
     }

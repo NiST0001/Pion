@@ -82,7 +82,7 @@ fn floating_cards_keep_home_in_place_and_route_open_and_manage_separately() {
             let open = home.actions[1].center();
             if count == 1 {
                 let picker = Rc::new(RefCell::new(LocalFilePicker::default()));
-                CreationPanel::install_asset_picker(picker.clone(), cx);
+                cx.set_global(crate::system::file_picker::WindowPicker(picker.clone()));
                 click(home.actions[2].center(), cx);
                 let create = draw(cx);
                 assert_eq!(panel.read(cx).form["homeAction"], "create");

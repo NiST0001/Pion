@@ -185,8 +185,20 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
-        if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
+    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+        if matches!(mime_type.as_str(), FILE_LIST_MIME_TYPE | composer_offer::COPIED_FILES)
+            && let Some(item) = &self.contents
+            && let Some(paths) = item.entries().iter().find_map(|entry| match entry {
+                ClipboardEntry::ExternalPaths(p) => Some(p.paths()), _ => None,
+            })
+        {
+            let gnome = mime_type == composer_offer::COPIED_FILES;
+            let cut = matches!(item.entries().first(), Some(ClipboardEntry::String(s)) if s.metadata.as_deref() == Some("cut"));
+            let mut uris = Vec::new();
+            if gnome { uris.push(if cut { "cut" } else { "copy" }.to_owned()); }
+            uris.extend(paths.iter().filter_map(|p| url::Url::from_file_path(p).ok().map(String::from)));
+            self.send_bytes(fd, uris.join(if gnome { "\n" } else { "\r\n" }).into_bytes());
+        } else if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
             self.send_bytes(fd, text.as_bytes().to_owned());
         }
     }

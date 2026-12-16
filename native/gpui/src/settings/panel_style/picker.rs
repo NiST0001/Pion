@@ -1,7 +1,7 @@
 //! Shared wiring for controlled P4 panel dropdowns. The panels own the choices and commits.
-use std::{cell::OnceCell, rc::Rc};
+use std::{cell::{Cell, OnceCell}, rc::Rc};
 
-use gpui::{AnyElement, Context, Entity, EntityInputHandler, FocusHandle, Focusable, Role, Subscription,
+use gpui::{Anchor, AnyElement, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, Pixels, Role, Subscription,
     UniformListScrollHandle, ScrollStrategy, Window, uniform_list, div, prelude::*, px, rgb};
 use gpui_base::{Popup, Select, actions::{Cancel, SelectDown, SelectUp}, input::{InputAccessibility, InputEvent, InputState}};
 
@@ -10,6 +10,9 @@ use crate::theme::NativePalette;
 
 const RADIUS: f32 = 10.;
 const MENU_RADIUS: f32 = 15.;
+const OFFSET: Pixels = px(5.);
+const SEARCH_HEIGHT: Pixels = px(38.);
+const SEARCH_GAP: Pixels = px(4.);
 
 pub struct PickerChoice<V> {
     pub label: String,
@@ -96,10 +99,14 @@ fn next_index(index: usize, len: usize, direction: Direction) -> Option<usize> {
 impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
     pub fn is_open(&self, kind: K) -> bool { self.menu == Some(kind) }
 
-    /// Retire callbacks even when closed (e.g. when a panel swaps scopes or choices).
-    pub fn retire(&mut self) {
+    fn dismiss(&mut self) {
         self.menu = None;
         self.search = None;
+    }
+
+    /// Retire callbacks even when closed (e.g. when a panel swaps scopes or choices).
+    pub fn retire(&mut self) {
+        self.dismiss();
         self.choices_changed();
     }
 
@@ -121,7 +128,7 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
         self.search = None;
     }
 
-    pub fn render<P: 'static, V: Clone + 'static>(
+    pub fn render<P: 'static, V: Clone + PartialEq + 'static>(
         &self,
         view: PickerView<'_, K, V>,
         current: impl Fn(&mut P) -> Option<&mut Self> + 'static,
@@ -133,10 +140,37 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
         self.render_with_search(view, None, current, on_open, choose, window, cx)
     }
 
-    pub fn render_with_search<P: 'static, V: Clone + 'static>(
+    pub fn render_with_search<P: 'static, V: Clone + PartialEq + 'static>(
         &self,
         view: PickerView<'_, K, V>,
         placeholder: Option<&'static str>,
+        current: impl Fn(&mut P) -> Option<&mut Self> + 'static,
+        on_open: impl Fn(&mut P) + 'static,
+        choose: impl Fn(&mut P, V, &mut Context<P>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<P>,
+    ) -> AnyElement {
+        self.render_with_selection(view, placeholder, None, current, on_open, choose, window, cx)
+    }
+
+    /// None follows the keyboard cursor. Some(None) is a controlled picker with no choice yet.
+    pub fn render_with_selection<P: 'static, V: Clone + PartialEq + 'static>(
+        &self,
+        view: PickerView<'_, K, V>,
+        placeholder: Option<&'static str>,
+        selection: Option<Option<&V>>,
+        current: impl Fn(&mut P) -> Option<&mut Self> + 'static,
+        on_open: impl Fn(&mut P) + 'static,
+        choose: impl Fn(&mut P, V, &mut Context<P>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<P>,
+    ) -> AnyElement {
+        self.render_on(None, view, placeholder, selection, current, on_open, choose, window, cx)
+    }
+
+    pub fn render_on<P: 'static, V: Clone + PartialEq + 'static>(
+        &self, layer: Option<&super::ButtonLayer>, view: PickerView<'_, K, V>,
+        placeholder: Option<&'static str>, selection: Option<Option<&V>>,
         // Return the live picker only while this render's business owner is still eligible.
         current: impl Fn(&mut P) -> Option<&mut Self> + 'static,
         on_open: impl Fn(&mut P) + 'static,
@@ -197,8 +231,13 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
             .text_size(px(18.)).line_height(px(24.)).font_weight(gpui::FontWeight::MEDIUM);
         let (trigger, gain) = feedback(trigger, trigger_id, Rc::as_ptr(&self.generation) as usize as u64,
             enabled, palette, window, cx);
-        let ink = rgb(if enabled { c.text } else { c.muted }).blend(rgb(c.accent).opacity(gain));
-        let trigger = if placeholder.is_some() {
+        let controlled = selection.is_some();
+        let selection = selection.flatten();
+        let ink = if selection.is_some() { rgb(palette.selection_ink()) }
+            else { super::hover_ink(palette, if enabled { c.text } else { c.muted }, gain) };
+        let trigger = if let Some(layer) = layer {
+            trigger.relative().rounded(px(RADIUS)).child(layer(RADIUS, gain))
+        } else if placeholder.is_some() {
             super::raised_with(trigger, palette, c.surface, RADIUS, cx.try_global::<PanelGlass>().map(|glass| glass.selection))
         } else { raised(trigger, palette, c.surface, RADIUS, cx) };
         let trigger = trigger.text_color(ink)
@@ -211,7 +250,8 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                 let change_open = change_open.clone();
                 move |_, window, cx| change_open(&!open, window, cx)
             });
-        let mut popup = Popup::new(id, trigger).offset(px(5.));
+        let bounds = window.use_keyed_state((gpui::ElementId::from(id), "trigger-bounds"), cx, |_, _| Cell::<Bounds<Pixels>>::default());
+        let mut popup = Popup::new(id, Projected(trigger)).offset(OFFSET);
         let mut select = Select::new(id).open(open).disabled(!enabled).focus_handle(focus)
             .accessibility_label(title)
             .on_open_change({
@@ -249,28 +289,54 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
             let glass = cx.try_global::<PanelGlass>().filter(|_| !contrast)
                 .and_then(|factory| (factory.picker)(window, cx, MENU_RADIUS));
             let option = glass.as_ref().map(|g| g.option.clone());
+            let grouped = search.is_some() || choices.iter().take(2).any(|choice| group(&choice.value).is_some());
+            let row_height = px(if grouped { 50. } else { 40. });
+            let padding = px(if search.is_some() { 9. } else { 6. });
+            let frame = (padding + px(if contrast { 1. } else { 0. })) * 2.;
+            let chrome = frame + if search.is_some() { SEARCH_HEIGHT + SEARCH_GAP } else { px(0.) };
+            let viewport = window.fully_visible_bounds();
+            let edge = px(16.) + window.client_inset().unwrap_or_default();
+            let width = (viewport.size.width - edge * 2.).clamp(px(1.), px(if grouped { 560. } else { 268. }));
+            let trigger = bounds.read(cx).get();
+            let above = trigger.top() - viewport.top() - edge - OFFSET;
+            let below = viewport.bottom() - trigger.bottom() - edge - OFFSET;
+            // Pick a side using the full catalog so typing only shrinks the menu on that side.
+            let desired = (row_height * choices.len().clamp(1, 12)).min(viewport.size.height * 0.55);
+            let flip = below < chrome + desired && above > below;
+            let room = ((if flip { above } else { below }) - chrome).max(px(1.));
+            let capacity = ((room.min(desired) / row_height).floor() as usize).max(1);
+            let height = (row_height * count.clamp(1, capacity)).min(room);
+            if flip { popup = popup.anchor(Anchor::BottomLeft); }
+            let outside = mounted.clone();
+            let button = bounds.clone();
+            // A max-height on an inferred list still contributes every row to Popup's intrinsic size.
             let mut menu = div().id((gpui::ElementId::from(id), "menu")).role(Role::ListBox)
-                .relative().p(px(6.)).rounded(px(MENU_RADIUS)).on_scroll(|_, _, cx| cx.stop_propagation())
+                .relative().flex().flex_col().flex_none().w(width).h(chrome + height).p(padding).gap(SEARCH_GAP)
+                .rounded(px(MENU_RADIUS)).on_scroll(|_, _, cx| cx.stop_propagation())
                 .when(glass.is_none(), |d| d.bg(rgb(c.panel)))
                 .when(contrast, |d| d.border_1().border_color(rgb(c.border)))
-                .children(glass.map(|g| g.plate));
+                .children(glass.map(|g| g.plate))
+                .on_mouse_down_out(cx.listener(move |panel, event: &gpui::MouseDownEvent, _, cx| {
+                    // The trigger owns its click, including a redraw between press and release.
+                    if button.read(cx).get().contains(&event.position) { return; }
+                    if let Some(state) = outside.current(panel) {
+                        // An adjacent trigger may receive the same click before another frame.
+                        // Closing the menu retires its options; the next open gets a fresh generation.
+                        state.dismiss();
+                        cx.notify();
+                    }
+                }));
             let confirm = activate.clone();
             let highlighted = self.highlighted;
-            let grouped = search.is_some() || choices.iter().take(2).any(|choice| group(&choice.value).is_some());
-            let width = (window.viewport_size().width - px(48.)).clamp(px(1.), px(if grouped { 420. } else { 256. }));
+            let selection = selection.cloned();
             if let Some(search) = search {
                 let input = search.input.clone();
                 let navigate = navigate.clone();
                 let activate = activate.clone();
                 let dismiss = change_open.clone();
-                let outside = mounted.clone();
-                let field = super::input_with(&input, palette, None)
+                let field = super::input_with(&input, palette, None).h(SEARCH_HEIGHT).line_height(px(24.))
                     .children(option.as_ref().map(|glass| glass(RADIUS, 0.)));
-                menu = menu.flex().flex_col().gap_1().p(px(9.))
-                    .child(div().w(width).child(field))
-                    .on_mouse_down_out(cx.listener(move |panel, _: &gpui::MouseDownEvent, _, cx| {
-                        if let Some(state) = outside.current(panel) { state.retire(); cx.notify(); }
-                    }))
+                menu = menu.child(field)
                     .capture_key_down(move |event, window, cx| {
                         let key = &event.keystroke;
                         if key.modifiers.modified() || key.modifiers.shift || event.prefer_character_input
@@ -285,10 +351,10 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                             _ => dismiss(&false, window, cx),
                         }
                     });
-                if count == 0 {
-                    menu = menu.child(div().w(width).px_3().py_2().text_color(rgb(c.muted))
-                        .child(if choices.is_empty() { "暂无可选模型" } else { "没有匹配的模型" }));
-                }
+            }
+            if count == 0 {
+                menu = menu.child(div().w_full().h(height).px_3().flex().items_center().text_color(rgb(c.muted))
+                    .child(if choices.is_empty() { "暂无可选项" } else { "没有匹配项" }));
             }
             let rows = uniform_list((id, 1usize), count, move |range, window, cx| {
                 range.map(|index| {
@@ -296,24 +362,25 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                     let heading = group(&choice.value).filter(|&name| placeholder.is_some() || index == 0
                         || group(&choices[source(index - 1)].value) != Some(name));
                     let key = gpui::ElementId::from((id, source(index) + 2));
-                    let selected = highlighted == index;
+                    let chosen = selection.as_ref() == Some(&choice.value);
+                    let selected = if controlled { chosen } else { highlighted == index };
                     let row = div().id(key.clone()).role(Role::ListBoxOption).aria_selected(selected).aria_label(choice.label.clone())
                         .when_some(heading.filter(|_| placeholder.is_some()), |d, name| d.aria_description(name.to_owned()))
                         .relative().size_full().px_3().flex().flex_col().justify_center().rounded(px(RADIUS)).cursor_pointer()
-                        .text_size(px(17.)).line_height(px(22.)).text_color(rgb(if selected { palette.selection_ink() } else { c.text }))
-                        .when(selected, |d| d.underline());
+                        .text_size(px(17.)).line_height(px(22.))
+                        .when(highlighted == index, |d| d.underline());
                     let activate = activate.clone();
                     let (row, lift) = feedback(row, key, incarnation, enabled, palette, window, cx);
                     let row = Projected(row.children(option.as_ref().map(|glass| glass(RADIUS, lift))))
-                        .when_some(heading, |row, heading| row.child(div().truncate().text_size(px(15.)).text_color(rgb(c.muted)).child(heading.to_owned())))
-                        .child(div().truncate().child(choice.label.clone()))
+                        .text_color(super::hover_ink(palette, if selected { c.accent } else { c.text }, lift))
+                        .when_some(heading, |row, heading| row.child(div().truncate().text_size(px(15.))
+                            .when(!chosen, |d| d.text_color(rgb(c.muted))).child(heading.to_owned())))
+                        .child(div().truncate().child(if chosen { format!("✓ {}", choice.label) } else { choice.label.clone() }))
                         .on_click(move |_, window, cx| activate(&Some(index), window, cx));
-                    div().w_full().h(px(if grouped { 50. } else { 40. })).py(px(2.)).child(row)
+                    div().w_full().h(row_height).py(px(2.)).child(row)
                 }).collect()
-            }).with_sizing_behavior(gpui::ListSizingBehavior::Infer)
-                .track_scroll(&self.scroll).max_h(px(240.)).rounded(px(RADIUS))
-                .w(width);
-            popup = popup.content(menu.when(count > 0 || search.is_none(), |menu| menu.child(rows)));
+            }).track_scroll(&self.scroll).w_full().h(height).flex_none().rounded(px(RADIUS));
+            popup = popup.content(menu.when(count > 0, |menu| menu.child(rows)));
             select = select.on_confirm(move |window, cx| confirm(&None, window, cx));
         }
         div().min_w_0().max_w_full().on_action({
@@ -325,7 +392,10 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
             .on_action(cx.listener(move |panel, _: &Cancel, _, cx| {
                 if let Some(state) = mounted.current(panel) { state.retire(); cx.notify(); }
             }))
-            .child(select.child(popup)).into_any_element()
+            .child(select.child(popup))
+            .on_children_prepainted(move |children, window, cx| {
+                if bounds.read(cx).replace(children[0]) != children[0] && open { window.request_animation_frame(); }
+            }).into_any_element()
     }
 }
 
@@ -420,7 +490,7 @@ mod tests {
             win.update(cx, |_, window, cx| {
                 window.refresh(); window.draw(cx).clear(cx);
                 assert!(input.focus_handle(cx).is_focused(window));
-                input.update(cx, |s, cx| s.set_value("model-49 PROVIDER", window, cx));
+                input.update(cx, |s, cx| s.replace_text_in_range(None, "model-49 PROVIDER", window, cx));
             }).unwrap();
             key("down", cx);
             assert_eq!(view.read(cx).picker.highlighted, 1);
@@ -439,6 +509,91 @@ mod tests {
             assert!(view.read(cx).picker.search.as_ref().unwrap().input.read(cx).value().is_empty());
             key("escape", cx);
             assert!(!view.read(cx).picker.is_open(()));
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn popup_fits_visible_rows_and_a_second_click_closes_across_frames() {
+        use gpui::{AnyWindowHandle, App, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
+            WindowBounds, WindowOptions, canvas, point, size};
+
+        #[derive(Default)]
+        struct Plate(Cell<Bounds<Pixels>>);
+        impl gpui::Global for Plate {}
+        struct Catalog { picker: PanelPicker<u8>, focus: [FocusHandle; 2], opened: usize }
+        impl Render for Catalog {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let mut body = div().relative().size_full();
+                for (i, id) in ["catalog", "service"].into_iter().enumerate() {
+                    let trigger = self.picker.render_with_search(PickerView {
+                        id, kind: i as u8, title: id.into(), enabled: true, focus: &self.focus[i], palette: Default::default(),
+                        choices: (0..40).map(|n| PickerChoice { label: format!("model-{n}"), value: n }).collect(),
+                        group: |_| None,
+                    }, (i == 0).then_some("搜索模型"), |p| Some(&mut p.picker), |p| p.opened += 1,
+                        |_, _, _| panic!("unexpected selection"), window, cx);
+                    body = body.child(div().absolute().top(px(640.)).left(px(16. + i as f32 * 210.)).w(px(190.)).child(trigger));
+                }
+                body
+            }
+        }
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Plate::default());
+            let empty = |_, _| div().absolute().into_any_element();
+            cx.set_global(PanelGlass {
+                regular: empty, selection: empty, menu_item: empty, menu: |_, _, _| None,
+                picker: |_, _, _| Some(super::super::PickerGlass {
+                    plate: canvas(|b, _, cx| cx.global::<Plate>().0.set(b), |_, _, _, _| ())
+                        .absolute().inset_0().size_full().into_any_element(),
+                    option: Rc::new(|_, _| div().absolute().into_any_element()),
+                }),
+            });
+            let view = cx.new(|cx| Catalog { picker: Default::default(), focus: [cx.focus_handle(), cx.focus_handle()], opened: 0 });
+            let win = cx.open_window(WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(480.), px(800.))))),
+                ..Default::default()
+            }, |window, cx| cx.new(|cx| gpui_base::Root::new(view.clone(), window, cx))).unwrap();
+            let win = AnyWindowHandle::from(win);
+            let draw = |cx: &mut App| win.update(cx, |_, window, cx| {
+                cx.global::<Plate>().0.take();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                cx.global::<Plate>().0.get()
+            }).unwrap();
+            let click = |x, split, cx: &mut App| {
+                let position = point(px(x), px(655.));
+                win.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx)).unwrap();
+                if split { draw(cx); }
+                win.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx)).unwrap();
+                draw(cx)
+            };
+            draw(cx);
+            let plate = click(46., false, cx);
+            let rows = view.read(cx).picker.scroll.0.borrow().base_handle.bounds();
+            assert!(rows.size.height > px(240.) && plate.bottom() < px(640.), "{plate:?} {rows:?}");
+            assert!((plate.bottom() - rows.bottom() - px(9.)).abs() < px(1.));
+            let input = view.read(cx).picker.search.as_ref().unwrap().input.clone();
+            win.update(cx, |_, window, cx| input.update(cx, |s, cx| s.replace_text_in_range(None, "model-39", window, cx))).unwrap();
+            let short = draw(cx);
+            assert_eq!(short.bottom(), plate.bottom());
+            assert_eq!(short.size.height, plate.size.height - rows.size.height + px(50.));
+            win.update(cx, |_, window, cx| input.update(cx, |s, cx| s.replace_text_in_range(None, "x", window, cx))).unwrap();
+            assert_eq!(draw(cx), short); // No matches: keep one line for the empty result.
+            assert!(click(46., true, cx).is_empty());
+            assert_eq!(view.read(cx).opened, 1);
+            click(46., false, cx);
+            let plain = click(250., false, cx);
+            assert!(view.read(cx).picker.is_open(1));
+            let rows = view.read(cx).picker.scroll.0.borrow().base_handle.bounds();
+            assert!(rows.size.height > px(240.) && plain.size.height == rows.size.height + px(12.));
+            assert!(click(250., true, cx).is_empty());
+            assert_eq!(view.read(cx).opened, 3);
+            click(46., false, cx);
+            assert!(click(450., false, cx).is_empty());
             cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
         });
     }

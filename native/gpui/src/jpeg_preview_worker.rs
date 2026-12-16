@@ -31,12 +31,16 @@ mod heif;
 
 fn thumbnail(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     if bytes.is_empty() || bytes.len() > SOURCE_BYTES { return Err("input budget"); }
-    let image = match image::guess_format(bytes) {
-        _ if bytes.get(4..8) == Some(b"ftyp") => heif::decode(bytes)?,
-        Ok(format) => decode_raster(bytes, format)?,
-        Err(_) => svg_image(bytes)?,
-    };
+    let image = if bytes.get(4..8) == Some(b"ftyp") { heif::decode(bytes)? } else { decode_still(bytes)? };
     encode_thumbnail(image)
+}
+
+/// First frame shared by the picker and the bytes-only worker. Native HEIF stays in the worker.
+pub fn decode_still(bytes: &[u8]) -> Result<image::DynamicImage> {
+    match image::guess_format(bytes) {
+        Ok(format) => decode_raster(bytes, format),
+        Err(_) => svg_image(bytes),
+    }
 }
 
 fn decode_raster(bytes: &[u8], format: image::ImageFormat) -> Result<image::DynamicImage> {

@@ -1,4 +1,4 @@
-//! Catalogue presentation. The snapshot owns both the displayed state and update revision.
+//! Preview the requested switch over the catalogue. Only the snapshot supplies write inputs.
 use super::*;
 use gpui::{Div, ElementId, FontWeight, relative};
 use gpui_base::MotionReveal;
@@ -36,13 +36,19 @@ impl Snapshot {
 }
 
 impl CapabilitiesPanel {
+    fn tool_checked(&self, item: &Item) -> bool {
+        self.state.pending_args("update").map(|args| &args["change"])
+            .filter(|change| change["type"] == "toggle" && change["id"] == item.id)
+            .and_then(|change| change["enabled"].as_bool()).unwrap_or(item.desired)
+    }
+
     pub(super) fn tools_catalogue(&self, mut page: Div, snapshot: &Snapshot, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let enabled = self.caps_fresh && !self.state.busy();
         let accent = if palette == NativePalette::Contrast || palette.is_light() { palette.selection_ink() } else { SIGNAL_ORANGE };
         let stamp = Rc::as_ptr(&self.stamp) as usize as u64;
         let total = snapshot.items.len();
-        let on = snapshot.items.iter().filter(|item| item.desired).count();
+        let on = snapshot.items.iter().filter(|item| self.tool_checked(item)).count();
         let summary = div().flex().flex_wrap().items_center().justify_between().gap_2()
             .child(div().flex().items_center().gap_2()
                 .child(div().text_size(px(27.)).font_weight(FontWeight::SEMIBOLD).child(on.to_string()))
@@ -56,7 +62,9 @@ impl CapabilitiesPanel {
             ("no-skills", "关闭技能", "保留其他开关"),
         ] {
             let id = ElementId::from(format!("caps-{preset}"));
+            let applying = self.state.pending_args("update").is_some_and(|args| args["change"]["preset"] == preset);
             let button = self.change_action(id.clone(), label, json!({"type":"preset", "preset":preset}), cx)
+                .text_color(panel_style::selection_text(id.clone(), applying, palette, window, cx))
                 .disabled(!enabled).flex_grow(1.).min_w_0().h(px(44.)).rounded(px(11.))
                 .flex().items_center().justify_center().text_size(px(17.))
                 .font_weight(FontWeight::SEMIBOLD).accessibility_label(format!("{label}，{detail}，立即批量保存"));
@@ -68,7 +76,7 @@ impl CapabilitiesPanel {
             let items = snapshot.items.iter().filter(|item| item.group == kind);
             let count = items.clone().count();
             if count == 0 { continue; }
-            let checked = items.clone().filter(|item| item.desired).count();
+            let checked = items.clone().filter(|item| self.tool_checked(item)).count();
             let mcp = kind == "mcp";
             if mcp {
                 let id = ElementId::from("caps-mcp-fold");
@@ -102,7 +110,7 @@ impl CapabilitiesPanel {
                         let expanded = fold.is_some_and(|f| f.open);
                         let amount = fold.map_or(0., |f| f.amount);
                         let id = ElementId::from(format!("mcp-server-{key}"));
-                        let count = children.iter().filter(|item| item.desired).count();
+                        let count = children.iter().filter(|item| self.tool_checked(item)).count();
                         let toggle = controls::button(id.clone(), format!("{}  {name}   {count} / {}", if expanded { "▾" } else { "›" }, children.len()), palette)
                             .h(px(44.)).flex_1().min_w_0().text_size(px(19.)).justify_start().aria_expanded(expanded)
                             .on_click(cx.listener(move |panel, _, _, cx| {
@@ -115,7 +123,7 @@ impl CapabilitiesPanel {
                             .child(panel_style::panel_feedback(toggle, id, stamp, true, false, palette, window, cx));
                         if let Some(service) = server {
                             let mut button = service.clone();
-                            button.label = if service.desired { "服务已开启" } else { "服务已关闭" }.into();
+                            button.label = if self.tool_checked(service) { "服务已开启" } else { "服务已关闭" }.into();
                             line = line.child(self.tool_button(&button, enabled, window, cx));
                         }
                         let mut group = panel_style::settings_surface(palette, cx).child(line);
@@ -150,15 +158,17 @@ impl CapabilitiesPanel {
 
     fn tool_button(&self, item: &Item, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = ElementId::from(format!("caps-item-{}", item.id));
-        let checked = item.desired;
+        let checked = self.tool_checked(item);
+        let next = !item.desired;
         let palette = self.palette;
+        let gain = panel_style::selection_gain(id.clone(), checked, palette, window, cx);
         let c = palette.colors();
         let contrast = palette == NativePalette::Contrast;
         let active = if contrast { c.text } else if palette.is_light() { 0xb3480c } else { SIGNAL_ORANGE };
         let label = div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
             .child(div().text_size(px(17.)).line_height(px(23.)).whitespace_normal()
                 .font_weight(if checked { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                .text_color(rgb(if checked { active } else { c.muted }))
+                .text_color(rgb(c.muted).blend(rgb(active).opacity(gain)))
                 .when(contrast && checked, |d| d.child("✓ ")).child(item.label.clone()))
             .when_some(if item.available { tool_summary(&item.id) } else { Some("当前不可用") }, |d, text|
                 d.child(div().text_size(px(16.)).line_height(px(21.)).text_color(rgb(c.muted)).child(text)));
@@ -169,7 +179,7 @@ impl CapabilitiesPanel {
             .on_click(cx.listener(move |panel, _, _, cx| {
                 if !Rc::ptr_eq(&panel.stamp, &stamp) { return; }
                 let Some(snapshot) = &panel.snapshot else { return; };
-                let args = snapshot.change_args(json!({"type":"toggle", "id":key, "enabled":!checked}));
+                let args = snapshot.change_args(json!({"type":"toggle", "id":key, "enabled":next}));
                 panel.request("update", args, cx);
             }))
             .disabled(!enabled).aria_toggled(if checked { gpui::Toggled::True } else { gpui::Toggled::False })
@@ -236,8 +246,12 @@ fn tool_grid_wraps_and_button_uses_the_rendered_snapshot() {
                 let request = panel.pending.as_ref().expect("button issues update");
                 assert_eq!(request.params["args"], json!({"expectedRevision":4,"catalogueRevision":"b".repeat(64),
                     "change":{"type":"toggle","id":"tool:read","enabled":false}}));
-                assert!(panel.snapshot.as_ref().unwrap().items[0].desired);
+                let item = &panel.snapshot.as_ref().unwrap().items[0];
+                assert!(item.desired && !panel.tool_checked(item));
+                let ticket = request.ticket;
                 view.as_ref().unwrap().update(cx, |panel, cx| {
+                    panel.rejected(ticket, cx);
+                    assert!(panel.tool_checked(&panel.snapshot.as_ref().unwrap().items[0]));
                     panel.mcp.set_open(true, true);
                     cx.notify();
                 });

@@ -25,6 +25,7 @@ mod analysis;
 use edit::*;
 use studio::{find, id, kind, uid};
 pub(super) use models::{model_details, model_title};
+pub(super) use playback::Playback as ResultPlayer;
 
 #[derive(Default)]
 pub(super) struct VideoState {
@@ -78,6 +79,8 @@ impl VideoState {
         self.cursor = frame.max(0);
         self.playback.request_still(self.cursor);
     }
+
+    pub(super) fn asset_folder(&self) -> String { format!("video:{}", self.sequence) }
 
     fn switch(&mut self, sequence: &str) -> String {
         self.stop();
@@ -208,18 +211,19 @@ impl CreationPanel {
             }
         }
         let owner = cx.weak_entity();
+        let items: Vec<_> = self.page_assets().map(|(i, _)| i).collect();
+        let count = items.len();
         let library = pane_scroll("video-library").track_scroll(&self.video.desk.library)
-            .child(crate::controls::RowBand::new(rows(assets).len(), 62., 4., move |visible, _, window, cx| {
+            .child(crate::controls::RowBand::new(count, 62., 4., move |visible, _, window, cx| {
                 owner.update(cx, |view, cx| {
                     let assets = rows(&view.data["project"]["assets"]);
-                    assets[visible].iter().map(|asset| view.video_asset_card(asset, window, cx)).collect()
+                    items[visible].iter().map(|&i| view.video_asset_card(&assets[i], window, cx)).collect()
                 }).unwrap_or_default()
             }));
-        let count = rows(assets).len();
         pane(p, cx).child(style::actions().justify_between().child(studio::heading("素材"))
             .child(studio::caption(&format!("{count} 项"), p)))
             .child(actions.flex_none())
-            .when(count == 0, |panel| panel.child(studio::caption("可多选，或将文件拖到导入按钮。", p)))
+            .when(count == 0, |panel| panel.child(studio::caption("可直接导入，或从素材库链接到本视频。", p)))
             .child(library)
     }
 
@@ -240,11 +244,10 @@ impl CreationPanel {
             .flex_row().h(px(62.)).flex_none().gap_2().items_center().p_2()
             .when(!preview.is_empty(), |b| b.child(self.thumb(preview, 60., 43.)))
             .child(div().flex_1().min_w_0().flex().flex_col().text_left()
-                .child(div().truncate().text_size(px(16.)).text_color(rgb(if selected { p.selection_ink() } else { p.colors().text }))
-                    .when(selected, |d| d.child("✓ ")).child(name))
+                .child(div().truncate().text_size(px(16.)).text_color(rgb(p.colors().text)).child(name))
                 .child(div().truncate().text_size(px(14.)).text_color(rgb(p.colors().muted)).child(detail)));
         let card = self.video_asset_source(card, asset, cx);
-        style::selection_feedback(card, button_id, self.wire.scope().epoch, enabled, 15., p, window, cx)
+        self.asset_feedback(card, button_id, selected, window, cx)
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.ready() { this.video.asset = key.clone(); cx.notify(); }
             })).with_images().into_any_element()
@@ -255,7 +258,7 @@ impl CreationPanel {
         let mut header = div().w_full().min_w_0().flex().flex_col().gap_3();
         if let Some(seq) = seq {
             let film = style::actions().min_w_0().gap_1()
-                .child(self.video_selector(seq, window, cx))
+                .child(self.catalog_selector(label(&seq["name"]), window, cx))
                 .child(self.action("video-new-sequence", if self.video.format { "取消新建" } else { "＋ 视频" },
                     window, cx, |this, _| {
                         this.video.format = !this.video.format;

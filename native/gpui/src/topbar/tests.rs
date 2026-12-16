@@ -44,7 +44,7 @@ fn sixth_tab_can_preview_reorder_then_drop_at_a_real_pane_edge() {
     let edge = point(px(1330.), px(491.));
     let click = Duration::from_millis(100);
     let hold = Duration::from_millis(400);
-    let press = || Gesture::new(&PROFILE_TABS, 5, start, Duration::ZERO);
+    let press = || Gesture::new(tab, 5, start, Duration::ZERO);
     assert_eq!(press().release(click, start, Target::Slot(5)), Release::Click(tab));
     assert_eq!(press().release(hold, coords(edge), Target::Content), Release::Cancel);
 
@@ -183,7 +183,7 @@ fn trapezoid_refits_height_in_short_clipped_and_inset_slots() {
 fn hit_testing_uses_current_measured_slots_and_viewport() {
     let slot = |x, width| Bounds { origin: point(px(x), px(8.)), size: gpui::size(px(width), px(16.)) };
     let layout = Layout {
-        slots: [slot(12., 9.), slot(21., 0.), slot(25., 10.), slot(0., 0.), slot(0., 0.), slot(0., 0.), slot(0., 0.)],
+        slots: std::array::from_fn(|i| match i { 0 => slot(12., 9.), 1 => slot(21., 0.), 2 => slot(25., 10.), _ => slot(0., 0.) }),
         clip: None,
         bar: slot(10., 25.),
         viewport: gpui::size(px(30.), px(28.)),
@@ -255,7 +255,7 @@ fn split_and_close_keep_the_full_tab_strip_and_shortcuts() {
                 v.advance(window, true, false, false, cx);
             });
             let split = layout(window, cx);
-            for (i, slot) in split.slots.iter().enumerate() {
+            for (i, slot) in split.slots[..PROFILE_TABS.len()].iter().enumerate() {
                 if PROFILE_TABS[i] == TabId::Memory { assert!(slot.is_empty()); continue; }
                 assert_eq!(split.hit(slot.center()), Some(i));
             }
@@ -288,6 +288,79 @@ fn split_and_close_keep_the_full_tab_strip_and_shortcuts() {
             let pion_raytrace_lab::ui_material::UiLightShape::UpwardSegment { end, .. } = light.shape else { panic!() };
             assert!((light.center[0] - child.left().as_f32() - 13.5).abs() < 0.1);
             assert!((end[0] - child.right().as_f32() + 13.5).abs() < 0.1);
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn branch_children_click_once_and_hold_to_split_without_reordering() {
+    use gpui::PlatformInput;
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let dock = DockHandle::default();
+        dock.use_profile();
+        dock.measure(Bounds::new(point(px(0.), px(91.)), gpui::size(px(1800.), px(800.))));
+        dock.enabled(true);
+        let selection = dock.clone();
+        let clicks = Rc::new(RefCell::new(Vec::new()));
+        let win = cx.open_window(gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)), gpui::size(px(1800.), px(900.))))),
+            ..Default::default()
+        }, |window, cx| cx.new(|cx| {
+            let mut bar = TopbarView::new(window, cx, TopbarState::default(), false, dock.clone(),
+                Box::new(move |tab, _, _| selection.select(tab)), Box::new(|_, _, _| unreachable!()));
+            bar.headless_presented = true;
+            let log = clicks.clone();
+            bar.set_oneiron_navigation(Rc::new(move |_, nav, _, _| log.borrow_mut().push(nav)), cx);
+            bar.set_oneiron(true, false, false, cx);
+            bar.oneiron.memory_open = true;
+            bar.set_creation(true, Some(crate::creation::CreationPage::Video), cx);
+            bar.advance(window, true, false, false, cx);
+            bar
+        })).unwrap();
+        gpui::AnyWindowHandle::from(win).update(cx, |root, window, cx| {
+            let bar = root.downcast::<TopbarView>().ok().unwrap();
+            let down = |position| PlatformInput::MouseDown(MouseDownEvent {
+                position, button: MouseButton::Left, click_count: 1, ..Default::default()
+            });
+            let up = |position| PlatformInput::MouseUp(MouseUpEvent {
+                position, button: MouseButton::Left, click_count: 1, ..Default::default()
+            });
+            let drag = |position| PlatformInput::MouseMove(MouseMoveEvent {
+                position, pressed_button: Some(MouseButton::Left), ..Default::default()
+            });
+            let edge = point(px(1750.), px(490.));
+            for tab in std::iter::once(TabId::Memory).chain(CREATION_LINKS[1..].iter().map(|&(p, _)| TabId::Creation(p))) {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let view = bar.read(cx);
+                let layout = view.measured.borrow().unwrap();
+                let i = (0..layout.slots.len()).find(|&i| view.slot_tab(i) == tab).unwrap();
+                let position = layout.slots[i].center() + point(px(0.), px(24.));
+                assert_eq!(layout.hit(position), Some(i));
+                window.dispatch_event(down(position), cx);
+                window.dispatch_event(up(position), cx);
+                assert_eq!(clicks.take(), [OneironNav::from(tab)]);
+                window.dispatch_event(down(position), cx);
+                bar.update(cx, |bar, _| bar.started -= HOLD);
+                window.dispatch_event(drag(layout.slots[0].center()), cx);
+                window.draw(cx).clear(cx);
+                assert_eq!(bar.read(cx).display_order(PROFILE_TABS), PROFILE_TABS);
+                window.dispatch_event(drag(edge), cx);
+                assert!(dock.hint().is_some(), "{tab:?}");
+                assert!(dock.take_commit().is_none());
+                window.dispatch_event(up(edge), cx);
+                assert!(dock.pane_visible(tab) && dock.pane_visible(TabId::Chat));
+                assert_eq!(bar.read(cx).selected_tab(), tab);
+                assert!(clicks.borrow().is_empty());
+                let saved = dock.take_commit().unwrap();
+                assert_eq!(crate::workspace_dock::DockLayout::from_json(&saved.to_json(None)), Some(saved));
+                assert_eq!(dock.close_pane(1, tab), Some(TabId::Chat));
+                bar.update(cx, |v, cx| v.select(TabId::Chat, window, cx));
+                dock.take_commit();
+            }
         }).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });

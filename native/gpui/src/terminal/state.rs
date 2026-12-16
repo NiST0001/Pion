@@ -1,7 +1,7 @@
 //! Pure VT/cache state. No PTY, process, OS clipboard, URI or title dispatch.
 use std::{cell::RefCell, rc::Rc};
 use alacritty_terminal::{event::{Event, EventListener}, grid::{Dimensions, Scroll}, index::{Column, Line, Point, Side},
-    selection::{Selection, SelectionType}, term::{Config, Term, TermMode, cell::Flags, viewport_to_point}, vte::ansi::{Handler, Processor}};
+    selection::{Selection, SelectionType}, term::{Config, Term, TermMode, viewport_to_point}, vte::ansi::{Handler, Processor}};
 use serde::Deserialize;
 use crate::terminal_grid::ReplayGrid;
 
@@ -126,21 +126,25 @@ impl Vt {
             selection.update(point, side);
         }
     }
+    pub fn cursor(&self) -> Point {
+        let mut cursor = self.term.grid().cursor.point;
+        cursor.line = if self.term.mode().contains(TermMode::SHOW_CURSOR) {
+            Line(cursor.line.0 + self.term.grid().display_offset() as i32)
+        } else { Line(-1) };
+        cursor
+    }
     pub fn grid(&self) -> ReplayGrid {
         let offset = self.term.grid().display_offset() as i32;
-        let selection = self.term.selection.as_ref().and_then(|s| s.to_range(&self.term));
-        let rows = (0..self.size.rows).map(|row| (0..self.size.columns).map(|col| {
-            let point = Point::new(Line(row as i32 - offset), Column(col));
-            let mut cell = self.term.grid()[point].clone();
-            if selection.is_some_and(|range| range.contains(point)
-                || cell.flags.contains(Flags::WIDE_CHAR) && range.contains(Point::new(point.line, Column(col + 1)))) {
-                cell.flags.toggle(Flags::INVERSE);
-            }
-            cell
-        }).collect()).collect();
-        let mut cursor = self.term.grid().cursor.point;
-        cursor.line = if self.term.mode().contains(TermMode::SHOW_CURSOR) { Line(cursor.line.0 + offset) } else { Line(-1) };
-        ReplayGrid { columns: self.size.columns, rows, cursor }
+        // Keep the viewport selection independent of ANSI reverse video.
+        let mut selection = self.term.selection.as_ref().and_then(|s| s.to_range(&self.term));
+        if let Some(range) = &mut selection {
+            range.start.line.0 += offset;
+            range.end.line.0 += offset;
+        }
+        let rows = (0..self.size.rows).map(|row|
+            self.term.grid()[Line(row as i32 - offset)][..Column(self.size.columns)].to_vec()
+        ).collect();
+        ReplayGrid { columns: self.size.columns, rows, cursor: self.cursor(), selection }
     }
 }
 pub(super) fn key(key: &str, ctrl: bool, alt: bool, shift: bool, app: bool) -> Option<String> {

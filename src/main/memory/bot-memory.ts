@@ -5,14 +5,16 @@ import { type BotRepository, readJson } from '../bots/repository'
 import { digest } from '../bots/postgres-schema'
 import { transaction } from '../postgres/runtime'
 import { collectDaily, type RetainStatus } from './maintenance'
-import { Hindsight, embeddingOptions, type Meter } from './hindsight'
+import { embeddingOptions } from './embeddings'
+import type { Meter } from './extract'
+import { OrdinaryMemory } from './ordinary'
 import { distillSoul } from '../bots/soul'
 
 const table = 'pion_cognition_memory.facts'
 const fields = 'id,content,weight,confidence,revision::integer AS revision'
 const scope = 'organization_id=$1 AND bot_id=$2 AND workspace_binding_id=$3'
 const params = (bot: Bot) => [bot.organizationId, bot.botId, bot.workspaceBindingId]
-const evidence = `${scope} AND model_binding=$4 AND dimensions=$5 AND weight>0 AND substr(id::text,15,1)<>'8'`
+const evidence = `${scope} AND model_binding=$4 AND weight>0 AND substr(id::text,15,1)<>'8'`
 
 // The same source set names a single derived note, even after it was removed.
 function noteId(key: (string | number)[], ids: string[]) {
@@ -35,10 +37,11 @@ function collectionDocument(bot: Bot, { id, parentId, role, text, error }: BotTu
       ...(parentId ? { parentEntryId: parentId } : {}) }, tags: [] }
 }
 
-function vectors(bot: Bot) {
-  const { binding, dimensions, queryPrefix, embed } = embeddingOptions(bot.embedding!)
-  return { dimensions, binding, vector: async (text: string, query = false) =>
-    JSON.stringify((await embed([(query ? queryPrefix : '') + text]))[0]) }
+// pgvector stores the model revision and the actual vector width separately.
+async function vector(agentDir: string, bot: Bot, text: string, query = false) {
+  const { binding, embed } = embeddingOptions(bot.embedding!)
+  const values = await embed(agentDir, text, query)
+  return { binding: binding(), dimensions: values.length, encoded: JSON.stringify(values) }
 }
 
 export interface MemoryInput {
@@ -47,11 +50,11 @@ export interface MemoryInput {
 }
 
 export class BotMemory {
-  private readonly hindsight: Hindsight
+  private readonly ordinary: OrdinaryMemory
   private tail: Promise<void> = Promise.resolve()
   private dailyPaused = false
   constructor(private readonly repo: BotRepository, private readonly agentDir: string) {
-    this.hindsight = new Hindsight(repo.pg, agentDir)
+    this.ordinary = new OrdinaryMemory(repo.pg, agentDir)
   }
   private request<T>(work: () => Promise<T>) {
     const pending = this.tail.then(work)
@@ -62,11 +65,10 @@ export class BotMemory {
 
   private async recall(bot: Bot, text: string) {
     if (bot.settings.mode === 'direct') {
-      const reply = await this.hindsight.run(bot, { action: 'recall', query: text, limit: 8 }) as { facts: Fact[] }
+      const reply = await this.ordinary.run(bot, { action: 'recall', query: text, limit: 8 }) as { facts: Fact[] }
       return reply.facts
     }
-    const { binding, dimensions, vector } = vectors(bot)
-    const encoded = await vector(text, true)
+    const { binding, dimensions, encoded } = await vector(this.agentDir, bot, text, true)
     return this.repo.pg.use('pion_cognition', async db => (await db.query(`WITH nearest AS (
       SELECT ${fields}, embedding OPERATOR(pion_vector.<=>) $6::pion_vector.vector AS distance
       FROM ${table} WHERE ${scope} AND model_binding=$4 AND dimensions=$5 ORDER BY distance,id LIMIT 24
@@ -77,8 +79,8 @@ export class BotMemory {
   private async change(bot: Bot, changes: MemoryChange[]) {
     const prepared = await Promise.all(changes.map(async change => {
       if (change.operation === 'forget') return { change }
-      const { binding, dimensions, vector } = vectors(bot)
-      return { change, binding, dimensions, encoded: await vector(change.content) }
+      const { binding, dimensions, encoded } = await vector(this.agentDir, bot, change.content)
+      return { change, binding, dimensions, encoded }
     }))
     await this.repo.pg.use('pion_cognition', db => transaction(db, async () => {
       for (const { change, binding, dimensions, encoded } of prepared) {
@@ -107,27 +109,27 @@ export class BotMemory {
         case 'recall': return this.recall(bot, operation.query)
         case 'commit': return this.change(bot, operation.changes)
         case 'reflect': {
-          const { binding, dimensions } = vectors(bot)
+          const { binding } = embeddingOptions(bot.embedding!)
           return this.repo.pg.use('pion_cognition', async db => (await db.query(`WITH seed AS MATERIALIZED (
             SELECT * FROM ${table} WHERE ${evidence} ORDER BY -ln(1-random())/weight LIMIT 1
-          ), nearby AS (
+          ), nearby AS MATERIALIZED (
             SELECT ${fields}, embedding OPERATOR(pion_vector.<=>) (SELECT embedding FROM seed) AS distance
-            FROM ${table} WHERE ${evidence} AND id<>(SELECT id FROM seed)
+            FROM ${table} WHERE ${evidence} AND dimensions=(SELECT dimensions FROM seed) AND id<>(SELECT id FROM seed)
           ) SELECT ${fields} FROM seed UNION ALL
             (SELECT ${fields} FROM nearby WHERE distance<=0.20 ORDER BY distance,id LIMIT 3)`,
-          [...params(bot), binding, dimensions])).rows)
+          [...params(bot), binding()])).rows)
         }
         case 'note': {
-          const { binding, dimensions } = vectors(bot)
-          const key = [...params(bot), binding, dimensions]
+          const { binding, dimensions } = embeddingOptions(bot.embedding!)
+          const key = [...params(bot), binding()]
           const sources = operation.sources, ids = sources.map(s => s.id).sort()
           const content = `对话者行为倾向（推测）：${operation.summary}\n来源：${sources.map(s => `${s.id}@${s.revision}`).join('、')}`
           // Reuse the anchor's vector. Derived notes do not seed later reviews.
           await this.repo.pg.use('pion_cognition', db => db.query(`INSERT INTO ${table}
             (organization_id,bot_id,workspace_binding_id,model_binding,dimensions,id,content,revision,embedding,weight,confidence)
-            SELECT $1,$2,$3,$4,$5,$7,$8,1,embedding,10,50 FROM ${table} WHERE ${evidence} AND id=$6
+            SELECT $1,$2,$3,$4,dimensions,$6,$7,1,embedding,10,50 FROM ${table} WHERE ${evidence} AND id=$5
             ON CONFLICT (id) DO NOTHING`,
-          [...key, sources[0].id, noteId(key, ids), content]))
+          [...key, sources[0].id, noteId(dimensions ? [...key, dimensions] : key, ids), content]))
           return null
         }
         case 'daily':
@@ -138,7 +140,7 @@ export class BotMemory {
             const modelProfile = { ...profile.model, thinking: profile.thinkingLevel ?? 'off', sampling: 'provider-default' }
             const documents = entries.filter(entry => entry.text.trim()).map(entry => collectionDocument(source, entry))
             for (let i = 0; i < documents.length; i += 8) {
-              const reply = await this.hindsight.run(source, {
+              const reply = await this.ordinary.run(source, {
                 action: 'retain', documents: documents.slice(i, i + 8), modelProfile
               }, meter) as { complete: boolean; documents: { status: string }[] }
               if (!reply.complete) {
@@ -152,7 +154,7 @@ export class BotMemory {
             if (operation.action === 'daily') {
               if (!await collectDaily(this.repo, () => this.dailyPaused, retain)) return { meter }
             } else if (await retain(bot, operation.entries) !== 'completed') throw new Error('Hindsight 未完成本次摄取')
-            if (bot.autoSoul) await distillSoul(this.repo, this.hindsight, this.agentDir, meter)
+            if (bot.autoSoul) await distillSoul(this.repo, this.ordinary, this.agentDir, meter)
             return { meter }
           } catch (error) {
             return { meter, error: error instanceof Error ? error.message : '普通记忆收集失败' }
@@ -170,7 +172,7 @@ export class BotMemory {
         cognition: await meta('cognition'), lastError: await meta('last-error') }
       if (bot.settings.mode === 'direct') {
         if (!bot.embedding) throw new Error('请先配置 LM Studio 嵌入模型')
-        const run = (command: Record<string, unknown>) => this.hindsight.run(bot, command)
+        const run = (command: Record<string, unknown>) => this.ordinary.run(bot, command)
         if (operation === 'detail') return { item: await run({ action: 'get', id: input.id }) }
         if (operation === 'update' || operation === 'forget') await run({ action: operation, id: input.id,
           expectedEtag: input.etag, ...(operation === 'update' ? { content: input.content } : {}) })

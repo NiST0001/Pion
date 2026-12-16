@@ -414,17 +414,17 @@ impl Tree {
         Some((target.clone(), row.name.to_string()))
     }
 
-    pub(in crate::sidebar) fn rename_target(&self, row: &Row) -> Option<crate::sidebar::RenameTarget> {
-        use crate::sidebar::RenameTarget;
+    pub(in crate::sidebar) fn project_target(&self, row: &Row) -> Option<crate::sidebar::ProjectTarget> {
+        use crate::sidebar::ProjectTarget;
         if !self.backend_interactive { return None; }
         let catalog = self.catalog.as_ref()?;
         let Row::Group { key, .. } = row else { return None; };
         match key {
             NodeKey::BackendProject(cwd) if catalog.roots.iter().any(|root| root.cwd == *cwd) =>
-                Some(RenameTarget { project_cwd: cwd.to_string(), cwd: cwd.to_string(), branch: None }),
+                Some(ProjectTarget { project_cwd: cwd.to_string(), cwd: cwd.to_string(), branch: None }),
             NodeKey::BackendBranch(cwd) => {
                 let tree = catalog.worktrees.get(cwd)?;
-                tree.git_branch.then(|| RenameTarget {
+                tree.git_branch.then(|| ProjectTarget {
                     project_cwd: tree.root.to_string(), cwd: cwd.to_string(), branch: Some(tree.name.clone()),
                 })
             }

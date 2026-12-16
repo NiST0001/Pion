@@ -70,6 +70,39 @@ describe('native live tool summaries', () => {
     }
   })
 
+  it('shows the selected question and only its confirmed answer, without replaying the dialog', () => {
+    const tracker = createLiveToolSummaries()
+    const toolName = 'oneiron_ask_user'
+    const question = '要用哪个平台？'
+    const answer = 'Linux\n保留 **原文** 🙂'
+    const begin = start(1, { toolName, args: { question: '  ' + question, options: ['未选项', '其他'] } })
+    tracker.observe(begin, selection)
+    expect(wire(begin)).toMatchObject({ value: { _pionToolInput: { version: 1, parameters: question } } })
+    expect(JSON.stringify(wire(begin))).not.toContain('未选项')
+    const end = final(2, { toolName, isError: false, result: {
+      content: [{ type: 'text', text: JSON.stringify({ question, answer, truncated: false }) }],
+      details: { question, status: 'answered', answer, truncated: false, internal: 'drop-me' }
+    } })
+    tracker.observe(end, selection)
+    expect(wire(end)).toMatchObject({ value: { _pionToolOutput: { version: 1, text: answer, omitted: false } } })
+    expect(JSON.stringify(wire(end))).not.toMatch(/drop-me|details|要用哪个平台/)
+    expect(JSON.stringify(wire({ ...end }))).not.toContain('_pionToolOutput')
+  })
+
+  it('keeps cancelled, failed, private and unpaired questions free of answer text', () => {
+    const toolName = 'oneiron_ask_user'
+    for (const status of ['cancelled', 'aborted', 'unavailable', 'failed', 'private', 'unpaired']) {
+      const tracker = createLiveToolSummaries()
+      if (status !== 'unpaired') tracker.observe(start(1, { toolName, args: { question: '选哪个？' } }), selection)
+      const end = final(2, { toolName, isError: status === 'failed', result: {
+        content: [{ type: 'text', text: 'hidden', redacted: status === 'private' }],
+        details: { status: ['failed', 'private', 'unpaired'].includes(status) ? 'answered' : status, answer: 'hidden' }
+      } })
+      tracker.observe(end, selection)
+      expect(JSON.stringify(wire(end))).not.toMatch(/hidden|_pionToolOutput/)
+    }
+  })
+
   it('accepts string results and only flags real SDK truncation', () => {
     const project = (details: object) => historyToolSummary({ name: 'edit', call: { arguments: { path: 'index.ts' } },
       result: { role: 'toolResult', isError: false, content: 'edited', details } }, '/work')?.output

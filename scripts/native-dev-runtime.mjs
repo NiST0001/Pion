@@ -326,8 +326,21 @@ export function nativeWindowConfig(runtimeConfig, uiPreferences) {
   }
 }
 
+// The development checkout may keep the prepared bundle in the original Bot worktree.
+export function nativeBotRuntimeRoot(root, env = process.env) {
+  if (env.PION_BOT_RUNTIME_ROOT) return resolve(env.PION_BOT_RUNTIME_ROOT)
+  return [root, join(root, '.pion-worktrees/Pion-feature-bot')].find(base =>
+    existsSync(join(base, 'runtime-assets/stage2/postgres/bin/initdb')))
+}
+
 export function nativeWindowEnvironment(launch) {
-  return launch.mode === 'interactive' ? { ...process.env } : Object.fromEntries(Object.entries(process.env).filter(([key]) => [
+  if (launch.mode === 'interactive') {
+    const env = { ...process.env }
+    const root = nativeBotRuntimeRoot(resolve(import.meta.dirname, '..'), env)
+    if (root) env.PION_BOT_RUNTIME_ROOT = root
+    return env
+  }
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => [
     'HOME', 'PATH', 'LANG', 'LC_ALL', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR',
     'XDG_DATA_DIRS', 'XDG_CONFIG_DIRS', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE',
     'VK_ICD_FILENAMES', 'VK_DRIVER_FILES', 'DRI_PRIME', 'LIBGL_DRIVERS_PATH',

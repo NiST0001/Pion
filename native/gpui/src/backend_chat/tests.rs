@@ -189,6 +189,27 @@ fn p4_plan_chat() -> (BackendChat, Selection) {
 }
 
 #[test]
+fn project_cleanup_preserves_unchecked_selection_and_retires_old_list() {
+    let (mut chat, old) = p4_plan_chat();
+    let wire = history_load_tests::TestWire::default();
+    chat.history_test_wire = Some(wire.clone());
+    chat.adopt_row(&old.route, old.target.clone());
+    let ticket = chat.refresh_list().unwrap();
+    chat.reopen_retained_project();
+    let renewed = chat.selection().unwrap().clone();
+    assert_eq!((&renewed.target, &renewed.route), (&old.target, &old.route));
+    assert!(renewed.revision > old.revision);
+    let pending = chat.pending.remove(&ticket).unwrap();
+    let stale = Response { connection_epoch: 1, ticket, id: 1, method: Method::Sessions, result: Ok(json!([])) };
+    chat.receive(pending, stale, false);
+    assert_eq!(chat.selection(), Some(&renewed));
+    assert!(!chat.listed() && chat.has_current_list_request());
+    chat.leave_removed_project();
+    assert!(!chat.has_workspace() && chat.selection().is_none());
+    assert_eq!(wire.borrow().back().unwrap().0, Method::Status);
+}
+
+#[test]
 fn project_rename_reselects_an_exact_session_and_preserves_local_draft_identity() {
     let (mut chat, old) = p4_plan_chat();
     let wire = history_load_tests::TestWire::default();

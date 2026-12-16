@@ -14,7 +14,6 @@ import type { BotPaths } from '../bots/storage-layout'
 const runtimeRoot = resolve(process.env.PION_BOT_RUNTIME_ROOT ?? process.cwd())
 const require = createRequire(import.meta.url)
 export const assets = join(runtimeRoot, 'runtime-assets', 'stage2')
-const executable = (name: string) => join(assets, 'postgres', 'bin', name)
 const run = promisify(execFile)
 const password = () => randomBytes(32).toString('hex')
 type Database = 'pion_core' | 'pion_cognition' | 'pion_memory' | 'postgres'
@@ -63,6 +62,16 @@ export class PostgresRuntime {
     try { return await operation(db) } finally { await db.end() }
   }
 
+  private async execute(name: 'initdb' | 'pg_ctl', args: string[]) {
+    const file = join(assets, 'postgres', 'bin', name)
+    try {
+      await run(file, args, { env: this.env })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      throw new Error(`找不到智能体数据库程序：${file}。请安装智能体运行包，或将 PION_BOT_RUNTIME_ROOT 指向包含 runtime-assets 的目录后重启 Oneiron。`)
+    }
+  }
+
   async start(createMode?: BotSettings['mode']) {
     if (createMode) {
       await mkdir(this.paths.postgres)
@@ -70,13 +79,13 @@ export class PostgresRuntime {
       this.passwords = { postgres: password(), pion_core: password(), pion_memory: password(), pion_cognition: password() }
       await writeFile(pass, this.passwords.postgres + '\n')
       try {
-        await run(executable('initdb'), ['-D', this.data, '-U', 'pion_host', '--pwfile', pass,
-          '--auth=scram-sha-256', '--encoding=UTF8', '--locale=C'], { env: this.env })
+        await this.execute('initdb', ['-D', this.data, '-U', 'pion_host', '--pwfile', pass,
+          '--auth=scram-sha-256', '--encoding=UTF8', '--locale=C'])
       } finally { await unlink(pass) }
       await writeAtomicJson(this.file, this.passwords)
     } else this.passwords = JSON.parse(await readFile(this.file, 'utf8'))
-    await run(executable('pg_ctl'), ['-D', this.data, '-l', join(this.paths.postgres, 'postgres.log'), '-w', '-o',
-      `-p ${this.port} -h 127.0.0.1 -c unix_socket_directories= -c shared_buffers=32MB -c jit=off`, 'start'], { env: this.env })
+    await this.execute('pg_ctl', ['-D', this.data, '-l', join(this.paths.postgres, 'postgres.log'), '-w', '-o',
+      `-p ${this.port} -h 127.0.0.1 -c unix_socket_directories= -c shared_buffers=32MB -c jit=off`, 'start'])
     this.running = true
     try {
       if (createMode) {
@@ -108,7 +117,7 @@ export class PostgresRuntime {
 
   async shutdown() {
     if (!this.running) return
-    await run(executable('pg_ctl'), ['-D', this.data, '-m', 'fast', '-w', 'stop'], { env: this.env })
+    await this.execute('pg_ctl', ['-D', this.data, '-m', 'fast', '-w', 'stop'])
     this.running = false
   }
 }

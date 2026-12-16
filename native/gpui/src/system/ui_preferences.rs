@@ -236,6 +236,21 @@ impl Store {
         self.save_document(doc)
     }
 
+    pub(crate) fn file_places(&self) -> Result<super::file_picker::Places, String> {
+        self.document.get("file_sidebar").map(|value| serde_json::from_value(value.clone()))
+            .transpose().map(Option::unwrap_or_default).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn edit_file_places(&mut self, edit: super::file_picker::PlaceEdit) -> Result<super::file_picker::Places, String> {
+        self.require_writable()?;
+        let mut places = self.file_places()?;
+        places.apply(edit);
+        let mut doc = self.document.clone();
+        doc["file_sidebar"] = serde_json::to_value(&places).map_err(|e| e.to_string())?;
+        self.save_document(doc)?;
+        Ok(places)
+    }
+
     pub(crate) fn sidebar_layout(&self) -> crate::sidebar::SidebarLayout {
         serde_json::from_value(self.document["sidebar_tree"].clone()).unwrap_or_default()
     }

@@ -95,6 +95,79 @@ async function fixture() {
   return { root, a, b, people, grant, open, send, restart, committed, enabled: () => host.domain.enabled() }
 }
 
+it('素材库保留空文件夹，撤销、重做、打包后仍可按目录导入', async () => {
+  const { root, a, open, restart, send } = await fixture()
+  const name = '远景', folder = { id: `folder:${name}`, name }
+  type Library = OpenProject & { assetFolders: typeof folder[] }
+  const created = await send<Library>('assets.createFolder', { ...target(a), name: ` ${name} ` })
+  expect(created.assetFolders).toContainEqual(folder)
+  expect(created.project.assets).toEqual([])
+  await restart()
+  expect((await open(a.id)).libraryFolders).toEqual([name])
+  await expect(send('assets.createFolder', { ...target(created.project), name })).rejects.toThrow('同名')
+  const undone = await send<Library>('undo', target(created.project))
+  expect(undone.assetFolders).not.toContainEqual(folder)
+  const restored = await send<Library>('redo', target(undone.project))
+  const file = join(root, '空目录' + PACKAGE_EXT)
+  await send('pack', { ...target(restored.project), file })
+  const unpacked = await send<Library>('unpack', { directory: root, file })
+  expect(unpacked.assetFolders).toContainEqual(folder)
+  const paths = [join(root, '山.png'), join(root, '海.png')]
+  await Promise.all(paths.map(path => writeFile(path, makeStaticPng())))
+  const imported = await send<Library>('assets.import', { ...target(unpacked.project), folderId: folder.id, paths })
+  expect(imported.project.assets.map(asset => asset.folder)).toEqual([name, name])
+  expect(imported.assetFolders.filter(f => f.id === folder.id)).toEqual([folder])
+})
+
+it('专属目录按身份隔离，同一原件可跨图像、视频和画布链接，撤销与打包保留归属', async () => {
+  const { root, a, open, restart, send } = await fixture()
+  type Library = OpenProject & { assetFolders: { id: string; name: string }[] }
+  let p = a
+  const edit = async (op: string, args: Record<string, unknown>) => {
+    const view = await send<Library>(op, { ...target(p), ...args })
+    p = view.project
+    return view
+  }
+  const video = { name: '海', width: 640, height: 480, fps: 25, fpsDen: 1, sampleRate: 48000 }
+  await edit('sequences.save', { sequence: { ...video, id: 'one' } })
+  const { assetFolders } = await edit('sequences.save', { sequence: { ...video, id: 'two' } })
+  expect(assetFolders).toEqual(expect.arrayContaining([
+    { id: 'image', name: '图像' }, { id: 'video:one', name: '视频/海' }, { id: 'video:two', name: '视频/海' },
+    { id: 'canvas:default', name: '画布/画布 1' }
+  ]))
+  const path = join(root, '浪.png')
+  await writeFile(path, makeStaticPng())
+  await edit('assets.import', { paths: [path], folderId: 'video:one' })
+  const [source] = p.assets
+  const ids = [source.id]
+  expect(source).toMatchObject({ folder: '视频/海', folderId: 'video:one' })
+  expect(await send('home')).toMatchObject({ recent: expect.not.arrayContaining([expect.objectContaining({ id: source.id })]) })
+  for (const link of ['image', 'image', 'video:one', 'video:two', 'canvas:default']) await edit('assets.update', { ids, link })
+  expect(p.assets).toEqual([{ ...source, links: ['image', 'video:two', 'canvas:default'] }])
+  expect(await send('home')).toMatchObject({ recent: expect.arrayContaining([expect.objectContaining({ id: source.id })]) })
+  await edit('sequences.save', { sequence: { ...p.sequences[0], name: '海/天' } })
+  expect(p.assets[0].folder).toBe('视频/海/天')
+  await edit('timeline.edit', { sequenceId: 'two', edits: [{ op: 'clip.add', args: {
+    trackId: p.sequences[1].tracks[0].id, start: 0, duration: 25, assetId: source.id
+  } }] })
+  await edit('assets.update', { ids, unlink: 'video:two' })
+  expect(p.assets[0].links).toEqual(['image', 'canvas:default'])
+  expect(p.sequences[1].tracks[0].clips[0].assetId).toBe(source.id)
+  await restart()
+  await edit('undo', {})
+  expect(p.assets[0].links).toContain('video:two')
+  await edit('redo', {})
+  await edit('nodes.edit', { edits: [{ op: 'canvas.add', id: 'dup', from: 'default', name: '稿' },
+    { op: 'canvas.remove', id: 'default' }] })
+  expect(p.assets[0].links).toEqual(['image', 'canvas:dup'])
+  expect((await open(p.id)).assets).toEqual(p.assets)
+  const file = join(root, '素材目录' + PACKAGE_EXT)
+  await send('pack', { ...target(p), file })
+  const unpacked = await send<Library>('unpack', { directory: root, file })
+  expect(unpacked.project.assets).toMatchObject([{ id: source.id, folderId: 'video:one', links: ['image', 'canvas:dup'] }])
+  await expect(edit('assets.update', { ids, link: 'canvas:default' })).rejects.toThrow('目录')
+})
+
 it('节点按连线顺序保存；撤销恢复删除的线路，重开和打包保留画布', async () => {
   const { a, root, open, restart, send } = await fixture()
   const add = (id: string, kind: string, x: number) => ({ op: 'add', id, kind, x, y: 40 })
@@ -111,10 +184,11 @@ it('节点按连线顺序保存；撤销恢复删除的线路，重开和打包�
   await expect(change([link('i', 'v')])).rejects.toThrow('已连接')
   await expect(change([{ op: 'move', id: 'i', x: 123, y: 0 }, link('b', 'a')])).rejects.toThrow('循环')
   expect((await open(a.id)).nodes).toEqual(project.nodes)
-  const { project: changed } = await change([{ op: 'disconnect', id: 'v', from: 'i' }, { op: 'move', id: 'i', x: 30, y: -7 },
+  const { project: changed } = await change([{ op: 'disconnect', id: 'v', from: 'i' }, { op: 'move', id: 'i', x: 30, y: -7, width: 288, height: 190 },
     { op: 'set', id: 'i', prompt: '风景' }, { op: 'remove', id: 'v' }])
-  expect(changed.nodes).toMatchObject([{ id: 'i', x: 30, y: -7, prompt: '风景' }, { id: 'a' }, { id: 'b', inputs: [] }])
+  expect(changed.nodes).toMatchObject([{ id: 'i', x: 30, y: -7, width: 288, height: 190, prompt: '风景' }, { id: 'a' }, { id: 'b', inputs: [] }])
   await restart()
+  expect((await open(a.id)).nodes).toEqual(changed.nodes)
   const { project: restored } = await send<OpenProject>('undo', target(changed))
   expect(restored.nodes).toEqual(project.nodes)
   const file = join(root, '画布' + PACKAGE_EXT)
@@ -153,6 +227,49 @@ it('节点文件夹按 ID 嵌套，改名和归类保留跨层连线，删除时
   expect((await send<OpenProject>('redo', target(project))).project.nodeFolders).toEqual(lifted.nodeFolders)
 })
 
+it('多张节点画布共用素材，按画布复制连线与目录、删除、撤销和打包', async () => {
+  const { root, project, restart, open, send } = await withCast()
+  const edit = async (p: CreationProject, ...edits: unknown[]) =>
+    (await send<OpenProject>('nodes.edit', { ...target(p), edits })).project
+  const original = await edit(project,
+    { op: 'add', kind: 'folder', id: 'f', name: '场景', x: 10, y: 20 },
+    { op: 'add', kind: 'folder', id: 's', folderId: 'f', name: '海', x: 10, y: 20 },
+    { op: 'add', kind: 'image', id: 'i', folderId: 's', x: 10, y: 20 },
+    { op: 'set', id: 'i', assetId: project.assets[0].id },
+    { op: 'add', kind: 'video', id: 'v', x: 300, y: 20 }, { op: 'connect', from: 'i', id: 'v' })
+  const first = original.nodeCanvases![0].id
+  const branch = await edit(original, { op: 'set', id: 'v', prompt: '日出' },
+    { op: 'canvas.rename', id: first, name: '原稿' }, { op: 'canvas.add', id: 'b', from: first, name: '备选' })
+  expect(branch.nodeCanvases).toEqual([{ id: first, name: '原稿' }, { id: 'b', name: '备选' }])
+  const [outer, inner] = branch.nodeFolders!.slice(2)
+  const [image, video] = branch.nodes!.slice(2)
+  expect(new Set([...branch.nodes!, ...branch.nodeFolders!].map(n => n.id)).size).toBe(8)
+  expect(inner).toMatchObject({ folderId: outer.id, canvasId: 'b' })
+  expect(image).toMatchObject({ folderId: inner.id, canvasId: 'b', assetId: project.assets[0].id })
+  expect(video).toMatchObject({ inputs: [image.id], prompt: '日出', canvasId: 'b' })
+  await expect(edit(branch, { op: 'connect', id: video.id, from: 'i' })).rejects.toThrow('同一画布')
+  await expect(edit(branch, { op: 'set', id: 'v', folderId: outer.id })).rejects.toThrow('同一画布')
+  const blank = await edit(branch, { op: 'canvas.add', id: 'c', name: '空白' },
+    { op: 'add', id: 'a', canvasId: 'c', kind: 'audio', x: 0, y: 0 })
+  const removed = await edit(blank, { op: 'canvas.remove', id: first })
+  expect(removed.nodes?.map(n => n.id)).toEqual([image.id, video.id, 'a'])
+  expect(removed.nodeFolders).toEqual([outer, inner])
+  await restart()
+  expect((await open(project.id)).nodeCanvases).toEqual(removed.nodeCanvases)
+  const { project: restored } = await send<OpenProject>('undo', target(removed))
+  const contents = { nodes: blank.nodes, nodeFolders: blank.nodeFolders, nodeCanvases: blank.nodeCanvases }
+  expect(restored).toMatchObject(contents)
+  const file = join(root, '多画布' + PACKAGE_EXT)
+  await send('pack', { ...target(restored), file })
+  expect((await send<OpenProject>('unpack', { directory: root, file })).project).toMatchObject(contents)
+  expect((await send<OpenProject>('copy', { ...target(restored), directory: root, name: '画布副本' })).project).toMatchObject(contents)
+  const { project: redone } = await send<OpenProject>('redo', target(restored))
+  const cleared = await edit(redone, { op: 'canvas.remove', id: 'b' }, { op: 'canvas.remove', id: 'c' })
+  expect(cleared.nodeCanvases).toHaveLength(1)
+  expect(cleared.nodes).toEqual([])
+  expect(cleared.assets).toHaveLength(project.assets.length)
+})
+
 it('节点连线将上游产物交给下一次预览，重做和固定素材保留真实结果', async () => {
   const { root, imported, project, open, send } = await withCast()
   onTestFinished(() => { vi.mocked(runCodex).mockReset(); vi.mocked(runVisual).mockReset() })
@@ -180,6 +297,7 @@ it('节点连线将上游产物交给下一次预览，重做和固定素材保�
   const output = done.assets.at(-1)!.id
   expect(done.jobs[0]).toMatchObject({ nodeId: 'art', status: 'done', outputId: output })
   expect(nodeOutputs.art).toBe(output)
+  expect(done.assets.at(-1)).toMatchObject({ folderId: 'canvas:default', folder: '画布/画布 1' })
   await expect(send('generate.confirm', args)).rejects.toThrow('版本')
   expect(runCodex).toHaveBeenCalledOnce()
   const movie = { ...target(done), nodeId: 'movie' }
@@ -202,7 +320,15 @@ it('节点连线将上游产物交给下一次预览，重做和固定素材保�
   expect(redone.nodeOutputs.art).toBe(output)
   const copy = await send<View>('copy', { ...target(redone.project), directory: root, name: '画布副本' })
   expect(copy.nodeOutputs.art).toBe(output)
-  expect(copy.project.jobs).toHaveLength(1)
+  expect(copy.project.jobs).toMatchObject([{ nodeId: 'art', canvasId: 'default' }])
+  const renamed = await send<View>('nodes.edit', { ...target(copy.project), edits: [{ op: 'canvas.rename', id: 'default', name: '远景' }] })
+  expect(renamed.project.assets.at(-1)).toMatchObject({ id: output, folderId: 'canvas:default', folder: '画布/远景' })
+  const removed = await send<View>('nodes.edit', { ...target(renamed.project), edits: [{ op: 'canvas.remove', id: 'default' }] })
+  expect(removed.project.assets.at(-1)).toMatchObject({ id: output, folder: '' })
+  expect(removed.project.assets.at(-1)?.folderId).toBeUndefined()
+  const restored = await send<View>('undo', target(removed.project))
+  expect(restored.project.assets.at(-1)).toMatchObject({ id: output, folderId: 'canvas:default', folder: '画布/远景' })
+  expect(restored.nodeOutputs.art).toBe(output)
 })
 
 it('切换工程时按会话与智能体分别授权，关闭模块并重启后保留设置、工程和授权，撤回即时生效', async () => {
@@ -233,7 +359,7 @@ it('切换工程时按会话与智能体分别授权，关闭模块并重启后�
   await expect(open(b.id, 'bot')).rejects.toThrow()
 })
 
-it('模型目录在途时仍可修改和预览片段，只有窗口可确认这一版', async () => {
+it.each(['image', 'video'] as const)('%s 模型目录在途时仍可修改和预览片段，只有窗口可确认这一版', async kind => {
   const { a, send } = await fixture()
   onTestFinished(() => { vi.mocked(runVisual).mockReset() })
   const wait = deferred()
@@ -241,9 +367,9 @@ it('模型目录在途时仍可修改和预览片段，只有窗口可确认这�
   vi.mocked(providerModels).mockImplementationOnce(async () => {
     started.resolve()
     await wait.promise
-    return { kind: 'video', provider: 'jimeng-novel', models: [] }
+    return { kind, provider: 'jimeng-novel', models: [] }
   })
-  const models = send('providers.models', { ...target(a), kind: 'video', provider: 'jimeng-novel' })
+  const models = send('providers.models', { ...target(a), kind, provider: 'jimeng-novel' })
   try {
     await started.promise
     const { project } = await send<OpenProject>('sequences.save', { ...target(a), sequence: {

@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readdir } from 'node:fs/promises'
+import { mkdir, readdir, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Bot, BotChannel, BotDraft } from '../../shared/bots'
+import { writeAtomicJson } from '../atomic-json-file'
 import { PostgresRuntime } from '../postgres/runtime'
 import { BotRepository, readJson, type BotSummary, type Identity } from './repository'
 import { botStoragePaths, homeDirectoryBase, type BotPaths } from './storage-layout'
 import { BotMemory } from '../memory/bot-memory'
 
 type Entry = { paths: BotPaths; identity: Identity }
+const locationSuffix = '.location.json'
+
 export class BotCollection {
-  private readonly root: string
+  readonly root: string
   private readonly entries = new Map<string, Entry>()
   private readonly opened = new Map<string, Promise<BotRepository>>()
   private readonly sessions = new Map<string, BotRepository>()
@@ -18,7 +21,7 @@ export class BotCollection {
 
   constructor(userData: string, private readonly agentDir: string) { this.root = join(userData, 'bots') }
 
-  // Listing only reads summaries; opening a Bot starts its cluster.
+  // External homes have one profile-local pointer each. Never scan their siblings.
   async list() {
     const folders = await readdir(this.root, { withFileTypes: true }).catch(error => {
       if (error.code === 'ENOENT') return []
@@ -26,10 +29,14 @@ export class BotCollection {
     })
     const rows = []
     for (const folder of folders) {
-      if (!folder.isDirectory()) continue
-      const paths = botStoragePaths(join(this.root, folder.name))
+      const local = join(this.root, folder.name)
+      const external = folder.isFile() && folder.name.endsWith(locationSuffix)
+      if (!external && !folder.isDirectory()) continue
+      const home = external ? (await readJson<{ root: string } | null>(local, null))?.root : local
+      if (!home) continue
+      const paths = botStoragePaths(home)
       const summary = await readJson<BotSummary | null>(paths.summary, null)
-      if (!summary) continue
+      if (!summary || (external && folder.name !== summary.botId + locationSuffix)) continue
       const { organizationId, ...row } = summary
       this.entries.set(row.botId, { paths, identity: { botId: row.botId, organizationId } })
       rows.push(row)
@@ -53,19 +60,22 @@ export class BotCollection {
     return this.opened.get(id) ?? this.start(entry)
   }
 
-  async create(draft: BotDraft) {
+  async create(draft: BotDraft, directory?: string) {
     const base = homeDirectoryBase(draft.name)
     await mkdir(this.root, { recursive: true })
-    const used = new Set(await readdir(this.root))
+    const parent = directory ? await realpath(directory) : this.root
+    const external = parent !== this.root && parent !== await realpath(this.root)
+    const used = new Set(await readdir(parent))
     let leaf = base
     for (let i = 2; used.has(leaf); i++) leaf = `${base} ${i}`
-    const paths = botStoragePaths(join(this.root, leaf))
+    const paths = botStoragePaths(join(parent, leaf))
     const identity = { botId: randomUUID(), organizationId: randomUUID() }
     await mkdir(paths.root)
     await Promise.all([paths.files, paths.sessions, paths.runtime].map(path => mkdir(path)))
     await mkdir(join(paths.files, 'tools'))
     const repo = await this.start({ paths, identity }, draft)
     const bot = await repo.save(draft, true)
+    if (external) await writeAtomicJson(join(this.root, identity.botId + locationSuffix), { root: paths.root })
     this.entries.set(identity.botId, { paths, identity })
     return bot
   }

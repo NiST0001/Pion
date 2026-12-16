@@ -21,14 +21,13 @@ fn popup_axis(anchor: Pixels, extent: Pixels, viewport: Pixels) -> Pixels {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action { Open, History, Sort(bool), Rename(bool), Folder(FolderAction), Session(SessionMenuOperation) }
+enum Action { Open, History, Sort(bool), Project(super::ProjectAction), Folder(FolderAction), Session(SessionMenuOperation) }
 
 impl Action {
     fn label(self) -> &'static str {
         match self {
             Self::Open => "打开会话",
-            Self::Rename(false) => "重命名项目…",
-            Self::Rename(true) => "重命名分支…",
+            Self::Project(action) => action.title(),
             Self::Folder(FolderAction::Create) => "新建子文件夹…",
             Self::Folder(FolderAction::Rename) => "重命名文件夹…",
             Self::Folder(FolderAction::Move) => "移动文件夹…",
@@ -78,7 +77,7 @@ pub(super) struct RowMenu {
     row: Row,
     from_favorites: bool,
     source: Option<Source>,
-    rename: Option<super::RenameTarget>,
+    project: Option<super::ProjectTarget>,
     history: Option<RowTaskHistory>,
     selection: Option<(u64, ConversationTarget)>,
     anchor: Point<Pixels>,
@@ -162,8 +161,8 @@ impl SidebarView {
                 available = actions(favorite, history.is_some());
             }
         }
-        let rename = self.tree.rename_target(row).filter(|_| !from_favorites && self.row_is_action_target(row));
-        if let Some(target) = &rename { available.push(Action::Rename(target.branch.is_some())); }
+        let project = self.tree.project_target(row).filter(|_| !from_favorites && self.row_is_action_target(row));
+        if let Some(target) = &project { available.extend(target.actions().iter().copied().map(Action::Project)); }
         if !from_favorites && self.folder_menu_target(row) {
             use FolderAction::*;
             available.extend([Create, Rename, Move, Delete].map(Action::Folder));
@@ -179,7 +178,7 @@ impl SidebarView {
             .map(|action| Item { action, focus: cx.focus_handle(), hover: ScalarTransition::new(0.) }).collect();
         if !preserve_focus { window.focus(&items[0].focus, cx); }
         self.session_scroll.cancel();
-        self.row_menu = Some(RowMenu { row: row.clone(), from_favorites, source, rename, history, selection, anchor, restore, preserve_focus, items });
+        self.row_menu = Some(RowMenu { row: row.clone(), from_favorites, source, project, history, selection, anchor, restore, preserve_focus, items });
         cx.notify();
         window.refresh();
         true
@@ -224,8 +223,8 @@ impl SidebarView {
             if self.can_sort(row) { self.set_sorting(*enabled, cx); }
             return;
         }
-        if let Some((Action::Rename(_), row, ..)) = &captured {
-            if let Some(target) = self.tree.rename_target(row) { cx.emit(target); }
+        if let Some((Action::Project(action), row, ..)) = &captured {
+            if let Some(target) = self.tree.project_target(row) { cx.emit(super::ProjectIntent { action: *action, target }); }
             return;
         }
         if let Some((Action::Folder(action), Row::Group { key: NodeKey::BackendFolder { cwd, id }, .. }, ..)) = &captured {
@@ -234,7 +233,7 @@ impl SidebarView {
         }
         let Some((action, Row::Session { key, name, .. }, Some(source), history, selection)) = captured else { return; };
         match action {
-            Action::Sort(_) | Action::Folder(_) | Action::Rename(_) => unreachable!(),
+            Action::Sort(_) | Action::Folder(_) | Action::Project(_) => unreachable!(),
             Action::Open => {
                 if self.request_session_chat(&key) { cx.notify(); window.refresh(); }
             }
@@ -253,7 +252,7 @@ impl SidebarView {
     fn menu_source_current(&self, menu: &RowMenu) -> bool {
         match &menu.source {
             Some(expected) => self.row_menu_source(&menu.row, menu.from_favorites).as_ref() == Some(expected),
-            None if menu.rename.is_some() => self.row_is_action_target(&menu.row) && self.tree.rename_target(&menu.row) == menu.rename,
+            None if menu.project.is_some() => self.row_is_action_target(&menu.row) && self.tree.project_target(&menu.row) == menu.project,
             None => self.folder_menu_target(&menu.row) || self.can_sort(&menu.row) && self.row_is_action_target(&menu.row),
         }
     }

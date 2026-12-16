@@ -15,6 +15,7 @@ import { NATIVE_TOOL_IMAGES } from '../../../shared/desktop-protocol/native-tool
 import { NATIVE_USER_IMAGES } from '../../../shared/desktop-protocol/native-user-images'
 import { nativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import { validateNativeRemoteResourceParams } from '../../../shared/desktop-protocol/native-remote-resources'
+import { validateNativeQueuePreviewParams } from '../../../shared/desktop-protocol/native-queue'
 import { validateNativeAttachmentPreviewParams } from '../../../shared/desktop-protocol/native-attachment-preview'
 
 /** G1 display projection only: SDK/RunStore originals and their identities remain
@@ -39,9 +40,10 @@ const privateReasoningTypes = /^(?:thinking(?:_(?:start|delta|end))?|redacted_th
 const privateReasoningKeys = new Set(['thinking', 'thinkingSignature', 'textSignature', 'signature', 'analysis', 'reasoning', 'reasoning_content', 'encrypted_content', 'redacted_thinking'])
 const fail = (): never => { throw new Error('Invalid native display payload') }
 
+type PreviewMethod = 'attachments.preview' | 'queue.preview' | 'generated.preview' | 'resources.preview'
 /** The second argument comes only from the actual successful request dispatch,
  * never from an event, response value, or any flag carried by the payload. */
-export type NativeDisplaySuccessMethod = 'attachments.preview' | 'generated.preview' | 'resources.preview' | 'session.history.page' | 'session.state' | 'session.list' | 'business.git.readConflict'
+export type NativeDisplaySuccessMethod = PreviewMethod | 'session.history.page' | 'session.state' | 'session.list' | 'business.git.readConflict'
 export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDisplaySuccessMethod, includeHistoryImages = true): unknown {
   if (successfulMethod === 'session.history.page' && objectRecord(value) && value.kind === 'response'
     && value.ok === true && objectRecord(value.value)) {
@@ -66,7 +68,7 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
     || value.kind === 'event' && value.channel === IPC_EVENTS.AgentSessions) && Array.isArray(value.value)) {
     value = { ...value, value: value.value.map(sessionListRow) }
   }
-  const preview = successfulMethod === 'attachments.preview' || successfulMethod === 'generated.preview'
+  const preview = successfulMethod === 'attachments.preview' || successfulMethod === 'queue.preview' || successfulMethod === 'generated.preview'
     || successfulMethod === 'resources.preview' ? successfulMethod : undefined
   if (preview) validatePreviewResponse(value, preview)
   const page = !preview && objectRecord(value) && value.kind === 'response' && value.ok === true
@@ -302,11 +304,12 @@ function record(value: unknown, keys: string[]): Record<string, unknown> {
 }
 
 /** The private service owns codec validation; this projection checks the wire shape. */
-function validatePreviewResponse(value: unknown, method: 'attachments.preview' | 'generated.preview' | 'resources.preview'): void {
+function validatePreviewResponse(value: unknown, method: PreviewMethod): void {
   const response = record(value, ['kind', 'id', 'ok', 'value'])
   if (response.kind !== 'response' || response.ok !== true || !Number.isSafeInteger(response.id)
     || (response.id as number) <= 0) return fail()
-  const result = record(response.value, method === 'resources.preview' ? ['target', 'url', 'thumbnail'] : ['target', 'id', 'thumbnail'])
+  const result = record(response.value, method === 'queue.preview' ? ['target', 'queue', 'imageIndex', 'thumbnail']
+    : method === 'resources.preview' ? ['target', 'url', 'thumbnail'] : ['target', 'id', 'thumbnail'])
   const thumbnail = record(result.thumbnail, ['mimeType', 'width', 'height', 'data'])
   if (thumbnail.mimeType !== 'image/png' || !Number.isSafeInteger(thumbnail.width)
     || !Number.isSafeInteger(thumbnail.height) || (thumbnail.width as number) < 1
@@ -314,11 +317,10 @@ function validatePreviewResponse(value: unknown, method: 'attachments.preview' |
     || !/^[A-Za-z0-9+/]*={0,2}$/.test(thumbnail.data)) return fail()
   if (method === 'generated.preview' && (typeof result.id !== 'string'
     || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(result.id))) return fail()
-  const { target } = method === 'resources.preview'
-    ? validateNativeRemoteResourceParams(result)
-    : method === 'attachments.preview'
-      ? validateNativeAttachmentPreviewParams(result)
-      : { target: nativeConversationTarget(result.target) }
+  const { target } = method === 'queue.preview' ? validateNativeQueuePreviewParams(result)
+    : method === 'resources.preview' ? validateNativeRemoteResourceParams(result)
+      : method === 'attachments.preview' ? validateNativeAttachmentPreviewParams(result)
+        : { target: nativeConversationTarget(result.target) }
   if (!isAbsolute(target.cwd) || (target.sessionPath !== null && !isAbsolute(target.sessionPath))) return fail()
 }
 

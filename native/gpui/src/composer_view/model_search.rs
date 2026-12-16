@@ -3,6 +3,7 @@
 use super::*;
 use crate::{backend_interactions::{InteractionPanel, MODEL_KEYS}, backend_models::{ModelSearch, ModelSearchKind}};
 use gpui_base::input::InputAccessibility;
+use crate::chat_view::DetailPage;
 
 pub(super) fn search_row_min_height(oneiron: bool) -> Pixels {
     px(if oneiron { oneiron::EDITOR_HEIGHT } else { COMPOSER_MIN_HEIGHT })
@@ -236,15 +237,17 @@ impl MainView {
         if let Some(panel) = &self.backend_panel { panel.update(cx, |panel, _| panel.pause_picker_input()); }
     }
 
-    pub(super) fn advance_model_picker(&mut self, window: &Window, cx: &mut Context<Self>) -> (bool, bool) {
-        let Some(panel) = self.backend_panel.clone() else { return (false, false); };
-        let route = self.composer.read(cx).active_backend_route().map(str::to_owned);
-        let visible = self.picker_presentation_has_room(window) && self.model_picker_requested(cx)
-            && !self.composer.read(cx).search_draining();
-        let interactive = visible && self.command_drawer_current(window, cx);
+    pub(super) fn advance_status_pages(&mut self, window: &Window, cx: &mut Context<Self>) -> (bool, bool) {
+        let Some(panel) = &self.backend_panel else { return (false, false); };
+        let visible = self.chat.backend_drawer_requested(false) && !self.composer.read(cx).search_draining()
+            && self.status_action_fits(StatusAction::Detail, window, cx);
+        let page = if visible { self.chat.drawer_page(cx) } else { None };
+        let interactive = page.is_some() && if self.model_picker_requested(cx) {
+            self.command_drawer_current(window, cx)
+        } else { self.status_drawer_current(window, cx) };
         let (now, immediate) = self.picker_frame;
-        let immediate = immediate || cx.reduce_motion();
-        let (changed, moving) = panel.update(cx, |panel, _| panel.advance_picker(route.as_deref(), visible, interactive, now, immediate));
+        let immediate = immediate || cx.reduce_motion() || self.forced_colors;
+        let (changed, moving) = panel.update(cx, |panel, _| panel.advance_drawer(page, interactive, now, immediate));
         (changed, moving && !self.panel_open && self.status_window_visible(window) && self.status_window_active(window))
     }
 
@@ -256,29 +259,44 @@ impl MainView {
         // Switch other pages to activity; on activity use the chevron's normal fold.
         let show_activity = from_indicator && (!self.chat.backend_drawer_requested(false)
             || self.chat.queue_selected() || self.chat.command_drawer_present(cx));
-        if self.model_picker_requested(cx)
+        self.request_status_page(if show_activity { DetailPage::Activity } else { DetailPage::Auto }, window, cx);
+    }
+
+    pub(crate) fn toggle_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_status_page(DetailPage::Queue, window, cx);
+    }
+
+    fn request_status_page(&mut self, page: DetailPage, window: &mut Window, cx: &mut Context<Self>) {
+        // Page switches keep the opening, query and queued choice. A real
+        // fold still has the projected Close token until Workspace replies.
+        let was_open = self.chat.persistent_detail_requested();
+        self.set_status_detail_locally(page, window, cx);
+        if was_open && !self.chat.persistent_detail_requested()
             && let Some(route) = self.composer.read(cx).active_backend_route().map(str::to_owned)
             && let Some(panel) = &self.backend_panel {
             panel.update(cx, |panel, cx| panel.emit_picker_close(&route, cx));
         }
-        self.set_status_detail_locally(show_activity, window, cx);
     }
 
-    fn set_status_detail_locally(&mut self, show_activity: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_status_detail_locally(&mut self, page: DetailPage, window: &mut Window, cx: &mut Context<Self>) {
         let completing = self.chat.slash_detail_requested();
         let requested = self.chat.persistent_detail_requested();
-        if completing { self.dismiss_slash(window, cx); }
+        if completing || page == DetailPage::Queue { self.dismiss_slash(window, cx); }
         if self.chat.backend_drawer_requested(false) {
-            if let Some(panel) = &self.backend_panel {
-                panel.update(cx, |panel, _| panel.suspend_picker());
-            }
             self.composer.update(cx, |view, cx| {
                 if !view.defer_model_search_exit(window, cx) { view.finish_model_search(true, window, cx); }
             });
         }
         self.chat.retire_drawer_focus(false, window, cx);
-        if show_activity { self.chat.set_detail(true); }
-        else if !completing || requested { self.chat.toggle_detail(); }
+        match page {
+            DetailPage::Queue => self.chat.toggle_queue(),
+            DetailPage::Activity => self.chat.set_detail(page),
+            DetailPage::Auto if !completing || requested => self.chat.toggle_detail(),
+            DetailPage::Auto => {}
+        }
+        if !self.chat.persistent_detail_requested() && let Some(panel) = &self.backend_panel {
+            panel.update(cx, |panel, _| panel.suspend_picker());
+        }
         self.status_press = None;
         self.chat_scope = self.chat_scope.wrapping_add(1);
         self.chat_frame.borrow_mut().status_lights.clear();
@@ -321,7 +339,7 @@ impl MainView {
             && search.is_none_or(|search| search.opening == completed) {
             if search.is_none() || self.composer.update(cx, |view, cx| view.finish_completed_model_search(restore_allowed, window, cx)) {
                 self.picker_completion = Some((completed, true));
-                if drawer_requested { self.set_status_detail_locally(false, window, cx); }
+                if drawer_requested { self.set_status_detail_locally(DetailPage::Auto, window, cx); }
             }
             return;
         }
@@ -338,7 +356,7 @@ impl MainView {
             if draining && previous == requested {
                 // Space may have recovered before the composition ended. Finish
                 // this exit once; do not immediately remount the same opening.
-                self.set_status_detail_locally(false, window, cx);
+                self.set_status_detail_locally(DetailPage::Auto, window, cx);
                 return;
             }
         }
@@ -516,6 +534,11 @@ mod tests {
                         search.update(cx, |input, cx| input.replace_text_in_range(None, "海风", window, cx));
                         (draft, receipt, range)
                     });
+                    main.toggle_queue(window, cx);
+                    assert!(main.chat.queue_selected() && !main.model_picker_requested(cx));
+                    assert_eq!(main.composer.read(cx).visible_input(), &draft);
+                    assert!(main.show_model_picker_page(ROUTE, cx));
+                    assert!(main.model_picker_requested(cx) && !main.chat.queue_selected());
                     main.toggle_status_detail(window, cx);
                     assert!(!main.chat.backend_drawer_requested(false));
                     assert_eq!(panel.read(cx).model_search(ROUTE), Some(OPENING));
@@ -523,7 +546,8 @@ mod tests {
                     assert_eq!(main.composer.read(cx).editor.receipt(cx), receipt);
                     assert_eq!(draft.read(cx).selected_range(), range);
 
-                    // A new picker can still be projected while its Close is in flight.
+                    // Switching away keeps the picker available. Its late completion
+                    // must leave the page the user actually chose in place.
                     assert!(main.open_command_drawer(ROUTE, cx));
                     assert!(main.model_picker_requested(cx));
                     main.request_status_detail(true, window, cx);
@@ -534,7 +558,7 @@ mod tests {
                     assert_eq!(main.composer.read(cx).editor.receipt(cx), receipt);
                 });
             }).unwrap();
-            assert_eq!(requests.get(), 2);
+            assert_eq!(requests.get(), 1);
             cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
         });
     }

@@ -51,9 +51,9 @@ node scripts/dev-native.mjs --with-creation        # 直接指定含创作版
 - 交互入口两版均接入[创作设置与路由](../../src/host/native/business/creation.ts)。基础版 `settings` 返回 `installed:false`、`enabled:false`，跳过已有创作偏好文件；开关、工程和预览请求提示安装。基础版 Node 入口无通往 `CreationWorkspace`、创作媒体模块或工具工厂的动态导入，视频壁纸和普通会话附件照常独立使用。
 - 内置工具沿 [ONEIRON_TOOLS](../../src/shared/capabilities.ts) 使用 `oneiron_*` 名称。两版都保留 `oneiron_creation` 标识，`pion_creation` 仅供历史与旧设置兼容。含创作版的[会话运行时](../../src/main/agent/runtime-host.ts)在允许扩展且模块开启时才动态加载[工具工厂](../../src/main/agent/creation-tool.ts)。注册工具和读取设置均跳过工程加载；首次工程操作才加载 [CreationWorkspace](../../src/main/creation/workspace.ts)，导入、预览、导出等操作再按需加载媒体实现。
 - 工具工厂静态引用 Pi SDK 和 `typebox`，Codex 适配器引用 SDK 的 `ModelRuntime`。Vite 保留 Node 内置模块及 `@earendil-works/pi-coding-agent`、`@earendil-works/pi-ai`、`typebox`、`node-pty` 的外部引用；两版其他功能仍需共享依赖。诊断、配置和 `policy-client` 的依赖图只允许 Node 内置模块及本地块。
-- 两版安装都按 `package-lock.json` 复制本机生产包及嵌套依赖，跳过缺失的可选包。[智能体](../bots.md)打开数据库时才用 `createRequire` 解析 `pg`，安装时就需要备齐 `pg` 及其生产依赖。`PION_BOT_RUNTIME_ROOT` 只指定运行资源根，安装脚本仍从工作树复制依赖。
+- 两版安装都按 `package-lock.json` 复制本机生产包及嵌套依赖，跳过缺失的可选包。[智能体](../bots.md)打开数据库时才用 `createRequire` 解析 `pg`，本机安装时优先从当前工作树复制；缺少的 `pg` 及其生产依赖可从已选智能体资源根的 `node_modules` 取同一锁定版本。两版都随安装复制已准备的 PostgreSQL 和 Hindsight dev4。
 
-**安装前核对依赖。** 本次工作树缺 `node_modules/pg` 和 `node_modules/@types/pg`，前者会阻断两版安装，后者用于类型检查。[两版隔离安装与开关](creation-verification.md#两版隔离安装与开关)只在临时副本按锁文件补齐了离线依赖。实际工作树仍需备齐依赖后再安装。
+**安装前核对依赖。** 生产依赖须按锁文件备齐，`@types/pg` 用于类型检查。此前[两版隔离安装与开关](creation-verification.md#两版隔离安装与开关)的验证使用临时副本。
 
 ## 媒体与服务
 

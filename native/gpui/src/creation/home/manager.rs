@@ -33,7 +33,7 @@ impl CreationPanel {
         self.form["projectsOpen"] == true || self.form["homeProject"].is_string() || self.form["homeAction"].is_string()
     }
 
-    pub(super) fn project_button(&self, key: impl Into<ElementId>, title: &'static str, option: &Option<Surface>,
+    pub(in crate::creation) fn project_button(&self, key: impl Into<ElementId>, title: &'static str, option: &Option<Surface>,
         window: &mut Window, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static)
         -> style::Projected<Button> {
         self.floating_action(key, title, self.ready(), option, window, cx)
@@ -171,12 +171,6 @@ impl CreationPanel {
         if indices.is_empty() {
             grid = grid.child(studio::caption("没有匹配的工程。", p).py_4());
         } else {
-            // The home reply already sorts media by descending update time.
-            let mut covers = BTreeMap::new();
-            for (i, item) in rows(&self.data["recent"]).iter().enumerate() {
-                let id = label(&item["projectId"]);
-                if !label(&item["thumbnail"]).is_empty() && !covers.contains_key(id) { covers.insert(id.to_owned(), i); }
-            }
             let owner = cx.weak_entity();
             let option = option.clone();
             grid = grid.child(RowBand::squares(indices.len(), SIDE, GAP, move |visible, grid, window, cx| {
@@ -184,8 +178,7 @@ impl CreationPanel {
                     let entries = rows(&view.data["entries"]);
                     visible.map(|i| {
                         let id = label(&entries[indices[i]]["id"]);
-                        let cover = covers.get(id).map_or("", |&i| label(&view.data["recent"][i]["thumbnail"]));
-                        view.project_card(id, &projects[id], cover, grid.bounds(i).size.width.as_f32(), &option, window, cx)
+                        view.project_card(id, &projects[id], grid.bounds(i).size.width.as_f32(), &option, window, cx)
                     }).collect()
                 }).unwrap_or_default()
             }));
@@ -208,12 +201,13 @@ impl CreationPanel {
             }))
     }
 
-    fn project_card(&self, id: &str, project: &ProjectLabel, cover: &str, side: f32, option: &Option<Surface>,
+    fn project_card(&self, id: &str, project: &ProjectLabel, side: f32, option: &Option<Surface>,
         window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let current = self.data["project"]["id"] == id;
         let name = div().w_full().pr(px(64.)).truncate().font_weight(FontWeight::SEMIBOLD).text_size(px(18.))
             .when(current, |d| d.text_color(rgb(p.selection_ink())).child("✓ ")).child(project.title.clone());
+        let cover = &project.cover;
         let preview = studio::media_well().h(px((side - 80.).max(1.))).flex_none()
             .when(cover.is_empty(), |d| d.text_size(px(38.)).text_color(rgb(p.selection_ink()))
                 .child(project.title.chars().take(1).collect::<String>()))

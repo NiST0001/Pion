@@ -80,15 +80,18 @@ impl ModelsPanel {
             owner.update(cx, |view, cx| {
                 indices[visible].iter().map(|&index| {
                     let row = &rows[index];
-                    let status = if row.selected { "当前模型" } else if row.args.is_some() { "选择模型" } else { "目录模型" };
+                    let selected = view.state.pending_args("setModel").map_or(row.selected, |args| row.args.as_ref() == Some(args));
+                    let gain = panel_style::selection_gain(row.key.clone(), selected, p, window, cx);
+                    let status = if selected && !row.selected { "已选模型" } else if row.selected { "当前模型" }
+                        else if row.args.is_some() { "选择模型" } else { "目录模型" };
                     let label = format!("{}，{}，{}，{status}", row.name, row.identity, row.details.join("，"));
-                    let ink = if row.selected { p.selection_ink() } else { c.text };
+                    let ink = rgb(p.selection_ink()).opacity(gain);
                     let enabled = enabled && row.args.is_some() && !row.selected;
                     let button = panel_style::selection_card(view.selection_button(row.key.clone(), label,
-                        "setModel", row.args.clone().unwrap_or(Value::Null), enabled, cx), row.selected, p)
-                        .child(div().text_size(px(14.)).text_color(rgb(if row.selected { ink } else { c.muted })).child(status))
+                        "setModel", row.args.clone().unwrap_or(Value::Null), enabled, cx), selected, p)
+                        .child(div().text_size(px(14.)).text_color(rgb(c.muted).blend(ink)).child(status))
                         .child(div().w_full().text_left().whitespace_normal().line_clamp(2).text_size(px(19.))
-                            .line_height(px(23.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(ink)).child(row.name.clone()))
+                            .line_height(px(23.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(c.text).blend(ink)).child(row.name.clone()))
                         .child(div().w_full().text_left().whitespace_normal().line_clamp(2)
                             .text_size(px(14.)).line_height(px(18.)).text_color(rgb(c.muted)).child(row.identity.clone()))
                         .child(div().w_full().flex().flex_col().text_size(px(13.)).line_height(px(16.)).text_color(rgb(c.muted))

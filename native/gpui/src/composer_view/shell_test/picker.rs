@@ -183,6 +183,124 @@ fn status_model_first_click_uses_live_activation_without_repaint() {
 }
 
 #[test]
+fn status_drawer_switches_all_four_pages_without_folding_or_sharing_scroll() {
+    use crate::backend_interactions::{DrawerPage::*, InteractionPanel, QueueDetail, QueueRow, WorkspaceAction, WorkspaceControls, WorkspaceRequest};
+    use crate::backend_models::{ModelAction, ModelSearch, ModelSearchKind};
+    use crate::chat_view::{PickerButtonBounds, SessionControl, SessionControlRequest, SessionControls};
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+
+    let emitted = Rc::new(RefCell::new(Vec::new()));
+    let buttons = emitted.clone();
+    let closes = Rc::new(Cell::new(0));
+    let count = closes.clone();
+    with_composer_options(WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(1200.), px(800.))))),
+        ..Default::default()
+    }, move |main, window, cx| {
+        const ROUTE: &str = "session:status-pages";
+        cx.set_global(PickerButtonBounds::default());
+        let panel = cx.new(|cx| InteractionPanel::new(window, cx));
+        cx.subscribe(main, move |_, request: &SessionControlRequest, _| buttons.borrow_mut().push(request.control)).detach();
+        cx.subscribe(&panel, move |_, req: &WorkspaceRequest, _| {
+            assert!(matches!(req.action, WorkspaceAction::Model(_, ModelAction::Close)));
+            count.set(count.get() + 1);
+        }).detach();
+        main.update(cx, |view, cx| {
+            view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
+            view.set_oneiron(true, false, window, cx);
+            view.set_backend_panel(panel.clone(), cx);
+            view.set_session_controls(ROUTE, SessionControls { revision: 1, can_model: true, can_think: true, ..Default::default() });
+            view.set_backend_status(ROUTE, &"工具记录\n".repeat(40), true);
+            view.chat.advance_status(0., false, true, None);
+        });
+        let composer = main.read(cx).composer.clone();
+        let draft = composer.read(cx).editor.input.clone();
+        draft.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.replace_text_in_range(None, "保留原稿", window, cx);
+            input.set_selected_range(0..2, cx);
+        });
+        let receipt = composer.read(cx).editor.receipt(cx);
+        let selection = draft.read(cx).selected_range();
+        let draw = |now, window: &mut Window, cx: &mut App| {
+            main.update(cx, |view, _| view.picker_frame = (now, false));
+            window.refresh();
+            window.draw(cx).clear(cx);
+        };
+        draw(0., window, cx);
+        // Euler circuit of the twelve directed page switches, then fold on Queue.
+        let mut previous = None;
+        for (i, page) in [Model, Queue, Activity, Thinking, Queue, Model, Activity, Queue, Thinking,
+            Activity, Model, Thinking, Model, Queue, Queue].into_iter().enumerate() {
+            let [model, thinking] = cx.global::<PickerButtonBounds>().0.get().unwrap();
+            let shell = main.read(cx).bounds.borrow().unwrap().bounds;
+            let position = match page {
+                Model => model.center(),
+                Thinking => thinking.center(),
+                Queue => point(thinking.right() + px(20.), thinking.center().y),
+                Activity => point(shell.center().x, shell.top() + px(14.)),
+            };
+            let button = MouseButton::Left;
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }), cx);
+            assert!(main.read(cx).status_press.is_some(), "{previous:?} → {page:?}");
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }), cx);
+            if previous == Some(page) {
+                assert!(!main.read(cx).chat.persistent_detail_requested());
+                break;
+            }
+            // Session controls emit an intent. Publish its matching workspace projection.
+            if matches!(page, Model | Thinking) {
+                main.update(cx, |view, cx| assert!(view.show_model_picker_page(ROUTE, cx)));
+                let kind = if page == Model { ModelSearchKind::Model } else { ModelSearchKind::Thinking };
+                panel.update(cx, |panel, cx| {
+                    let opening = panel.model_search(ROUTE).filter(|old| old.kind == kind)
+                        .unwrap_or(ModelSearch { opening: i as u64 + 1, kind });
+                    panel.set_model_search(ROUTE, Some(opening), cx);
+                    if i == 0 { panel.set_model_query(opening, "demo", cx); }
+                    let action = |a| WorkspaceAction::Model(opening.opening, a);
+                    panel.set_controls(Some(WorkspaceControls { revision: 1, auth_revision: 0, history_pending: false,
+                        model_label: Some("选择".into()), model_actions_enabled: true, model_choices_enabled: true,
+                        resume_label: None, auth_label: None, auth_text: None,
+                        queue_detail: Some(QueueDetail { status: None, notice: None, rows: vec![
+                            QueueRow { line: "队列消息".into(), ..Default::default() }; 20] }),
+                        actions: std::iter::once((action(ModelAction::Close), "".into()))
+                            .chain((0..40).map(|n| (action(ModelAction::Choose(n)), format!("Demo {n}").into()))).collect(),
+                    }), cx);
+                });
+            }
+            let now = i as f64;
+            draw(now, window, cx);
+            assert!(main.read(cx).chat.backend_drawer_open());
+            assert_eq!(main.read(cx).chat.drawer_page(cx), Some(page));
+            draw(now + 0.09, window, cx);
+            if let Some(old) = previous {
+                let x = panel.read(cx).picker_presentation.outgoing(page, old).expect("slide is in progress");
+                assert!(x.abs() > 0. && x.abs() < 1.);
+            }
+            draw(now + 0.25, window, cx);
+            let editor = composer.read(cx).visible_input().clone();
+            assert_eq!(editor == draft, matches!(page, Queue | Activity));
+            assert_eq!(composer.read(cx).editor.receipt(cx), receipt);
+            assert_eq!(draft.read(cx).selected_range(), selection);
+            if page == Model { assert_eq!(editor.read(cx).value().as_ref(), "demo"); }
+            let scroll = main.update(cx, |view, _| view.chat.drawer_scroll(page));
+            let y = match page { Model => -100., Thinking => 0., Queue => -60., Activity => -35. };
+            if i < 4 {
+                assert!(scroll.max_offset().y >= px(-y));
+                scroll.set_offset(point(px(0.), px(y)));
+                draw(now + 0.3, window, cx);
+            }
+            assert_eq!(scroll.offset().y, px(y), "retained {page:?} offset");
+            previous = Some(page);
+        }
+    });
+    use SessionControl::{Model as M, Thinking as T};
+    assert_eq!(&*emitted.borrow(), &[M, T, M, T, M, T, M]);
+    assert_eq!(closes.get(), 1);
+}
+
+#[test]
 fn measured_multiline_draft_allows_immediate_picker_escape_and_drains_ime_on_resize() {
     use crate::{backend_interactions::{InteractionPanel, ModelLayouts, WorkspaceAction, WorkspaceControls, WorkspaceRequest},
         backend_models::{ModelAction, ModelSearch, ModelSearchKind}, chat_view::SessionControl};
@@ -323,7 +441,7 @@ fn measured_multiline_draft_allows_immediate_picker_escape_and_drains_ime_on_res
                 main.update(cx, |view, _| { view.chat.advance_status(1., false, true, None); });
                 cx.global::<ModelLayouts>().0.borrow_mut().clear();
                 draw(window, cx);
-                let aperture = main.update(cx, |view, _| view.chat.command_scroll().bounds());
+                let aperture = main.update(cx, |view, _| view.chat.drawer_scroll(crate::backend_interactions::DrawerPage::Model).bounds());
                 let layouts = cx.global::<ModelLayouts>().0.borrow();
                 let card = layouts.iter().find(|(action, _)| *action == WorkspaceAction::Model(1, ModelAction::Choose(0)))
                     .expect("first card still has prepaint room in a short pane").1;

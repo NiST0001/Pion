@@ -238,6 +238,13 @@ impl LiveProjection {
     pub fn scope(&self) -> &ChatScope { &self.scope }
     pub fn backend_id(&self) -> &str { &self.backend_id }
     pub fn revision(&self) -> u64 { self.revision }
+    /// A selection change may reuse the applied event list. Source checks
+    /// and the new selection binding still run on every State receipt.
+    pub fn replay_applied(&self, scope: &ChatScope, state: &Value) -> bool {
+        (scope.connection, scope.backend, scope.branch) == (self.scope.connection, self.scope.backend, self.scope.branch)
+            && state["backendId"].as_str() == Some(&self.backend_id) && state.get("_pionReplayOmitted").is_none()
+            && self.hydrated_revision == Some(self.revision) && revision(&state["revision"]) == Some(self.revision)
+    }
     pub fn identities(&self) -> impl Iterator<Item = &LiveIdentity> {
         self.rows.values().map(|row| &row.identity)
     }
@@ -381,7 +388,7 @@ impl LiveProjection {
         let backend = info["liveState"]["backendId"].as_str().ok_or(LiveError::InvalidSource)?;
         let mut staged = if backend == self.backend_id {
             let mut next = self.clone(); next.scope = scope.clone(); next.retired = false;
-            next.hydrated_revision = None;
+            if !self.replay_applied(scope, &info["liveState"]) { next.hydrated_revision = None; }
             next.tools.connection = scope.connection;
             next.tools.selection = scope.selection;
             next
@@ -1048,6 +1055,12 @@ mod tests {
         assert_eq!(chat.entries()[0].text, "snapshot");
         assert_eq!(chat.entries()[0].id, EntryId::Sdk("actual-entry".into()));
         assert_eq!(p.accept_session_state(&scope, &mut chat, &info).unwrap().projected, 0);
+        p.retire();
+        let mut scope = scope;
+        scope.selection += 2;
+        chat.rebind(scope.clone()).unwrap();
+        assert_eq!(p.rebind_session_state(&scope, &mut chat, &info).unwrap(), LiveOutcome::default());
+        assert_eq!(p.scope(), &scope);
         accept(&mut p, &mut chat, 4, json!({"type":"message_update","_pionLiveMessageId":"actual-live","assistantMessageEvent":{"type":"text_delta","delta":" suffix"}})).unwrap();
         assert_eq!(p.accept_session_state(&scope, &mut chat, &info), Err(LiveError::Stale));
         assert_eq!(chat.entries()[0].text, "snapshot suffix");
@@ -1077,7 +1090,11 @@ mod tests {
         full["liveState"]["events"] = json!([start, delta,
             {"type":"entry_appended","entry":{"type":"message","id":"sdk-a","message":{"role":"assistant","_pionLiveMessageId":"a"}}}
         ]);
-        assert!(p.accept_session_state(&scope, &mut chat, &full).unwrap().projected > 0);
+        p.retire();
+        let mut scope = scope;
+        scope.selection += 2;
+        chat.rebind(scope.clone()).unwrap();
+        assert!(p.rebind_session_state(&scope, &mut chat, &full).unwrap().projected > 0);
         p.accept_session_state(&scope, &mut chat, &metadata).unwrap();
         assert_eq!(p.accept_session_state(&scope, &mut chat, &full).unwrap(), LiveOutcome::default());
         assert_eq!(chat.entries().len(), 1);

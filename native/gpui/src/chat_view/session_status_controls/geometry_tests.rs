@@ -126,6 +126,7 @@ fn session_slots_keep_measured_positions_across_values_and_pending() {
                         ..initial.clone()
                     }, false, Some(SessionControl::Thinking)),
                     (SessionControls {
+                        switch_preview: Some(SwitchPreview::Yolo(true)),
                         can_mode: false, can_yolo: false, can_model: false, can_think: false, ..initial.clone()
                     }, true, None),
                     (initial.clone(), false, None),
