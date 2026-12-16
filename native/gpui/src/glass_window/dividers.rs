@@ -57,24 +57,24 @@ impl RootView {
         if !m.modified() && !m.shift && !m.function && !event.prefer_character_input && self.can_dock(window,cx,true)
             && self.dock.step(path,event.keystroke.key.as_str()) { cx.stop_propagation(); cx.notify(); window.refresh(); }
     }
-    pub(crate) fn press_close_pane(&mut self, tab: TabId, epoch: u64, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let admitted = event.button == MouseButton::Left && self.dock.admits_close(tab, epoch)
+    pub(crate) fn press_close_pane(&mut self, path: u8, tab: TabId, epoch: u64, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let admitted = event.button == MouseButton::Left && self.dock.admits_close(path, tab, epoch)
             && self.can_dock(window, cx, true);
-        self.close_press = admitted.then_some((tab, epoch, event.position));
+        self.close_press = admitted.then_some((path, tab, epoch, event.position));
         if !admitted {
             window.prevent_default();
             cx.stop_propagation();
         }
     }
 
-    pub(crate) fn close_pane(&mut self, tab: TabId, epoch: u64, event: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_pane(&mut self, path: u8, tab: TabId, epoch: u64, event: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let press = self.close_press.take();
         if !crate::controls::primary_activation(event)
-            || matches!(event, gpui::ClickEvent::Mouse(click) if press != Some((tab, epoch, click.down.position)))
-            || !self.dock.admits_close(tab, epoch) || !self.can_dock(window, cx, true) {
+            || matches!(event, gpui::ClickEvent::Mouse(click) if press != Some((path, tab, epoch, click.down.position)))
+            || !self.dock.admits_close(path, tab, epoch) || !self.can_dock(window, cx, true) {
             return;
         }
-        let Some(next) = self.dock.close_pane(tab) else { return; };
+        let Some(next) = self.dock.close_pane(path, tab) else { return; };
         // The pressed button is about to unmount. Move keyboard routing to
         // the workspace without stealing focus from an editor in another pane.
         if !self.content.read(cx).owns_text_focus(window, cx) {

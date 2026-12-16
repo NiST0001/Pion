@@ -31,9 +31,8 @@ impl Workspace {
             Some("此命令无需附件或引用，草稿已保留。")
         } else if target.session_path.is_none() || target.session_id.is_none() {
             Some("当前会话尚未持久化，草稿已保留。")
-        } else if self.clone_source_busy(cx) {
-            Some("请等待当前操作收口并处理排队消息，草稿已保留。")
-        } else if self.clone_drawer_current(cx) || self.workbench().is_none_or(|view| !view.read(cx).clone_available(cx)) {
+        } else if self.workbench_destination_pending() || self.clone_drawer_current(cx)
+            || self.workbench().is_none_or(|view| !view.read(cx).clone_available(cx)) {
             Some("当前有会话操作，或复制暂不可用；草稿已保留。")
         } else { None };
         self.command_notice = notice.map(str::to_owned);
@@ -53,10 +52,6 @@ impl Workspace {
         self.workbench_request(&request, true, cx);
         content.update(cx, |view, cx| view.clear_backend_command(route, draft, window, cx));
         Some(true)
-    }
-
-    fn clone_source_busy(&self, _cx: &App) -> bool {
-        self.workbench_destination_pending()
     }
 
     pub(crate) fn clone_drawer_current(&self, cx: &App) -> bool {
@@ -89,12 +84,12 @@ impl Workspace {
         }) { return; }
         match choice {
             CloneChoice::Dismiss => self.retire_clone_drawer(cx),
-            CloneChoice::Confirm if !self.clone_source_busy(cx) => {
+            CloneChoice::Confirm if !self.workbench_destination_pending() => {
                 if let Some(request) = view.update(cx, |view, cx| view.clone_copy(token, cx)) {
                     self.workbench_request(&request, true, cx);
                 }
             }
-            CloneChoice::Confirm => self.workbench_notice("请等待当前操作收口并处理排队消息，再确认复制。"),
+            CloneChoice::Confirm => self.workbench_notice("请在会话切换完成后确认复制。"),
             CloneChoice::Open => {
                 let Some(receipt) = view.update(cx, |view, cx| view.clone_open(token, cx)) else { return; };
                 let scope = view.read(cx).scope().clone();

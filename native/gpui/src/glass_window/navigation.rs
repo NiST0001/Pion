@@ -376,7 +376,8 @@ impl RootView {
     }
 
     pub(super) fn session_menu_exposed(&self, window: &Window, cx: &App) -> bool {
-        !self.settings_open && self.context_page.is_none() && self.backend_visible(window, cx)
+        !self.full_page() && self.context_page.is_none() && self.backend_owner_visible(window, cx)
+            && self.sidebar.read(cx).show_sessions() && !self.sidebar_child_open()
             && self.workbench_overlay_clear(window, cx) && !self.workbench_child_open(cx)
             && !self.sidebar.read(cx).row_menu_open()
     }

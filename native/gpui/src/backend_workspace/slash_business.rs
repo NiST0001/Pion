@@ -83,11 +83,11 @@ impl Workspace {
         draft: DraftReceipt, confirmed: bool,
     ) -> CommandSubmission {
         self.pending_command_pane = None;
-        let idle_saved_session = self.slash_saved_source_current(&selection);
+        let saved_selection_current = self.slash_saved_source_current(&selection);
         // draft_selection_ready is the accepted conversation.select receipt;
         // BackendChat sent its own epoch as that request's viewEpoch.
         let submission = self.commands.submit(text, Some(CommandAdmission {
-            selection: &selection, idle_saved_session, confirmed, trusted: self.chat.trusted(),
+            selection: &selection, saved_selection_current, confirmed, trusted: self.chat.trusted(),
             view: (view.0, view.1), view_epoch: self.chat.epoch(),
         }));
         if let CommandSubmission::Pending(ticket) = submission {
@@ -155,8 +155,8 @@ impl Workspace {
             let intent = &self.command_intents[&ticket];
             let current = self.slash_intent_current(intent, composer_input_allowed, content, window, cx)
                 .then_some(&intent.selection);
-            let idle = current.is_some_and(|selection| self.slash_saved_source_current(selection));
-            let outcome = self.commands.owner_event_for(ticket, event, current, idle, cx);
+            let saved_selection_current = current.is_some_and(|selection| self.slash_saved_source_current(selection));
+            let outcome = self.commands.owner_event_for(ticket, event, current, saved_selection_current, cx);
             if !self.commands.ticket_pending(ticket) {
                 let (intent, displayed) = take_command_root(&mut self.command_intents, &mut self.command_draft, ticket)
                     .expect("captured command root");

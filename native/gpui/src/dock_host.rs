@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use gpui::{Bounds, Pixels, Point};
 use pion_native_dev::{p7_dock::Dock, p7_display::Metadata};
 use serde_json::{Value, json};
-use crate::{topbar::TabId, workspace_dock::{Axis, CLOSE_ALONG, CLOSE_CROSS, CloseTarget, Divider, DockLayout, Edge, Rect}};
+use crate::{topbar::TabId, workspace_dock::{Axis, CLOSE_ALONG, CLOSE_CROSS, Divider, DockLayout, Edge, Rect}};
 
 #[cfg(test)]
 use crate::workspace_dock::PROFILE_PANES;
@@ -257,9 +257,6 @@ impl DockHandle {
     /// Paint snapshot: use one projection for slots, seams, and their close
     /// targets. Hidden tabs have no slot. Shell geometry is independent.
     pub(crate) fn projection(&self)->DockLayout { self.0.borrow().shown() }
-    pub(crate) fn close_targets(&self, shown: &DockLayout, path: u8) -> [Option<CloseTarget>; 2] {
-        shown.close_targets(path)
-    }
     pub(crate) fn resizing(&self)->bool { self.0.borrow().resize.is_some() }
     pub(crate) fn cancel_resize(&self)->bool { self.0.borrow_mut().resize.take().is_some() }
     pub(crate) fn begin_resize(&self, path:u8, at:Point<Pixels>) -> bool {
@@ -320,16 +317,16 @@ impl DockHandle {
     /// Capture at press; use `admits_close` to validate that witness on activation.
     pub(crate) fn close_epoch(&self) -> u64 { self.0.borrow().close_epoch }
 
-    pub(crate) fn admits_close(&self, tab: TabId, epoch: u64) -> bool {
+    pub(crate) fn admits_close(&self, path: u8, tab: TabId, epoch: u64) -> bool {
         let s = self.0.borrow();
-        epoch == s.close_epoch && s.can_close() && s.layout.can_close_pane(tab)
+        epoch == s.close_epoch && s.can_close() && s.layout.close_target(path, tab).is_some()
     }
 
     /// Recheck live eligibility and return the tab to keep selected in the topbar.
-    pub(crate) fn close_pane(&self, tab: TabId) -> Option<TabId> {
+    pub(crate) fn close_pane(&self, path: u8, tab: TabId) -> Option<TabId> {
         let mut s = self.0.borrow_mut();
         if !s.can_close() { return None; }
-        let (next, neighbour) = s.layout.close_pane(tab)?;
+        let (next, neighbour) = s.layout.close_pane(path, tab)?;
         let selected = if next.panels().iter().any(|(active, _)| *active == s.selected) {
             s.selected
         } else {
@@ -722,7 +719,7 @@ mod tests {
         assert!(d.begin_resize(1,handle)); assert!(d.finish_resize(next)); assert!(d.take_commit().is_some());
         d.measure(measured(290.)); assert_eq!(d.projection().panels().len(), 1); assert_eq!(d.chat_context(),("记忆",None));
         d.select(TabId::Chat); assert_eq!(d.chat_context(),("对话",None));
-        assert_eq!(d.close_pane(TabId::Chat), None);
+        assert_eq!(d.close_pane(1, TabId::Chat), None);
         assert!(d.take_commit().is_none());
         d.measure(measured(1050.));
         assert_eq!(d.projection().panels().len(), 2);
@@ -793,37 +790,37 @@ mod tests {
         d.measure(measured(1000.));
         d.enabled(true);
         let epoch = d.close_epoch();
-        assert!(d.admits_close(Memory, epoch));
-        assert!(!d.admits_close(Status, epoch));
+        assert!(d.admits_close(1, Memory, epoch));
+        assert!(!d.admits_close(1, Status, epoch));
         assert!(!d.measure(measured(1000.)));
         assert_eq!(d.close_epoch(), epoch);
 
         d.measure(measured(1050.));
-        assert!(!d.admits_close(Memory, epoch));
+        assert!(!d.admits_close(1, Memory, epoch));
         let epoch = d.close_epoch();
         d.select(Chat);
-        assert!(!d.admits_close(Memory, epoch));
+        assert!(!d.admits_close(1, Memory, epoch));
         let epoch = d.close_epoch();
         d.enabled(false);
         let disabled = d.close_epoch();
         d.enabled(false);
         assert_eq!(d.close_epoch(), disabled);
         d.enabled(true);
-        assert!(!d.admits_close(Memory, epoch));
+        assert!(!d.admits_close(1, Memory, epoch));
         let epoch = d.close_epoch();
         d.restore(two);
-        assert!(!d.admits_close(Memory, epoch));
+        assert!(!d.admits_close(1, Memory, epoch));
         let epoch = d.close_epoch();
         assert!(d.begin_resize(1, point(px(941.), px(450.))));
-        assert!(!d.admits_close(Memory, d.close_epoch()));
+        assert!(!d.admits_close(1, Memory, d.close_epoch()));
         assert!(d.cancel_resize());
-        assert!(!d.admits_close(Memory, epoch));
+        assert!(!d.admits_close(1, Memory, epoch));
         let epoch = d.close_epoch();
         assert!(d.step(1, "left"));
-        assert!(!d.admits_close(Memory, epoch));
-        assert!(d.admits_close(Memory, d.close_epoch()));
-        assert_eq!(d.close_pane(Memory), Some(Chat));
-        assert!(!d.admits_close(Chat, d.close_epoch()));
+        assert!(!d.admits_close(1, Memory, epoch));
+        assert!(d.admits_close(1, Memory, d.close_epoch()));
+        assert_eq!(d.close_pane(1, Memory), Some(Chat));
+        assert!(!d.admits_close(1, Chat, d.close_epoch()));
     }
 
     #[test]
@@ -833,27 +830,50 @@ mod tests {
         d.measure(measured(1000.));
         d.restore(DockLayout::default().preview(Memory, Chat, Edge::Right, [1000., 800.]).unwrap());
         let before = d.projection();
-        assert_eq!(d.close_pane(Memory), None);
+        assert_eq!(d.close_pane(1, Memory), None);
         d.enabled(true);
-        assert_eq!(d.close_pane(Status), None);
+        assert_eq!(d.close_pane(1, Status), None);
         d.begin(Memory);
-        assert_eq!(d.close_pane(Memory), None);
+        assert_eq!(d.close_pane(1, Memory), None);
         d.cancel();
         assert!(d.begin_resize(1,point(px(916.),px(450.))));
-        assert_eq!(d.close_pane(Memory), None);
+        assert_eq!(d.close_pane(1, Memory), None);
         assert!(d.cancel_resize());
         assert_eq!(d.projection(), before);
         assert!(d.take_commit().is_none());
 
         // Closing a different pane keeps the current tab selected.
-        assert_eq!(d.close_pane(Memory), Some(Chat));
+        assert_eq!(d.close_pane(1, Memory), Some(Chat));
         let confirmed = d.projection();
-        assert_eq!(d.close_pane(Chat), None);
+        assert_eq!(d.close_pane(1, Chat), None);
         assert_eq!(d.take_commit(), Some(confirmed));
         assert!(d.take_commit().is_none());
         d.select(Memory);
         assert_eq!(d.projection().panels()[0].0, Memory);
         assert!(d.take_commit().is_none());
+    }
+
+    #[test]
+    fn middle_pane_closes_toward_the_pressed_divider() {
+        use TabId::{Chat, Memory, Status};
+        let area = [1200., 800.];
+        let three = DockLayout::default().preview(Memory, Chat, Edge::Right, area).unwrap()
+            .preview(Status, Chat, Edge::Right, area).unwrap();
+        let d = DockHandle::default();
+        d.measure(measured(area[0]));
+        d.enabled(true);
+        for (path, neighbour, ratio) in [(1, Memory, 0.25), (2, Chat, 0.5)] {
+            d.restore(three.clone());
+            d.select(Status);
+            let epoch = d.close_epoch();
+            assert!(d.admits_close(1, Status, epoch) && d.admits_close(2, Status, epoch));
+            assert!(!d.admits_close(1, Chat, epoch));
+            assert!(!d.begin_resize(1, point(px(1016.), px(477.))));
+            assert_eq!(d.close_pane(path, Status), Some(neighbour));
+            assert!(!d.admits_close(path, Status, epoch));
+            assert_eq!(d.take_commit().unwrap().dividers()[0].ratio, ratio);
+            assert!(d.take_commit().is_none());
+        }
     }
 
     #[test]
@@ -867,7 +887,7 @@ mod tests {
         d.restore(three);
         d.enabled(true);
         d.select(Status);
-        assert_eq!(d.close_pane(Status), Some(Chat));
+        assert_eq!(d.close_pane(2, Status), Some(Chat));
         assert_eq!(d.take_commit(), Some(two));
         assert!(d.take_commit().is_none());
         d.select(Status);

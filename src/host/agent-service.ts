@@ -697,6 +697,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   const sdkMetadataVersion = 'unknown'
   const preferencesDomain = createNativePreferencesDomain({ display: nativeDisplay, readOnly,
         setTheme: (themeId, guard) => nativeTheme.set(themeId, guard),
+        readSessionName: async context => commandSource.sessionName?.('', context),
         captureExisting: (target, context) => {
           const actual = conversation.modelTarget(target) ?? conversation.canonicalTarget(target)
           return actual ? bridge.captureNativeSessionPreferences(actual, context.assertCurrent) : null

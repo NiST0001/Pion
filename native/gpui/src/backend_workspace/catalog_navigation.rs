@@ -51,7 +51,6 @@ impl Workspace {
     }
 
     pub(super) fn refresh_project_catalog(&mut self) {
-        self.retire_session_menu();
         self.chat.catalog.refresh();
         if self.draft_catalog.cwd() != self.chat.cwd() {
             self.draft_catalog = crate::draft_catalog::DraftCatalog::new(self.chat.epoch(), self.chat.cwd().to_owned());
@@ -59,10 +58,6 @@ impl Workspace {
             self.draft_catalog.refresh();
         }
         self.dirty |= self.reading.retry_failed_read(&self.chat);
-    }
-
-    pub(super) fn catalog_generation_for(&self, target: &ConversationTarget) -> Option<u64> {
-        self.chat.catalog.organizer_generation(target)
     }
 
     fn sidebar_open_intent(&self, catalog: Option<(ConversationTarget, String)>, route: Option<&str>,
@@ -636,14 +631,36 @@ for (;;) {
             let paths = w.favorites.project().paths;
             assert!(paths.contains(cwd, "/logs/local.jsonl"));
             assert!(!paths.contains("/catalog", "/logs/B.jsonl"));
-            for favorite in [true, false] {
-                let intent = SessionMenuIntent { epoch: w.chat.epoch(), cwd: cwd.into(), label: a.1.clone(),
-                    selection: Some((parked.revision, parked.target.clone())), target: a.0.clone(),
-                    route: w.chat.catalog_route(&a.0).unwrap(), operation: SessionMenuOperation::Favorite(favorite), drop_target: None };
-                cx.update_window(window.into(), |_, window, cx| w.start_session_menu(&intent, true, &content, window, cx)).unwrap();
-                assert!(w.favorites.project().status == FavoriteStatus::Saving, "{:?}", w.notice);
+            let click = |w: &mut Workspace, cx: &mut App, intent: &SessionMenuIntent| {
+                cx.update_window(window.into(), |_, window, cx| w.start_session_menu(intent, true, &content, window, cx)).unwrap();
+            };
+            let add = SessionMenuIntent { epoch: w.chat.epoch(), cwd: cwd.into(), label: a.1.clone(),
+                selection: Some((parked.revision, parked.target.clone())), target: a.0.clone(),
+                route: w.chat.catalog_route(&a.0).unwrap(), operation: SessionMenuOperation::Favorite(true), drop_target: None };
+            let mut remove = SessionMenuIntent { operation: SessionMenuOperation::Favorite(false), ..add.clone() };
+            let starred = |w: &Workspace| w.favorites.project().paths.contains("/catalog", "/logs/A.jsonl");
+            for quick in [true, false] {
+                click(&mut w, cx, &add);
+                assert!(w.favorites.project().status == FavoriteStatus::Saving);
+                pump_until(&mut w, cx, starred);
+                if quick {
+                    // Already visible while the next writable snapshot is paging in.
+                    assert!(w.favorites.project().status == FavoriteStatus::Loading);
+                } else {
+                    pump_until(&mut w, cx, ready);
+                    publish(&mut w, cx);
+                    assert!(w.chat.catalog.session(&a.0).is_some() && w.chat.catalog.notice().is_some());
+                    // Ignore unrelated selection changes, but reject a replaced row at the same path.
+                    remove.selection = None;
+                    let mut stale = remove.clone();
+                    stale.target.session_id = Some("replaced".into());
+                    click(&mut w, cx, &stale);
+                    assert!(w.notice.is_some() && ready(&w) && starred(&w));
+                }
+                click(&mut w, cx, &remove);
+                assert_eq!(w.notice, None);
                 pump_until(&mut w, cx, ready);
-                assert_eq!(w.favorites.project().paths.contains("/catalog", "/logs/A.jsonl"), favorite);
+                assert!(!starred(&w));
                 assert_eq!(w.chat.selection(), Some(&parked));
                 assert!(!w.catalog_navigation_pending() && !w.session_menu_pending());
             }

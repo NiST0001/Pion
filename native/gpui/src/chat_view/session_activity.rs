@@ -140,7 +140,7 @@ impl ActivityRecord {
                 SampleKind::Tool => "本地示例 · 工具",
                 SampleKind::Mcp => "本地示例 · MCP",
             },
-            Detail::Picker(_) => "系统文件选择器",
+            Detail::Picker(_) => "Oneiron 文件选择器",
         }
     }
 
@@ -158,10 +158,10 @@ impl ActivityRecord {
                 SampleState::Success(text) | SampleState::Error(text) => text,
             },
             Detail::Picker(phase) => match phase {
-                PickerPhase::Waiting => "尚未收到系统选择结果。",
-                PickerPhase::Selected => "系统已确认选择。",
-                PickerPhase::Cancelled => "系统已确认取消。",
-                PickerPhase::Unconfirmed => "系统未提供可确认的选择结果。",
+                PickerPhase::Waiting => "等待选择文件。",
+                PickerPhase::Selected => "已选择文件。",
+                PickerPhase::Cancelled => "已取消选择。",
+                PickerPhase::Unconfirmed => "文件选择结果尚未确认。",
             },
         }
     }
@@ -242,7 +242,7 @@ mod tests {
         assert_eq!(log.records().len(), 3);
         assert_eq!(log.get(RecordKey::Sample(4)).unwrap().name(), "透射与反射说明");
         let picker = log.get(RecordKey::Picker(4)).unwrap();
-        assert_eq!(picker.result(), "系统已确认选择。");
+        assert_eq!(picker.result(), "已选择文件。");
         assert_eq!(picker.timing(), None);
     }
 

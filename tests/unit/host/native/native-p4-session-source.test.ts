@@ -145,6 +145,25 @@ describe('exact native session source leases', () => {
     expect(h.invoke).not.toHaveBeenCalled()
   })
 
+  it('keeps a fork preview independent of writes and drains the original read on shutdown', async () => {
+    const h = await harness(), release = deferred()
+    const lease = h.captureNativeSessionIntent(target, 7, () => {})
+    h.captureNativeSessionIntent.mockReturnValueOnce({ ...lease, forkPoints: async () => {
+      await release.promise
+      return { leafId: null, points: [] }
+    } })
+    const read = h.source.forkPoints(h.context, () => {})
+    await expect(h.lease().invoke()).resolves.toEqual({ phase: 'accepted' })
+    let drained = false
+    const closing = h.source.shutdown().then(() => { drained = true })
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    release.resolve()
+    await expect(read).rejects.toThrow('retired')
+    await closing
+    expect(drained).toBe(true)
+  })
+
   it('requires real incarnation and exact epoch/target, rejecting ABA and one-shot reuse', async () => {
     const h = await harness()
     expect(() => h.source.capture('rename', { ...args, selectionEpoch: 20 }, h.context, () => {})).toThrow()

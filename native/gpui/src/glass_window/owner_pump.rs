@@ -59,7 +59,7 @@ pub(super) fn start(
                 let bottom_allowed = history_input_allowed && !this.workbench_child_open(cx);
                 let tool_images_visible = bottom_allowed && this.content.read(cx).status_drawer_current(window, cx);
                 let auth_visible = this.auth_surface_visible(window, cx);
-                let menu_exposed = history_input_allowed && this.session_menu_exposed(window, cx)
+                let menu_exposed = this.session_menu_exposed(window, cx)
                     && (this.backend.as_ref().is_none_or(|backend| !backend.session_menu_pending())
                         || !this.content.update(cx, |view, cx| view.navigation_blocked(window, cx, false)));
                 let Some(backend) = &mut this.backend else { return false; };

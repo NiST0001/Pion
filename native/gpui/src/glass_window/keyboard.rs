@@ -26,6 +26,7 @@ impl RootView {
     }
 
     pub(super) fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.graphics.borrow().picker.borrow().pending().is_some() { return; }
         if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified()
             && self.sidebar.update(cx, |view, cx| view.exit_sorting(cx)) {
             cx.stop_propagation();

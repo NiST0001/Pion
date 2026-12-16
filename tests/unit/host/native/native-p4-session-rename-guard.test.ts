@@ -29,7 +29,7 @@ describe('native rename actual SDK invocation guard', () => {
     const capture = () => bridge.captureNativeSessionIntent(target, 1, () => {})
     const hooks = { beforeMutation: vi.fn(), committed: vi.fn() }
     const lease = capture()
-    expect(lease.renameOnly).toBe(true)
+    expect(lease.noActiveWriter).toBe(true)
     await lease.rename('后台标题', hooks)
     expect(backend.client.setSessionName).toHaveBeenCalledExactlyOnceWith('后台标题')
     expect(other.client.setSessionName).not.toHaveBeenCalled()
@@ -41,7 +41,7 @@ describe('native rename actual SDK invocation guard', () => {
 
   it('recognizes only its actual capability-control Promise and retains positive completion', async () => {
     const f = fixture(), committed = vi.fn()
-    await f.bridge.renameSession('Retained name', f.path, { assertCurrent: f.assertCurrent,
+    await f.bridge.renameSession('Retained name', f.path, { source: { cwd: f.backend.cwd, sessionId: 'selected' }, assertCurrent: f.assertCurrent,
       beforeMutation: f.assertCurrent, committed })
     expect(f.backend.client.setSessionName).toHaveBeenCalledTimes(1)
     expect(f.backend.client.setSessionName).toHaveBeenCalledWith('Retained name')
@@ -54,7 +54,7 @@ describe('native rename actual SDK invocation guard', () => {
     let current = true
     f.bridge.invalidateNotificationName.mockImplementation(() => { current = false })
     const check = (own?: Promise<unknown>) => { f.assertCurrent(own); if (!current) throw new Error('Selection retired') }
-    await expect(f.bridge.renameSession('Retired name', f.path, { assertCurrent: check,
+    await expect(f.bridge.renameSession('Retired name', f.path, { source: { cwd: f.backend.cwd, sessionId: 'selected' }, assertCurrent: check,
       beforeMutation: check, committed })).rejects.toThrow('Selection retired')
     expect(f.backend.client.setSessionName).not.toHaveBeenCalled()
     expect(committed).not.toHaveBeenCalled()

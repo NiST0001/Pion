@@ -27,6 +27,11 @@ use tree::Tree;
 pub(crate) mod favorites;
 pub(crate) mod organizer;
 
+pub(crate) fn entry_icon(folder: bool) -> gpui::AnyElement {
+    if folder { project::project_icon(project::Mark::Folder, false).into_any_element() }
+    else { session_marker::file_icon().into_any_element() }
+}
+
 // Card geometry and ink extend behind 3003. Interaction and direct lamps
 // use only the portion below the chrome.
 fn below_topbar(mut bounds: gpui::Bounds<gpui::Pixels>, inset: f32) -> gpui::Bounds<gpui::Pixels> {

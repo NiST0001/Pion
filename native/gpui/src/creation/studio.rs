@@ -27,6 +27,11 @@ pub(super) type Surface = Rc<dyn Fn(f32, f32) -> gpui::AnyElement>;
 pub(super) fn floating(id: &'static str, p: NativePalette, window: &Window, cx: &App) -> (gpui::Stateful<Div>, Option<Surface>) {
     let forced = p == NativePalette::Contrast;
     let glass = cx.try_global::<style::PanelGlass>().filter(|_| !forced).and_then(|g| (g.picker)(window, cx, 20.));
+    floating_shell(id, p, glass)
+}
+
+pub(super) fn floating_shell(id: &'static str, p: NativePalette, glass: Option<style::PickerGlass>) -> (gpui::Stateful<Div>, Option<Surface>) {
+    let forced = p == NativePalette::Contrast;
     let option = glass.as_ref().map(|g| g.option.clone());
     let body = div().id(id).relative().occlude().flex().flex_col().gap(px(12.)).p(px(16.))
         .rounded(px(20.)).text_color(rgb(p.colors().text))
@@ -76,6 +81,26 @@ pub(super) fn active(button: style::Projected<Button>, selected: bool, p: Native
 }
 
 impl CreationPanel {
+    pub(super) fn floating_action(&self, id: impl Into<ElementId>, title: &'static str, enabled: bool, option: &Option<Surface>,
+        window: &mut Window, cx: &mut App) -> style::Projected<Button> {
+        let key = id.into();
+        let button = Button::new(key.clone()).disabled(!enabled).relative().rounded_full().h(px(38.)).px_4()
+            .when(enabled, |b| b.cursor_pointer()).accessibility_label(title).focus_visible(|s| s.underline());
+        let (button, lift) = style::feedback(button, key, self.wire.scope().epoch, enabled, self.palette, window, cx);
+        let ink = if enabled { self.palette.colors().text } else { self.palette.colors().muted };
+        style::Projected(button.children(option.as_ref().map(|layer| layer(19., lift))))
+            .text_color(rgb(ink)).text_size(px(17.)).child(title)
+    }
+
+    pub(super) fn menu_item(&self, key: String, title: String, window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {
+        let key = ElementId::from(key);
+        let button = style::selection_card(Button::new(key.clone()), false, self.palette)
+            .h(px(36.)).w_full().flex_none().px_3().py_0().flex_row().items_center().gap_2().rounded(px(12.)).cursor_pointer().text_size(px(16.))
+            .accessibility_label(title.clone()).focus_visible(|s| s.underline())
+            .child(div().flex_1().min_w_0().text_left().truncate().child(title));
+        style::menu_feedback(button, key, self.wire.scope().epoch, true, self.palette, window, cx)
+    }
+
     pub(super) fn studio_picker(&self, id: &'static str, title: &str, choices: Rc<[style::PickerChoice<String>]>,
         window: &mut Window, cx: &mut Context<Self>, choose: impl Fn(&mut Self, String) + 'static) -> gpui::AnyElement {
         let focus = window.use_keyed_state(format!("{id}-focus"), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();

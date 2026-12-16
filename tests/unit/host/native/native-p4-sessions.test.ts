@@ -168,20 +168,24 @@ describe('native P4 metadata sessions domain', () => {
     expect(f.listSessions).not.toHaveBeenCalled()
     expect(f.organization.update).not.toHaveBeenCalled()
   })
-  it('rejects missing selected discovery row and mismatched header cwd', async () => {
-    const f = fixture()
-    f.listSessions.mockResolvedValueOnce([{ cwd, path: second }])
-    await expect(f.domain.execute('snapshot', {}, context())).rejects.toThrow('absent')
+  it('restores an archive independently of a vanished chat row but keeps the worktree scope', async () => {
+    const f = fixture({ version: 1, revision: 1, folders: [], sessions: [{ cwd, path: second, archived: true }] })
+    f.listSessions.mockResolvedValue([{ cwd, path: second }])
+    await expect(f.domain.execute('snapshot', {}, context())).resolves.toMatchObject({ sessions: [{ path: second }] })
+    await f.domain.execute('patch', patch(1, { type: 'setSession', cwd, path: second, archived: false }), context())
+    expect(f.state().sessions[0].archived).toBe(false)
     f.listSessions.mockResolvedValueOnce([{ cwd: other, path }])
     await expect(f.domain.execute('snapshot', {}, context())).rejects.toThrow('exact-cwd')
   })
   it('retains actual pending across retirement and waits for real completion on shutdown', async () => {
     let finish!: (value: SessionOrganization) => void
-    const f = fixture()
+    const f = fixture({ version: 1, revision: 0, folders: [{ id: 'folder', cwd, name: 'F' }], sessions: [] })
     f.organization.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     const request = f.domain.execute('snapshot', {}, context())
     const rejection = expect(request).rejects.toThrow('retired')
-    await expect(f.domain.execute('snapshot', {}, context())).rejects.toThrow('pending')
+    await f.domain.execute('sidebar.patch', { cwd, expectedRevision: 0,
+      change: { type: 'setFolderCollapsed', id: 'folder', collapsed: true } }, { ...context(), target: null })
+    expect(f.state().folders[0].collapsed).toBe(true)
     f.domain.retire!()
     let closed = false
     const shutdown = f.domain.shutdown!().then(() => { closed = true })

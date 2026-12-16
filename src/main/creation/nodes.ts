@@ -1,4 +1,4 @@
-import type { CreationNode, CreationProject, MediaKind } from '../../shared/creation'
+import type { CreationNode, CreationProject, MediaKind, NodeFolder } from '../../shared/creation'
 
 export function findNode(project: CreationProject, id: unknown) {
   const node = project.nodes?.find(n => n.id === id)
@@ -41,7 +41,26 @@ function connect(nodes: CreationNode[], target: CreationNode, source: CreationNo
   target.inputs.push(source.id)
 }
 
-type Edit = Partial<CreationNode> & { op: string; id: string; from?: string }
+type Item = CreationNode | NodeFolder
+type Edit = Partial<Omit<CreationNode, 'kind'>> & { op: string; id: string; kind?: Item['kind']; from?: string }
+
+function displayName(name: string | undefined) {
+  const title = name?.trim()
+  if (!title) throw new Error('请输入名称')
+  return title
+}
+
+function place(item: Item, parent: string | undefined, items: Map<string, Item>) {
+  for (let id = parent; id;) {
+    if (id === item.id) throw new Error('文件夹无法移入自身或其子文件夹')
+    const folder = items.get(id)
+    if (folder?.kind !== 'folder') throw new Error('请重新选择文件夹')
+    id = folder.folderId
+  }
+  if (parent) item.folderId = parent
+  else delete item.folderId
+}
+
 const defaults: Record<MediaKind, CreationNode['settings']> = {
   image: { provider: 'codex' }, video: { provider: 'evolink' }, audio: { provider: 'local', mode: 'music' }
 }
@@ -50,27 +69,55 @@ const defaults: Record<MediaKind, CreationNode['settings']> = {
 export function editNodes(project: CreationProject, edits: unknown) {
   if (!Array.isArray(edits) || !edits.length) throw new Error('请选择节点操作')
   const nodes = project.nodes ??= []
+  const folders = project.nodeFolders ?? []
+  const items = new Map<string, Item>([...nodes, ...folders].map(item => [item.id, item]))
   for (const edit of edits as Edit[]) {
     const { op, id, kind, x, y } = edit
-    if (op === 'add' || op === 'move') {
+    if (op === 'add') {
+      if (!id || items.has(id)) throw new Error('节点编号重复')
       if (typeof x !== 'number' || typeof y !== 'number') throw new Error('请选择节点位置')
-      if (op === 'move') Object.assign(findNode(project, id), { x, y })
-      else {
-        if (!id || nodes.some(n => n.id === id)) throw new Error('节点编号重复')
+      let item: Item
+      if (kind === 'folder') {
+        item = { id, kind, x, y, name: displayName(edit.name) }
+        folders.push(item)
+        project.nodeFolders = folders
+      } else {
         if (kind !== 'image' && kind !== 'video' && kind !== 'audio') throw new Error('请选择图像、视频或音频节点')
-        nodes.push({ id, kind, x, y, prompt: '', inputs: [], settings: { ...defaults[kind] } })
+        item = { id, kind, x, y, prompt: '', inputs: [], settings: { ...defaults[kind] } }
+        if (edit.name !== undefined) item.name = displayName(edit.name)
+        nodes.push(item)
       }
+      place(item, edit.folderId, items)
+      items.set(id, item)
       continue
     }
-    const node = findNode(project, id)
+    const node = items.get(id)
+    if (!node) throw new Error('请重新选择节点或文件夹')
     switch (op) {
-      case 'remove':
-        nodes.splice(nodes.indexOf(node), 1)
-        for (const n of nodes) n.inputs = n.inputs.filter(input => input !== id)
+      case 'move':
+        if (typeof x !== 'number' || typeof y !== 'number') throw new Error('请选择节点位置')
+        Object.assign(node, { x, y })
         break
-      case 'connect': connect(nodes, node, findNode(project, edit.from)); break
-      case 'disconnect': node.inputs = node.inputs.filter(input => input !== edit.from); break
+      case 'remove':
+        items.delete(id)
+        if (node.kind === 'folder') {
+          folders.splice(folders.indexOf(node), 1)
+          for (const child of items.values()) if (child.folderId === id) place(child, node.folderId, items)
+        } else {
+          nodes.splice(nodes.indexOf(node), 1)
+          for (const n of nodes) n.inputs = n.inputs.filter(input => input !== id)
+        }
+        break
+      case 'connect': connect(nodes, findNode(project, id), findNode(project, edit.from)); break
+      case 'disconnect': {
+        const target = findNode(project, id)
+        target.inputs = target.inputs.filter(input => input !== edit.from)
+        break
+      }
       case 'set':
+        if (edit.name !== undefined) node.name = displayName(edit.name)
+        if (edit.folderId !== undefined) place(node, edit.folderId, items)
+        if (node.kind === 'folder') break
         if (edit.prompt !== undefined) node.prompt = edit.prompt
         if (edit.settings) node.settings = edit.settings
         if (edit.assetId !== undefined) {

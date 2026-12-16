@@ -466,11 +466,7 @@ impl SidebarView {
         let lines = px(if forced && matches!(signal, Some(Unread | Running)) { 1. } else { 0.5 });
         canvas(move |slot, window, _| {
             // One set of projected centerlines for both the sharp ink and the finite lamps.
-            let b = crate::p4_models::panel_style::projected_icon(slot);
-            let at = |x: f32, y: f32| b.origin + point(b.size.width * (x / MARK_BOX), b.size.height * (y / MARK_BOX));
-            let strokes = [(7.5, 4.5, 16.5, 4.5, outline), (7.5, 5.5, 7.5, 14.5, outline), (16.5, 5.5, 16.5, 14.5, outline),
-                (7.5, 15.5, 16.5, 15.5, outline), (10.5, 8.5, 13.5, 8.5, lines), (10.5, 11.5, 13.5, 11.5, lines)]
-                .map(|(x, y, u, v, half)| (at(x, y), at(u, v), half));
+            let strokes = document_strokes(slot, outline, lines);
             let clip = super::below_topbar(window.content_mask().bounds, inset);
             if let Some(light) = light && !clip.is_empty() && strokes.iter().any(|&(a, b, half)|
                 Bounds::from_corners(a, b).dilate(half).intersects(&clip)) {
@@ -488,6 +484,22 @@ impl SidebarView {
             }
         }).size(px(MARK_BOX)).flex_none()
     }
+}
+
+fn document_strokes(slot: Bounds<Pixels>, outline: Pixels, lines: Pixels) -> [(Point<Pixels>, Point<Pixels>, Pixels); 6] {
+    let b = crate::p4_models::panel_style::projected_icon(slot);
+    let at = |x: f32, y: f32| b.origin + point(b.size.width * (x / MARK_BOX), b.size.height * (y / MARK_BOX));
+    [(7.5, 4.5, 16.5, 4.5, outline), (7.5, 5.5, 7.5, 14.5, outline), (16.5, 5.5, 16.5, 14.5, outline),
+        (7.5, 15.5, 16.5, 15.5, outline), (10.5, 8.5, 13.5, 8.5, lines), (10.5, 11.5, 13.5, 11.5, lines)]
+        .map(|(x, y, u, v, half)| (at(x, y), at(u, v), half))
+}
+
+pub(super) fn file_icon() -> impl IntoElement {
+    canvas(|slot, _, _| document_strokes(slot, px(0.5), px(0.5)), |_, strokes, window, _| {
+        for (start, end, half) in strokes {
+            window.paint_quad(fill(Bounds::from_corners(start, end).dilate(half), rgb(0xeff5f8)));
+        }
+    }).size(px(MARK_BOX)).flex_none()
 }
 
 pub(super) fn session_card_arrow(forced: bool) -> impl IntoElement {

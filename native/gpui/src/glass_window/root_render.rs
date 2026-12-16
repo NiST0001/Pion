@@ -147,7 +147,13 @@ impl Render for RootView {
             project_glass.set(None);
             view.project_dialog(&project_glass, window, cx)
         });
-        let picker_overlay = self.project_picker_overlay(window, cx);
+        let file_picker = self.graphics.borrow().picker.clone();
+        let file_open = file_picker.borrow().pending().is_some();
+        let picker_overlay = if file_open {
+            let project = self.backend.as_ref().map(|backend| backend.project_cwd());
+            let palette = if self.graphics.borrow().preferences.forced_colors { crate::theme::NativePalette::Contrast } else { Default::default() };
+            crate::system::file_picker::overlay(file_picker, project, self.glass_popup(900., 670., window), palette, window, cx)
+        } else { self.project_picker_overlay(window, cx) };
         if dialog.is_some() || picker_overlay.is_some() || self.session_modal.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
         let blocked = media_open || project_picker_open || self.tab_input_blocked(window, cx, false);
         self.dock.enabled(!blocked && !full_page && self.context_page.is_none());
@@ -341,7 +347,7 @@ impl Render for RootView {
         {
             let mut g = self.graphics.borrow_mut();
             g.composer_hidden = hidden;
-            g.project_picker_open = project_picker_open;
+            g.project_picker_open = project_picker_open || file_open;
             g.advance_attachment(window);
             g.page_animating = page_moving || workspace_moving || (opening.is_some() && window.is_visible());
             g.status_animating = status_moving;

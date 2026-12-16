@@ -123,6 +123,36 @@ it('节点按连线顺序保存；撤销恢复删除的线路，重开和打包�
   expect((await send<OpenProject>('redo', target(restored))).project.nodes).toEqual(changed.nodes)
 })
 
+it('节点文件夹按 ID 嵌套，改名和归类保留跨层连线，删除时只提升直属内容', async () => {
+  const { root, a, open, restart, send } = await fixture()
+  const edit = async (p: CreationProject, ...edits: unknown[]) =>
+    (await send<OpenProject>('nodes.edit', { ...target(p), edits })).project
+  const add = (id: string, kind: string, x: number, folderId?: string) =>
+    ({ op: 'add', id, kind, x, y: 5, name: id, folderId })
+  const p = await edit(a, add('outer', 'folder', 0), add('inner', 'folder', 40, 'outer'),
+    add('a', 'image', 60), add('b', 'video', 120, 'inner'), { op: 'connect', id: 'b', from: 'a' })
+  const placed = await edit(p, { op: 'set', id: 'a', name: '  首帧 ', folderId: 'outer' },
+    { op: 'set', id: 'inner', name: '视频' }, { op: 'move', id: 'inner', x: 18, y: 22 })
+  expect(placed.nodes).toMatchObject([{ id: 'a', name: '首帧', folderId: 'outer' }, { id: 'b', inputs: ['a'] }])
+  expect(placed.nodeFolders?.[1]).toMatchObject({ name: '视频', folderId: 'outer', x: 18, y: 22 })
+  await expect(edit(placed, { op: 'set', id: 'outer', folderId: 'inner' })).rejects.toThrow('子文件夹')
+  await expect(edit(placed, { op: 'connect', id: 'inner', from: 'a' })).rejects.toThrow('重新选择节点')
+  const lifted = await edit(placed, { op: 'remove', id: 'outer' })
+  expect(lifted.nodes?.[0].folderId).toBeUndefined()
+  expect(lifted.nodeFolders?.[0].folderId).toBeUndefined()
+  expect(lifted.nodes?.[1]).toMatchObject({ folderId: 'inner', inputs: ['a'] })
+  await restart()
+  expect((await open(a.id)).nodeFolders).toEqual(lifted.nodeFolders)
+  const { project } = await send<OpenProject>('undo', target(lifted))
+  const contents = { nodeFolders: placed.nodeFolders, nodes: placed.nodes }
+  expect(project).toMatchObject(contents)
+  expect((await send<OpenProject>('copy', { ...target(project), directory: root, name: '目录副本' })).project).toMatchObject(contents)
+  const file = join(root, '节点文件夹' + PACKAGE_EXT)
+  await send('pack', { ...target(project), file })
+  expect((await send<OpenProject>('unpack', { directory: root, file })).project).toMatchObject(contents)
+  expect((await send<OpenProject>('redo', target(project))).project.nodeFolders).toEqual(lifted.nodeFolders)
+})
+
 it('节点连线将上游产物交给下一次预览，重做和固定素材保留真实结果', async () => {
   const { root, imported, project, open, send } = await withCast()
   onTestFinished(() => { vi.mocked(runCodex).mockReset(); vi.mocked(runVisual).mockReset() })

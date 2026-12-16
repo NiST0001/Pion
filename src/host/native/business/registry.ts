@@ -70,6 +70,7 @@ export function registerNativeBusinessDomains(domains: readonly NativeBusinessDo
 
 /** Host-derived lanes only; RPC arguments never select or manufacture a slot. */
 export function nativeBusinessLane(domain: NativeBusinessDomainName, operation: string, target: NativeConversationTarget | null, args?: unknown): string {
+  if (domain === 'sessions' && (operation === 'sidebar.patch' || operation === 'patch')) return 'sessions:organization'
   if (domain === 'workflows' && operation === 'verification.cancel') return 'workflows:cancel'
   if (domain === 'models' && target === null) {
     if (operation === 'authState') return 'models:auth-read'

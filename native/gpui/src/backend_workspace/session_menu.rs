@@ -39,46 +39,47 @@ impl Workspace {
             self.start_local_draft_discard(intent, exposed, content, window, cx);
             return;
         }
+        let (_, epoch, _, active) = self.workbench_scope_parts(true);
+        if !exposed || !active || intent.epoch != epoch || intent.cwd != self.chat.cwd() {
+            self.workbench_notice(NOT_SENT);
+            return;
+        }
+        let Some(row) = self.chat.catalog.session(&intent.target) else {
+            self.workbench_notice(NOT_SENT);
+            return;
+        };
+        // In-place edits belong to the clicked row, independent of the editor and Git discovery.
+        match intent.operation {
+            SessionMenuOperation::Favorite(favorite) => {
+                let Some(path) = row.target.session_path.as_deref() else { return; };
+                let sent = self.favorites.set(&mut self.owner.borrow_mut(), &self.chat.tickets(), &row.target.cwd, path, favorite);
+                self.notice = (!sent).then_some(FAVORITE_NOT_SENT);
+                self.dirty = true;
+                return;
+            }
+            SessionMenuOperation::Archive => {
+                self.notice = None;
+                self.save_sidebar_patch(SidebarPatch { cwd: row.target.cwd.clone(),
+                    change: serde_json::json!({"type":"archiveSession","path":row.target.session_path,"sessionId":row.target.session_id}) });
+                return;
+            }
+            _ => {}
+        }
         self.retire_session_menu();
-        let (source, epoch, revision, active) = self.workbench_scope_parts(true);
-        if !exposed || !active
-            || self.pending_jump.is_some() || self.project_picker.selecting() || self.catalog_navigation_pending()
-            || intent.epoch != epoch || intent.cwd != self.chat.cwd()
+        if self.pending_jump.is_some() || self.project_picker.selecting() || self.catalog_navigation_pending()
             || intent.target.history_target().is_none()
-            || intent.selection.as_ref().map(|(revision, target)| (*revision, target)) != source.map(|target| (revision, target))
             || self.chat.selection().is_some_and(|s| s.revision != self.chat.selection_revision())
         {
             self.workbench_notice(NOT_SENT);
             return;
         }
-        let generation = self.catalog_generation_for(&intent.target);
-        let listed = self.chat.registered_session_route(&intent.target)
-            .filter(|route| *route == intent.route || generation.is_some()).map(str::to_owned);
-        // Both sidebar edits use the clicked worktree and leave the editor parked.
-        if intent.operation.in_place() {
-            if listed.is_none() && generation.is_none() {
-                self.workbench_notice(NOT_SENT);
-                return;
-            }
-            self.notice = None;
-            if let SessionMenuOperation::Favorite(favorite) = intent.operation {
-                let target = &intent.target;
-                let sent = self.favorites.set(&mut self.owner.borrow_mut(), &self.chat.tickets(),
-                    &target.cwd, target.session_path.as_deref().unwrap(), favorite);
-                if !sent { self.workbench_notice(FAVORITE_NOT_SENT); }
-                self.dirty = true;
-            } else {
-                self.save_sidebar_patch(SidebarPatch { cwd: intent.target.cwd.clone(),
-                    change: serde_json::json!({"type":"archiveSession","path":intent.target.session_path,"sessionId":intent.target.session_id}) });
-            }
-            return;
-        }
+        let listed = self.chat.registered_session_route(&intent.target).map(str::to_owned);
         let current = self.chat.selection();
         let same_selection = current.is_some_and(|s| s.target == intent.target);
-        let mut followup = Followup { intent: intent.clone(), selected: None, catalog_generation: None };
-        if (listed.is_some() || generation.is_some()) && same_selection && self.chat.draft_selection_ready() {
+        let generation = self.chat.catalog.generation();
+        let mut followup = Followup { intent: intent.clone(), selected: None, catalog_generation: listed.is_none().then_some(generation) };
+        if same_selection && self.chat.draft_selection_ready() {
             followup.selected = current.cloned();
-            if listed.is_none() { followup.catalog_generation = generation; }
         } else if let Some(route) = listed {
             // Existing exact same-tree selection, without the left-click resume intent.
             // Keep the source editor/IME gate and its actual draft receipt.
@@ -95,16 +96,9 @@ impl Workspace {
                 return;
             };
             followup.selected = Some(selected.clone());
-        } else {
-            let Some(generation) = generation else {
-                self.workbench_notice(NOT_SENT);
-                return;
-            };
-            if let Err(notice) = self.begin_sidebar_catalog_open(&intent.target, &intent.label, generation, false, exposed, content, window, cx) {
-                self.workbench_notice(notice);
-                return;
-            }
-            followup.catalog_generation = Some(generation);
+        } else if let Err(notice) = self.begin_sidebar_catalog_open(&intent.target, &intent.label, generation, false, exposed, content, window, cx) {
+            self.workbench_notice(notice);
+            return;
         }
         self.session_menu = Some(followup);
         self.notice = None;
@@ -126,7 +120,7 @@ impl Workspace {
     pub(super) fn recheck_session_menu_selection(&mut self) {
         let Some(followup) = self.session_menu.as_ref() else { return; };
         if followup.catalog_generation.is_some_and(|generation|
-            self.catalog_generation_for(&followup.intent.target) != Some(generation))
+            self.chat.catalog.disproves(&followup.intent.target, generation))
             || if followup.selected.is_some() {
                 !followup.owns(self.chat.epoch(), self.chat.selection(), self.chat.selection_revision())
                     || (!self.chat.draft_selection_ready() && !self.chat.session_selection_pending())
@@ -172,7 +166,7 @@ impl Workspace {
         let current = self.chat.route() == Some(route.as_str());
         if !exposed || !active || *epoch != owner_epoch || cwd != self.chat.cwd()
             || &target.cwd != cwd || target.session_path.is_some() || target.session_id.is_some()
-            || selection.as_ref().map(|(revision, target)| (*revision, target)) != source.map(|target| (revision, target))
+            || current && selection.as_ref().map(|(revision, target)| (*revision, target)) != source.map(|target| (revision, target))
             || self.local_draft_discarded(cwd, route) || !self.chat.can_discard_local_draft(cwd, route)
             || (current && (self.pending_jump.is_some() || self.project_picker.selecting()
                 || self.media_active(cx) || self.reference_preparing() || self.removed.is_some()))

@@ -1,3 +1,11 @@
+//! One in-window chooser per workspace, with asynchronous directory snapshots.
+mod directory;
+mod browser;
+mod panel;
+pub(crate) use directory::Mode;
+pub(crate) use panel::overlay;
+#[cfg(test)] mod tests;
+
 use std::{
     cell::RefCell,
     future::{Future, poll_fn},
@@ -7,7 +15,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use gpui::{App, PathPromptOptions};
+use gpui::{Task, Window};
 
 pub type Picker = Rc<RefCell<LocalFilePicker>>;
 
@@ -38,41 +46,46 @@ struct Request {
 }
 
 #[derive(Default)]
+struct Reply {
+    value: Option<PickerOutcome>,
+    waiter: Option<std::task::Waker>,
+}
+
+#[derive(Default)]
 pub struct LocalFilePicker {
     next_id: u64,
     closing: bool,
     request: Option<Request>,
+    prompt: Option<(Mode, Rc<RefCell<Reply>>)>,
+    last_directory: Option<PathBuf>,
+    reads: Vec<Task<()>>,
 }
 
 impl LocalFilePicker {
-    pub fn start(&mut self, cx: &mut App) -> Option<u64> {
-        self.start_prompt(false, cx)
-    }
-
-    pub fn start_directory(&mut self, cx: &mut App) -> Option<u64> {
-        self.start_prompt(true, cx)
-    }
-
-    fn start_prompt(&mut self, directory: bool, cx: &mut App) -> Option<u64> {
-        if self.closing || self.is_busy() {
-            return None;
-        }
+    pub(crate) fn start(&mut self, mode: Mode, window: &mut Window) -> Option<u64> {
+        if self.closing || self.is_busy() { return None; }
         let id = self.next_id.checked_add(1)?;
-        let mut receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: !directory,
-            directories: directory,
-            multiple: !directory,
-            prompt: Some(if directory { "选择项目目录" } else { "选择文件" }.into()),
-        });
-        // Keep the original receiver in the request even when its reply is unknown.
+        let reply = Rc::new(RefCell::new(Reply::default()));
+        self.prompt = Some((mode, reply.clone()));
+        window.refresh();
         self.install(id, Box::pin(poll_fn(move |cx| {
-            Pin::new(&mut receiver).poll(cx).map(|reply| match reply {
-                Ok(Ok(Some(paths))) => PickerOutcome::Selected(paths),
-                Ok(Ok(None)) => PickerOutcome::Cancelled,
-                Ok(Err(error)) => PickerOutcome::Unknown(format!("file picker failed: {error:?}")),
-                Err(error) => PickerOutcome::Unknown(format!("file picker response lost: {error:?}")),
-            })
+            let mut reply = reply.borrow_mut();
+            if let Some(value) = reply.value.take() { return Poll::Ready(value); }
+            reply.waiter = Some(cx.waker().clone());
+            Poll::Pending
         })))
+    }
+
+    pub(crate) fn pending(&self) -> Option<(u64, Mode)> {
+        self.prompt.as_ref().map(|(mode, _)| (self.next_id, *mode))
+    }
+
+    fn resolve(&mut self, id: u64, value: PickerOutcome) {
+        if id != self.next_id { return; }
+        let Some((_, reply)) = self.prompt.take() else { return };
+        let mut reply = reply.borrow_mut();
+        reply.value = Some(value);
+        if let Some(waker) = reply.waiter.take() { waker.wake(); }
     }
 
     fn install(&mut self, id: u64, future: PickerFuture) -> Option<u64> {
@@ -85,9 +98,7 @@ impl LocalFilePicker {
         self.request.as_ref().is_some_and(|request| request.outcome.is_none())
     }
 
-    pub fn is_pending(&self) -> bool {
-        self.request.as_ref().is_some_and(|request| request.outcome.is_none())
-    }
+    pub fn is_pending(&self) -> bool { self.is_busy() }
 
     pub fn closing(&self) -> bool {
         self.closing
@@ -126,10 +137,10 @@ impl LocalFilePicker {
         }
     }
 
-    /// Retire UI admission without cancelling or dropping the original request.
-    /// App shutdown takes over polling this same future through `finish`.
+    /// Close the local dialog immediately. The owner drains any real directory reads below.
     pub fn begin_close(&mut self) {
         self.closing = true;
+        self.resolve(self.next_id, PickerOutcome::Cancelled);
     }
 
     #[cfg(test)]
@@ -144,11 +155,12 @@ impl LocalFilePicker {
 
 /// The single App shutdown task takes over from the retired UI poller.
 pub async fn finish(picker: &Picker) -> Result<(), String> {
-    let id = {
+    let (id, reads) = {
         let mut picker = picker.borrow_mut();
         picker.begin_close();
-        picker.request.as_ref().map(|request| request.id)
+        (picker.request.as_ref().map(|request| request.id), std::mem::take(&mut picker.reads))
     };
+    for job in reads { job.await; }
     let Some(id) = id else { return Ok(()); };
     poll_fn(|cx| picker.borrow_mut().poll(id, cx, true)).await;
 
@@ -170,7 +182,7 @@ pub async fn finish(picker: &Picker) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+mod receipt_tests {
     use super::*;
     use std::{
         sync::{Arc, atomic::{AtomicUsize, Ordering}},

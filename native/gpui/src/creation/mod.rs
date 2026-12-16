@@ -52,6 +52,7 @@ pub(crate) struct CreationPanel {
     opening: Option<(CreationPage, String)>,
     #[cfg(feature = "creation")] picker: style::PanelPicker<&'static str>,
     #[cfg(feature = "creation")] import: Option<AssetImport>,
+    #[cfg(feature = "creation")] asset_menu: Option<assets::Menu>,
     #[cfg(feature = "creation")] video: video::VideoState,
     #[cfg(feature = "creation")] board: nodes::Board,
     #[cfg(feature = "creation")] image_drafts: BTreeMap<String, ImageDraft>,
@@ -74,14 +75,17 @@ impl CreationPanel {
                 if this.ready() { f(this, cx); cx.stop_propagation(); cx.notify(); }
             }))
     }
-    fn line_input(&mut self, key: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let field = self.fields.entry(key.to_owned()).or_insert_with(|| {
+    fn line_state(&mut self, key: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> &Entity<InputState> {
+        self.fields.entry(key.to_owned()).or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(window, cx).default_value(initial.to_owned()));
             #[cfg(feature = "creation")]
             Self::watch_property(key, &input, window, cx);
             input
-        });
-        style::input(field, self.palette, cx)
+        })
+    }
+    fn line_input(&mut self, key: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
+        style::input(self.line_state(key, initial, window, cx), palette, cx)
     }
     fn field(&mut self, key: &str, title: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         div().min_w_0().flex().flex_col().gap_1().child(title.to_owned()).child(self.line_input(key, initial, window, cx))
@@ -89,20 +93,27 @@ impl CreationPanel {
     #[cfg(feature = "creation")]
     fn body_input(&mut self, key: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = self.palette.colors();
+        let node = key.starts_with("node:");
         let field = self.bodies.entry(key.to_owned()).or_insert_with(|| {
             let input = cx.new(|cx| {
-            let mut state = TextareaState::new(window, cx).submit_on_enter(false).default_value(initial.to_owned());
-            if key != "image.prompt" { return state.auto_grow(2, 8); }
-            state.set_editor_style(gpui_base::input::InputEditorStyle {
-                foreground: rgb(colors.text).into(), muted_foreground: rgb(colors.muted).into(),
-                caret: rgb(colors.accent).into(), selection: style::highlight(self.palette, 0.35), ..Default::default()
-            });
-            state.auto_grow(5, 8).placeholder("描述主体、环境、光线与构图…")
+                let mut state = TextareaState::new(window, cx).submit_on_enter(false).default_value(initial.to_owned());
+                if !node && key != "image.prompt" { return state.auto_grow(2, 8); }
+                state.set_editor_style(gpui_base::input::InputEditorStyle {
+                    foreground: rgb(colors.text).into(), muted_foreground: rgb(colors.muted).into(),
+                    caret: rgb(colors.accent).into(), selection: style::highlight(self.palette, 0.35), ..Default::default()
+                });
+                if node {
+                    state.set_accessibility(gpui_base::input::InputAccessibility::new(Some(gpui::Role::TextInput))
+                        .with_label(Some("节点创作描述".into())));
+                    state.auto_grow(2, 5).placeholder("输入创作描述或台词…")
+                } else { state.auto_grow(5, 8).placeholder("描述主体、环境、光线与构图…") }
             });
             Self::watch_property(key, &input, window, cx);
             input
         });
-        style::raised(div().w_full().px_2().py_1().flex_none(), self.palette, colors.surface, 8., cx).child(Textarea::new(field))
+        let body = div().w_full().px_2().py_1().flex_none();
+        let body = if node { body.text_size(px(17.)) } else { style::raised(body, self.palette, colors.surface, 8., cx) };
+        body.child(Textarea::new(field))
     }
     #[cfg(feature = "creation")]
     fn body_field(&mut self, key: &str, title: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -116,6 +127,8 @@ impl CreationPanel {
         #[cfg(feature = "creation")] {
             self.picker.retire();
             self.import = None;
+            self.asset_menu = None;
+            self.board.clear_selection();
             self.park_video();
         }
         self.fields.clear();

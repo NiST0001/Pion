@@ -105,12 +105,13 @@ function snapshot(cwd: string, organization: SessionOrganization, sessions: Nati
  * Original Store retains atomic CAS and latest-state local merge semantics. */
 export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): NativeBusinessDomain {
   let retired = false
-  let pending: Promise<unknown> | undefined
+  // The business registry already serializes each lane. Track lifetime, not admission.
+  const pending = new Set<Promise<unknown>>()
   const mutations = NATIVE_P4_SESSION_MUTATIONS.filter(op => (op !== 'revert' || !!ports.rewind) && ports.source?.mutations.includes(op))
   return {
     domain: 'sessions', operations: NATIVE_P4_SESSIONS_OPERATIONS,
     execute(operation: string, input: unknown, context: NativeBusinessContext): Promise<NativeP4SessionsSnapshot | NativeP4SessionMutationReceipt | NativeP4SessionForkPoints | NativeP4RevertReceipt> {
-      if (retired || pending) return Promise.reject(new Error('Sessions domain closed or operation pending'))
+      if (retired) return Promise.reject(new Error('Sessions domain closed'))
       const args = parseNativeP4SessionsArgs(operation, input)
       const assertCurrent = (): void => { if (retired) throw new Error('Sessions owner retired'); context.assertCurrent() }
       const work = async (): Promise<NativeP4SessionsSnapshot | NativeP4SessionMutationReceipt | NativeP4SessionForkPoints | NativeP4RevertReceipt> => {
@@ -155,16 +156,17 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
         assertCurrent()
         const sessions = rowsFor(cwd, await ports.listSessions(cwd))
         assertCurrent()
-        if (target.sessionPath !== null && !sessions.some(row => row.path === target.sessionPath)) {
-          const warning = 'Selected session is absent from exact-cwd discovery'
-          if (isNativeP4SessionMutation(operation)) {
-            const intent = args as NativeP4SessionMutationArgs
-            if (intent.selectionIntent === target.selectionRevision) return preMutationRejected(operation, intent, warning)
+        // Browsing and restoring the archive use the worktree, even if the
+        // unrelated chat selection has already disappeared from discovery.
+        const row = sessions.find(row => row.path === target.sessionPath)
+        if (!row && isNativeP4SessionMutation(operation)) {
+          const intent = args as NativeP4SessionMutationArgs
+          if (intent.selectionIntent === target.selectionRevision) {
+            return preMutationRejected(operation, intent, 'Selected session is absent from exact-cwd discovery')
           }
-          throw new Error(warning)
         }
-        const selected = sessions.find(row => row.path === target.sessionPath && !row.temporary && !row.deleting
-          && (row.sessionId === undefined || row.sessionId === target.sessionId))
+        const selected = row && !row.temporary && !row.deleting
+          && (row.sessionId === undefined || row.sessionId === target.sessionId)
         const sourceAvailable = selected ? (ports.source?.availableMutations?.(context, assertCurrent) ?? mutations) : []
         const available = mutations.filter(op => sourceAvailable.includes(op) && (op !== 'migrate' || !!ports.listDestinations))
         assertCurrent()
@@ -232,11 +234,10 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
         return snapshot(cwd, next, sessions, available)
       }
       const result = work()
-      pending = result
-      void result.then(() => { if (pending === result) pending = undefined }, () => { if (pending === result) pending = undefined })
-      return result
+      pending.add(result)
+      return result.finally(() => { pending.delete(result) })
     },
     retire() { retired = true; ports.rewind?.retire() },
-    async shutdown() { retired = true; ports.rewind?.retire(); await pending?.then(() => undefined, () => undefined) }
+    async shutdown() { retired = true; ports.rewind?.retire(); await Promise.allSettled(pending) }
   }
 }

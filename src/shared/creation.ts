@@ -36,8 +36,10 @@ export interface GenerationInput {
   assetIds: string[]; entities?: EntityRef[]; duration?: number; ratio?: string; resolution?: string; voice?: string
   sequenceId?: string; trackId?: string; mode?: 'references' | 'animatic' | 'music' | 'tts' | 'sfx'; cueSheet?: string
 }
-export interface CreationNode {
-  id: string; kind: MediaKind; x: number; y: number
+interface CanvasItem { id: string; x: number; y: number; folderId?: string; name?: string }
+export interface NodeFolder extends CanvasItem { kind: 'folder'; name: string }
+export interface CreationNode extends CanvasItem {
+  kind: MediaKind
   inputs: string[]; prompt: string; assetId?: string
   settings: Pick<GenerationInput, 'provider' | 'model' | 'size' | 'quality' | 'duration' | 'ratio' | 'resolution'
     | 'generateAudio' | 'options' | 'effort' | 'mode'> & { modelSpec?: VisualModelSpec }
@@ -101,7 +103,8 @@ export interface Sequence {
 }
 export interface CreationProject {
   version: 1; id: string; name: string; revision: number; updatedAt: number
-  assets: Asset[]; types: EntityType[]; entities: CreationEntity[]; sequences: Sequence[]; jobs: GenerationJob[]; nodes?: CreationNode[]
+  assets: Asset[]; types: EntityType[]; entities: CreationEntity[]; sequences: Sequence[]; jobs: GenerationJob[]
+  nodes?: CreationNode[]; nodeFolders?: NodeFolder[]
 }
 export interface ProjectEntry { id: string; name: string; file: string; openedAt: number }
 export interface OpenProject { entry: ProjectEntry; project: CreationProject }

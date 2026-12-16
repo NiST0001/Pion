@@ -81,7 +81,7 @@ impl RootView {
     }
 
     pub(super) fn session_action_allowed(&self, window: &Window, cx: &App) -> bool {
-        self.session_action_scope().is_some_and(|scope| window.is_window_active() && self.backend_visible(window, cx)
+        self.session_action_scope().is_some_and(|scope| window.is_window_active() && self.backend_owner_visible(window, cx)
             && self.backend.as_ref().is_some_and(|b| b.workbench_scope_matches(Some(scope), true))
             && gpui_base::active_focus_trap(window, cx).is_none_or(|trap| self.session_modal.as_ref().is_some_and(|m| m.trap == trap)))
     }

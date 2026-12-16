@@ -215,7 +215,7 @@ for (;;) {"#, pump].concat().replace("assert.equal(count, operations.length);", 
         pump_until(workspace, cx, |w| w.chat.registered_session_targets().next().is_some());
         let (route, target) = workspace.chat.registered_session_targets().next().unwrap();
         let intent = SessionMenuIntent { epoch: workspace.chat.epoch(), cwd: workspace.chat.cwd().into(),
-            selection: Some((active.revision, active.target.clone())), route: route.into(), target: target.clone(),
+            selection: None, route: route.into(), target: target.clone(),
             label: "归档目标".into(), operation: SessionMenuOperation::Archive, drop_target: None };
         workspace.start_session_menu(&intent, true, view, window, cx);
         assert!(!workspace.session_menu_pending());
@@ -258,6 +258,11 @@ fn cross_project_menu_waits_for_the_selected_worktrees_list_before_opening_once(
         pump_until(w, cx, |w| w.chat.cwd() == "/other" && w.chat.draft_selection_ready());
         assert!(!w.chat.listed());
         assert!(w.take_session_action(true).is_none() && w.session_menu_pending(), "Select arrived before session.list");
+        let generation = w.chat.catalog.generation();
+        w.refresh_project_catalog();
+        w.chat.tick_catalog();
+        pump_until(w, cx, |w| w.chat.catalog.generation() > generation);
+        assert!(w.session_menu_pending(), "same row survived an unrelated refresh");
         release_peer(w, 1);
         pump_until(w, cx, |w| w.chat.listed());
         assert_eq!(w.take_session_action(true), Some((RowOrganizerAction::Move, intent.label, Some(folder))));

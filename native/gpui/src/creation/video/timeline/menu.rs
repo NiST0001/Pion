@@ -40,12 +40,8 @@ impl CreationPanel {
 
     fn lane_item(&self, key: String, title: String, window: &mut Window, cx: &mut Context<Self>,
         run: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> style::Projected<Button> {
-        let key = ElementId::from(format!("video-menu-{key}"));
         let focus = self.video.menu.as_ref().unwrap().focus.clone();
-        let button = style::selection_card(Button::new(key.clone()), false, self.palette)
-            .h(px(36.)).w_full().flex_none().px_3().py_0().justify_center().rounded(px(12.)).cursor_pointer().text_size(px(16.))
-            .accessibility_label(title.clone()).focus_visible(|s| s.underline())
-            .child(div().w_full().text_left().truncate().child(title))
+        self.menu_item(format!("video-menu-{key}"), title, window, cx)
             .on_click(cx.listener(move |this, event, window, cx| {
                 if !primary_activation(event) || !this.ready() { return; }
                 let Some(menu) = this.video.menu.take_if(|m| m.focus == focus) else { return };
@@ -53,8 +49,7 @@ impl CreationPanel {
                 run(this, cx);
                 cx.stop_propagation();
                 cx.notify();
-            }));
-        style::menu_feedback(button, key, self.wire.scope().epoch, true, self.palette, window, cx)
+            }))
     }
 
     pub(super) fn lane_menu(&self, seq: &Value, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {

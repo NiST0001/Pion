@@ -1,7 +1,7 @@
-//! Project fields, relinking and multi-file imports share the window's native chooser.
+//! Project fields, relinking and multi-file imports share the window's Oneiron chooser.
 use super::*;
 use crate::controls::primary_activation;
-use crate::system::file_picker::{Picker, PickerOutcome, wait_for_selection};
+use crate::system::file_picker::{Mode, Picker, PickerOutcome, wait_for_selection};
 use std::path::PathBuf;
 
 struct CreationPicker(Picker);
@@ -31,29 +31,45 @@ impl CreationPanel {
         }
     }
 
+    pub(super) fn choosing_path(cx: &App) -> bool {
+        cx.try_global::<CreationPicker>().is_some_and(|picker| picker.0.borrow().pending().is_some())
+    }
+
     pub(super) fn path_button(&self, choice: Choose, window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {
+        self.picker_button(choice, &None, window, cx)
+    }
+
+    pub(super) fn picker_button(&self, choice: Choose, option: &Option<studio::Surface>, window: &mut Window,
+        cx: &mut Context<Self>) -> style::Projected<Button> {
         let picker = cx.try_global::<CreationPicker>().map(|p| p.0.clone());
-        let directory = matches!(choice, Choose::Directory(_));
-        let (id, title, editor) = match choice {
-            Choose::Import => ("import-assets".to_owned(), "导入素材", None),
-            Choose::File(key) | Choose::Directory(key) => (format!("choose-{key}"),
-                if directory { "选择目录…" } else { "选择文件…" }, Some((key, self.fields[key].entity_id()))),
+        let field = |key: &'static str| Some((key, self.fields[key].entity_id()));
+        let (id, title, mode, editor) = match choice {
+            Choose::Import => ("import-assets".to_owned(), "导入素材", Mode::Files, None),
+            Choose::File(key) => (format!("choose-{key}"), "选择文件…", Mode::File, field(key)),
+            Choose::Directory(key) => (format!("choose-{key}"), "选择目录…", Mode::Directory, field(key)),
         };
-        style::action(id, title, self.ready() && picker.is_some(), self.wire.scope().epoch, self.palette, window, cx)
-            .when(editor.is_none(), |b| b.h(px(34.)).px(px(11.)).text_size(px(16.)).max_w_full())
-            .on_click(cx.listener(move |this, event, window, cx| {
-                let Some(picker) = picker.clone() else { return };
-                if !this.ready() || !primary_activation(event) || this.settings_composing(window, cx) { return; }
-                let id = if directory { picker.borrow_mut().start_directory(cx) } else { picker.borrow_mut().start(cx) };
-                let Some(id) = id else { return };
-                if editor.is_none() { this.import = Some(AssetImport::Picking(id)); }
-                cx.stop_propagation();
-                cx.spawn_in(window, async move |this, cx| {
-                    let Some(outcome) = wait_for_selection(&picker, id).await else { return };
-                    let _ = this.update_in(cx, |this, window, cx| this.picked_paths(id, editor, outcome, window, cx));
-                }).detach();
-                cx.notify();
-            }))
+        let enabled = self.ready() && picker.is_some();
+        let button = if option.is_some() {
+            self.floating_action(id, title, enabled, option, window, cx)
+        } else {
+            style::action(id, title, enabled, self.wire.scope().epoch, self.palette, window, cx)
+                .when(editor.is_none(), |b| b.h(px(34.)).px(px(11.)).text_size(px(16.)).max_w_full())
+        };
+        button.on_click(cx.listener(move |this, event, window, cx| {
+            let Some(picker) = picker.clone() else { return };
+            if !this.ready() || !primary_activation(event) || this.settings_composing(window, cx) { return; }
+            let Some(id) = picker.borrow_mut().start(mode, window) else { return };
+            if editor.is_none() { this.import = Some(AssetImport::Picking(id)); }
+            cx.stop_propagation();
+            cx.spawn_in(window, async move |this, cx| {
+                let Some(outcome) = wait_for_selection(&picker, id).await else { return };
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.picked_paths(id, editor, outcome, window, cx);
+                    window.refresh();
+                });
+            }).detach();
+            cx.notify();
+        }))
     }
 
     fn picked_paths(&mut self, id: u64, editor: Option<Editor>, outcome: PickerOutcome, window: &mut Window, cx: &mut Context<Self>) {
@@ -73,7 +89,7 @@ impl CreationPanel {
         cx.notify();
     }
 
-    // The portal or external drag can still own input at selection time. Dispatch
+    // The chooser or external drag can still own input at selection time. Dispatch
     // once from the next enabled visit; changing project or page clears the form.
     pub(super) fn submit_import(&mut self, cx: &mut Context<Self>) {
         if !self.ready() { return; }

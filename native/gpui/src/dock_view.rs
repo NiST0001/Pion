@@ -7,7 +7,7 @@ use crate::{
     p4_git::GitPanel,
     terminal_pane::TerminalPane,
     topbar::TabId,
-    workspace_dock::{Axis, CLOSE_ALONG, CLOSE_CROSS, CloseTarget, Divider, Edge, Rect},
+    workspace_dock::{Axis, CLOSE_ALONG, CLOSE_CROSS, CloseTarget, Divider, Edge, MAX_DIVIDERS, Rect},
 };
 use pion_raytrace_lab::{glass_surface::ChatGlassSurface, scene::GLASS_FRONT_Z, ui_material::{UiLight, UiLightShape, corner_light_plane}};
 use pion_ui::animation::ScalarTransition;
@@ -27,14 +27,12 @@ const CLOSE_ARROW_STROKE: f32 = 1.4;
 // A small allowance for tessellation keeps the whole optical core in the opening.
 const CLOSE_ARROW_OPENING: f32 = CLOSE_ARROW_STROKE * 0.5 + 0.1;
 const CLOSE_ARROW_OUTLINE: f32 = 1.;
-// Five retained leaves allow at most four split nodes.
-pub(crate) type DividerGlass = Rc<Cell<[Option<ChatGlassSurface>; 4]>>;
+pub(crate) type DividerGlass = Rc<Cell<[Option<ChatGlassSurface>; MAX_DIVIDERS]>>;
 type ArrowArms = [Option<UiLight>; 2];
-const CLOSE_TABS: [TabId; 8] = [TabId::Chat, TabId::Memory, TabId::Status, TabId::Projects,
-    TabId::Review, TabId::Terminal, TabId::GitTree, TabId::Tasks];
-type CloseLightFrame = [Option<UiLight>; 2 * CLOSE_TABS.len()];
+const CLOSE_SLOTS: usize = 2 * MAX_DIVIDERS;
+type CloseLightFrame = [Option<UiLight>; 2 * CLOSE_SLOTS];
 
-/// Two clipped light arms and one fade per stable pane identity.
+/// A pane can have a button on both sides. Each divider side owns its own fade and arms.
 #[derive(Clone, Default)]
 pub(crate) struct DockCloseLights(Rc<RefCell<CloseLightsState>>);
 
@@ -42,8 +40,8 @@ pub(crate) struct DockCloseLights(Rc<RefCell<CloseLightsState>>);
 struct CloseLightsState {
     frame: CloseLightFrame,
     animating: bool,
-    previous: [Option<CloseFade>; CLOSE_TABS.len()],
-    painted: [Option<CloseFade>; CLOSE_TABS.len()],
+    previous: [Option<CloseFade>; CLOSE_SLOTS],
+    painted: [Option<CloseFade>; CLOSE_SLOTS],
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -216,8 +214,9 @@ pub(crate) fn workspace(
         let focus = enabled.then(|| divider_focus.entry(divider.path)
             .or_insert_with(|| cx.focus_handle().tab_stop(true)).clone());
         let mut strip = divider_view(divider, dock, forced, (visible && !forced).then_some((glass, i)), focus, cx);
-        for target in dock.close_targets(&projection, divider.path).into_iter().flatten() {
-            strip = strip.child(close_button(divider.axis, target, epoch, style, dock, close_lights, cx));
+        for target in projection.close_targets(divider.path).into_iter().flatten() {
+            let index = 2 * i + usize::from(target.second);
+            strip = strip.child(close_button(divider, target, index, epoch, style, dock, close_lights, cx));
         }
         targets = targets.child(place(divider.rect).overflow_hidden().child(strip));
     }
@@ -248,7 +247,7 @@ fn measure_workspace(dock: &DockHandle, glass: &DividerGlass, close_lights: &Doc
     let close_lights = close_lights.clone();
     canvas(move |mut bounds: Bounds<Pixels>, _, cx| {
         // First child prepaints before either the panes or the strip canvases.
-        glass.set([None; 4]);
+        glass.set([None; MAX_DIVIDERS]);
         close_lights.begin_frame();
         // Keeping the same measured target when the viewport expands also
         // avoids a relayout loop near the compact/split fit threshold.
@@ -362,7 +361,7 @@ fn close_arrow_lights(index: usize, axis: Axis, [a, tip, b]: [Point<Pixels>; 3],
     std::array::from_fn(|side| {
         let end = [a, b][side];
         UiLight {
-            id: 12500 + (index + side * CLOSE_TABS.len()) as u64,
+            id: 12500 + (index + side * CLOSE_SLOTS) as u64,
             center: [tip.x.into(), tip.y.into()],
             viewport: [viewport.width.into(), viewport.height.into()],
             color: [1., 0.035, 0.025],
@@ -383,24 +382,32 @@ fn arrow_ink(mix: f32, ui_lights: bool) -> Rgba {
     ink
 }
 
-fn close_button(axis: Axis, CloseTarget { tab, second, along }: CloseTarget, epoch: u64, style: WorkspaceStyle, dock: &DockHandle, lights: &DockCloseLights, cx: &mut Context<RootView>) -> Div {
+fn close_button(
+    Divider { axis, path, .. }: Divider, CloseTarget { tab, second, along }: CloseTarget,
+    index: usize, epoch: u64, style: WorkspaceStyle, dock: &DockHandle, lights: &DockCloseLights,
+    cx: &mut Context<RootView>,
+) -> Div {
     let slot = close_slot(axis, along);
     let WorkspaceStyle { forced, visible, enabled, reduced, now, ui_lights, .. } = style;
-    let admitted = visible && enabled && dock.admits_close(tab, epoch);
-    let button = Button::new((ElementId::from("dock-close-pane"), tab.key()))
+    let admitted = visible && enabled && dock.admits_close(path, tab, epoch);
+    let side = match (axis, second) {
+        (Axis::X, false) => "左侧", (Axis::X, true) => "右侧",
+        (Axis::Y, false) => "上方", (Axis::Y, true) => "下方",
+    };
+    let id = ElementId::from(("dock-close-pane", usize::from(path)));
+    let button = Button::new((id, tab.key()))
         .absolute().inset_0().size_full().rounded(px(3.)).occlude()
         .key_context(DOCK_CONTROL_KEYS).disabled(!admitted).tab_stop(admitted)
-        .accessibility_label(format!("关闭「{}」分区", tab.title()))
+        .accessibility_label(format!("关闭{side}「{}」分区", tab.title()))
         .when(admitted, |b| b.cursor_pointer()
             .on_hover(|_, window, _| window.refresh())
             .capture_any_mouse_down(cx.listener(move |root, event, window, cx| {
-                root.press_close_pane(tab, epoch, event, window, cx);
+                root.press_close_pane(path, tab, epoch, event, window, cx);
             })))
         .focus_visible(|s| s.border_1().border_color(rgb(0xffffff)))
         .on_click(cx.listener(move |root, event, window, cx| {
-            root.close_pane(tab, epoch, event, window, cx);
+            root.close_pane(path, tab, epoch, event, window, cx);
         }));
-    let index = CLOSE_TABS.iter().position(|&id| id == tab).unwrap();
     let dock = dock.clone();
     let lights = lights.clone();
     // Fill the same slot as Button. The canvas samples hover without owning input;
@@ -415,7 +422,7 @@ fn close_button(axis: Axis, CloseTarget { tab, second, along }: CloseTarget, epo
         move |slot, (hit, clip, viewport), window, cx| {
             let eligible = admitted && window.is_visible() && window.is_window_active()
                 && !window.last_input_was_keyboard() && !window.last_input_was_touch()
-                && !cx.has_active_drag() && dock.admits_close(tab, epoch)
+                && !cx.has_active_drag() && dock.admits_close(path, tab, epoch)
                 && gpui_base::active_focus_trap(window, cx).is_none();
             // MouseExit is a hover change, not a loss of window eligibility.
             let hovered = eligible && window.is_window_hovered() && hit.is_some_and(|h| h.is_hovered(window));
@@ -529,16 +536,16 @@ mod fade_tests {
     }
 
     #[test]
-    fn every_pane_including_tasks_has_two_distinct_close_lights() {
+    fn each_side_of_every_divider_has_two_distinct_close_lights() {
         let lights = DockCloseLights::default();
         let (bounds, _) = source();
-        for index in 0..CLOSE_TABS.len() {
+        for index in 0..CLOSE_SLOTS {
             let arms = close_arrow_lights(index, Axis::X, close_arrow_points(bounds.slot.center(), Axis::X, false),
                 bounds.viewport, bounds.clip);
             lights.paint_arrow(index, Some((bounds, arms)), true, true, 0.);
         }
         let ids: std::collections::HashSet<_> = lights.get().into_iter().flatten().map(|l| l.id).collect();
-        assert_eq!(ids.len(), CLOSE_TABS.len() * 2);
+        assert_eq!(ids.len(), CLOSE_SLOTS * 2);
     }
 
     #[test]
@@ -764,6 +771,7 @@ mod tests {
             dock.enabled(true);
             let two = DockLayout::default().preview(TabId::Memory, TabId::Chat, Edge::Right, AREA).unwrap();
             let three = two.preview(TabId::Status, TabId::Chat, Edge::Bottom, AREA).unwrap();
+            let parallel = two.preview(TabId::Status, TabId::Chat, Edge::Right, AREA).unwrap();
             dock.restore(two);
             let glass = DividerGlass::default();
             let panes = Rc::<Cell<_>>::default();
@@ -791,6 +799,14 @@ mod tests {
                 near(leading.center().y.into(), y - 14.);
                 near(trailing.center().y.into(), y + 14.);
                 near((trailing.top() - leading.bottom()).into(), 4.);
+
+                dock.restore(parallel);
+                draw(window, cx);
+                for pair in close_slots.get() {
+                    let [left, right] = pair.map(Option::unwrap);
+                    near(left.center().y.into(), y - 14.);
+                    near(right.center().y.into(), y + 14.);
+                }
 
                 dock.restore(three.clone());
                 draw(window, cx);
@@ -839,10 +855,10 @@ mod tests {
                 dock.restore(three.resized(1, 0.55, AREA).unwrap());
                 draw(window, cx);
                 near(glass.get()[1].unwrap().surface.x, vertical.x + 60.);
-                assert_eq!(dock.close_pane(TabId::Status), Some(TabId::Chat));
+                assert_eq!(dock.close_pane(2, TabId::Status), Some(TabId::Chat));
                 draw(window, cx);
                 assert!(glass.get()[0].is_some() && glass.get()[1].is_none());
-                assert_eq!(dock.close_pane(TabId::Memory), Some(TabId::Chat));
+                assert_eq!(dock.close_pane(1, TabId::Memory), Some(TabId::Chat));
                 let viewport = window.viewport_size();
                 let [a, b] = close_arrow_lights(0, Axis::X,
                     close_arrow_points(right_slot.center(), Axis::X, true), viewport,
@@ -852,7 +868,7 @@ mod tests {
                 frame[..2].copy_from_slice(&[a, b]);
                 close_lights.set(frame);
                 draw(window, cx);
-                assert_eq!(glass.get(), [None; 4]);
+                assert_eq!(glass.get(), [None; MAX_DIVIDERS]);
                 assert_eq!(close_lights.get(), CloseLightFrame::default());
             }).unwrap();
             cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();

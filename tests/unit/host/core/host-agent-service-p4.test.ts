@@ -558,14 +558,31 @@ it('renames a sidebar-selected session without resuming it and refreshes the sav
     const rename = (intentRevision: number, name: string) => service.request(wire({ domain: 'sessions', operation: 'rename',
       args: { name, selectionEpoch: 7, selectionIntent: 1, confirmed: true }, target, intentRevision }))
     await select(1)
-    await expect(snapshot(1)).resolves.toMatchObject({ payload: { mutations: ['rename'] } })
+    await expect(snapshot(1)).resolves.toMatchObject({ payload: { mutations: ['copy', 'fork', 'rename'] } })
     await expect(rename(2, '新标题')).resolves.toMatchObject({ payload: { phase: 'accepted', displayCurrent: true } })
     await expect(snapshot(3)).resolves.toMatchObject({ payload: { sessions: [{ title: '新标题' }] } })
+    const command = (message: string) => service.request({ kind: 'request', id: 5, method: 'conversation.send',
+      params: { target, message, kind: 'send', mode: 'build' } })
+    await expect(command('/name')).resolves.toMatchObject({ command: { status: 'display', text: '新标题' } })
+    await expect(command('/name 设置标题')).resolves.toMatchObject({ command: { status: 'display', text: '已提交会话名称。' } })
+    await expect(service.request(wire({ domain: 'preferences', operation: 'session.read', args: {}, target,
+      intentRevision: 6 }))).resolves.toMatchObject({ payload: { active: false, sessionName: '设置标题' } })
+    const expectedLeafId = SessionManager.open(target.sessionPath).getLeafId()
+    await expect(service.request(wire({ domain: 'sessions', operation: 'forkPoints', args: {}, target, intentRevision: 7 })))
+      .resolves.toMatchObject({ payload: { leafId: expectedLeafId, points: [{ entryId: leaf, preview: '原文' }] } })
+    for (const operation of ['copy', 'fork'] as const) {
+      const args = { selectionEpoch: 7, selectionIntent: 1, confirmed: true,
+        ...(operation === 'fork' && { entryId: leaf, expectedLeafId }) }
+      await expect(service.request(wire({ domain: 'sessions', operation, args, target, intentRevision: operation === 'copy' ? 8 : 9 })))
+        .resolves.toMatchObject({ payload: { phase: 'accepted', displayCurrent: true,
+          effect: { adoptedTarget: { cwd, sessionId: expect.any(String), sessionPath: expect.any(String) } } } })
+    }
     await select(2)
-    await expect(rename(4, '过期操作')).rejects.toThrow()
+    await expect(rename(10, '过期操作')).rejects.toThrow()
+    await expect(command('/name 过期命令')).resolves.toMatchObject({ errorCode: 'stale-selection' })
     const saved = SessionManager.open(target.sessionPath)
-    expect(saved.getSessionName()).toBe('新标题')
-    expect(saved.getBranch().at(-1)).toMatchObject({ type: 'session_info', parentId: leaf })
+    expect(saved.getSessionName()).toBe('设置标题')
+    expect(saved.getBranch().slice(1)).toMatchObject([{ type: 'session_info', parentId: leaf }, { type: 'session_info' }])
     expect(start).not.toHaveBeenCalled()
   } finally { await service.shutdown() }
 })

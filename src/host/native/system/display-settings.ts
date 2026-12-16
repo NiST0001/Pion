@@ -290,7 +290,8 @@ export class NativeDisplaySettingsStore {
       guard()
       await assertOwned()
       const { cwd, sessionPath, favorite } = params
-      await verifyTarget({ cwd, sessionPath })
+      // Unstarring edits only the saved preference, even if the transcript has moved.
+      if (favorite) await verifyTarget({ cwd, sessionPath })
       guard()
       const key = favoriteKey(params)
       const imported = snapshot!.favorites.includes(sessionPath)

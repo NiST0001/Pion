@@ -483,14 +483,6 @@ impl CatalogReader {
         self.current_publication().is_some_and(|published| published.contains(target))
     }
 
-    // Positive exact rows can open even without topology. Keep the organizer's
-    // existing source checks separate, including its registered-row authority.
-    pub(crate) fn organizer_generation(&self, target: &ConversationTarget) -> Option<u64> {
-        let published = self.current_publication()?;
-        let (project, branch) = published.exact_branch(target)?;
-        (!branch.unavailable && (!project.topology_unavailable || project.cwd == branch.cwd)).then_some(published.generation)
-    }
-
     fn current_publication(&self) -> Option<&Published> {
         self.publication().filter(|_| !matches!(self.state, State::Retired))
     }
@@ -841,14 +833,13 @@ mod tests {
         assert_eq!(reader.revision(), 2);
         assert_eq!(reader.notice(), Some(PARTIAL));
         assert!(reader.contains(target) && !reader.disproves(target, 19));
-        assert_eq!(reader.organizer_generation(target), None);
         let snapshot = reader.snapshot().unwrap();
         assert!(snapshot.projects[0].branches[0].unavailable);
         assert!(snapshot.projects[1].topology_unavailable);
         assert!(reader.contains(&snapshot.projects[1].branches[0].sessions[0].target));
         let foreign = &snapshot.projects[1].branches[1].sessions[0].target;
         assert!(reader.contains(foreign));
-        assert_eq!(reader.organizer_generation(foreign), None);
+        assert_eq!(reader.session(foreign).unwrap().target, *foreign);
     }
 
     #[test]

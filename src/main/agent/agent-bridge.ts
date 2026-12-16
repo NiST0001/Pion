@@ -144,7 +144,7 @@ import type { ProviderVisibilityStore } from '../provider-visibility'
 import { ProviderAuthService } from '../provider-auth'
 import { loadAgentCapabilities } from './capabilities'
 import { restoreSessionModelPreference } from './session-preferences'
-import { sessionBranch, sessionMode, toTreeNodeLite } from './wire'
+import { sessionBranch, sessionForkPoints, sessionMode, toTreeNodeLite } from './wire'
 import { projectAgentDisplay } from './agent-bridge/display-projection'
 import { projectForkMessages, projectHistoryEntries, projectHistoryIndex, projectHistoryPage, projectSessionTaskHistory } from './agent-bridge/history-projection'
 import {
@@ -4574,9 +4574,16 @@ export class AgentBridge {
 
   // createBranchedSession mutates its receiver into the child. Open a private
   // writer once; a cached reader may still own an in-flight history snapshot.
-  private openBranchWriter(sessionPath: string): SessionManager {
+  private openBranchWriter(sessionPath: string, intent?: NativeP4SessionCoreHooks): SessionManager {
     this.assertSessionLoadAllowed(sessionPath)
-    return SessionManager.open(sessionPath, dirname(sessionPath))
+    const manager = SessionManager.open(sessionPath, dirname(sessionPath))
+    if (intent) {
+      const { source, sourceLeafId } = intent
+      if (source.sessionPath !== sessionPath || source.sessionId !== manager.getSessionId()
+        || source.cwd !== resolve(manager.getCwd())) throw new Error('Native session source identity changed')
+      if (sourceLeafId !== undefined && sourceLeafId !== manager.getLeafId()) throw new Error('Native source leaf changed')
+    }
+    return manager
   }
 
   private async createPublishedSessionBranch(manager: SessionManager, leafId: string | null,
@@ -4889,8 +4896,8 @@ export class AgentBridge {
   /** Host-only exact native lease. No backend creation, selection or fallback. */
   captureNativeSessionIntent(target: import('../../shared/desktop-protocol/native-conversation').NativeConversationTarget,
     ownerId: number, assertSelection: () => void) {
-    const { forkPoints, mutate, rename, renameOnly } = this.captureNativeSessionLease(target, ownerId, assertSelection)
-    return { forkPoints, mutate, rename, ...(renameOnly && { renameOnly }) }
+    const { forkPoints, mutate, rename, noActiveWriter } = this.captureNativeSessionLease(target, ownerId, assertSelection)
+    return { forkPoints, mutate, rename, ...(noActiveWriter && { noActiveWriter }) }
   }
 
   captureNativeRewindIntent(target: import('../../shared/desktop-protocol/native-conversation').NativeConversationTarget,
@@ -4919,7 +4926,6 @@ export class AgentBridge {
     let ownsMutation = false
     const active = () => this.activeSessionPath === sessionPath && (this.getActiveBackend() === backend
       || (ownsMutation && this.getActiveBackend() === null && this.activeKey === backend?.key))
-    const renameOnly = !rewind && (!backend || !active())
     const selected = (): void => {
       assertSelection()
       if (!ownsMutation) {
@@ -4933,9 +4939,13 @@ export class AgentBridge {
         throw new Error('Native session source retired or unavailable')
       }
     }
-    const guard = (): void => {
+    const branchCurrent = (): void => {
       selected()
-      if (!backend || !client || this.sessionSelectionGeneration !== generation || (!rewind && !active())) {
+      if (this.sessionSelectionGeneration !== generation) throw new Error('Native session source retired or unavailable')
+    }
+    const guard = (): void => {
+      branchCurrent()
+      if (!backend || !client || (!rewind && !active())) {
         throw new Error('Native session source retired or unavailable')
       }
     }
@@ -4962,19 +4972,24 @@ export class AgentBridge {
         || this.getPendingExtensionUiRequests().some(item => item.sessionPath === sessionPath)) throw new Error('Native session source pending')
     }
     const inspect = async (name: 'fork-points' | 'session-leaf' | 'rewind-entry', argument = '', leafId: string | null = null) => {
-      guard()
+      branchCurrent()
       const pipe = this.policyPipes.get(client!)
       if (!pipe) throw new Error('Native session source unavailable')
       const result = await pipe.runDesktop({ name, argument, sessionId, sessionPath, leafId })
-      guard()
+      branchCurrent()
       return result
     }
-    if (renameOnly) selected()
-    else guard()
+    if (rewind) guard()
+    else selected()
     return {
-      renameOnly,
-      forkPoints: async (): Promise<import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionForkPoints> =>
-        JSON.parse(await inspect('fork-points')),
+      noActiveWriter: !backend || !active(),
+      forkPoints: async (): Promise<import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionForkPoints> => {
+        if (backend) return JSON.parse(await inspect('fork-points'))
+        const manager = await this.openCurrentSessionManager(sessionPath, branchCurrent)
+        branchCurrent()
+        if (!matchesListedSession(manager, manager.getCwd(), { cwd, sessionId })) throw new Error('Native session source identity changed')
+        return sessionForkPoints(manager.getBranch(), manager.getLeafId())
+      },
       assertRewindIdle: () => idle(),
       prepareRevert: async (entryId: string, expectedLeafId: string, assertCurrent: () => void) => {
         const state = await read()
@@ -4996,15 +5011,15 @@ export class AgentBridge {
         if (operation === 'revert') throw new Error('Native rewind requires a prepared snapshot')
         if (mutationUsed) throw new Error('Native session mutation lease already used')
         mutationUsed = true
-        const state = await read()
-        guard()
-        hooks.assertCurrent()
-        if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) throw new Error('Native session source pending')
-        if (operation === 'delete' || operation === 'migrate') {
-          idle()
+        const replacesSource = operation === 'delete' || operation === 'migrate'
+        const check = replacesSource ? guard : branchCurrent
+        const guarded = { ...hooks, assertCurrent: () => { check(); hooks.assertCurrent() },
+          beforeMutation: () => { check(); hooks.beforeMutation() } }
+        if (replacesSource) {
+          const state = await read()
+          idle(); hooks.assertCurrent()
+          if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) throw new Error('Native session source pending')
           ownsMutation = true
-          const guarded = { ...hooks, assertCurrent: () => { guard(); hooks.assertCurrent() },
-            beforeMutation: () => { guard(); hooks.beforeMutation() } }
           if (operation === 'delete') await this.deleteSession(sessionPath, guarded)
           else {
             if (!args.destinationCwd) throw new Error('Registered migration destination required')
@@ -5012,16 +5027,16 @@ export class AgentBridge {
           }
         } else {
           await this.withSessionOperation(async () => {
-            const sourceLeafId = await inspect('session-leaf') || null
+            // Only the child is written. The private SDK writer checks the
+            // selected leaf against the saved branch before publication.
+            const sourceLeafId = backend ? await inspect('session-leaf') || null : args.expectedLeafId
             if (args.expectedLeafId !== undefined && args.expectedLeafId !== sourceLeafId) throw new Error('Native source leaf changed')
-            idle()
-            const guardedHooks = { ...hooks, sourceLeafId,
-              assertCurrent: () => { idle(); hooks.assertCurrent() },
-              beforeMutation: () => { idle(); hooks.beforeMutation() } }
-            if (operation === 'copy') await this.copySession(sessionPath, guardedHooks)
+            guarded.assertCurrent()
+            const branch = { ...guarded, sourceLeafId }
+            if (operation === 'copy') await this.copySession(sessionPath, branch)
             else {
               if (!args.entryId) throw new Error('Actual fork entry required')
-              await this.forkSession(sessionPath, args.entryId, guardedHooks)
+              await this.forkSession(sessionPath, args.entryId, branch)
             }
           })
         }
@@ -5474,11 +5489,8 @@ export class AgentBridge {
     this.assertHistoryAvailable()
     const selection = this.sessionSelectionGeneration
     const target = resolve(sessionPath)
-    const manager = this.openBranchWriter(target)
+    const manager = this.openBranchWriter(target, nativeIntent)
     const leafId = manager.getLeafId()
-    if (nativeIntent && (nativeIntent.source.sessionPath !== target || nativeIntent.source.sessionId !== manager.getSessionId()
-      || nativeIntent.source.cwd !== resolve(manager.getCwd()))) throw new Error('Native copy source header changed')
-    if (nativeIntent?.sourceLeafId !== undefined && nativeIntent.sourceLeafId !== leafId) throw new Error('Native copy source leaf changed')
     if (!leafId) return { cancelled: true }
     this.assertUsageSelection(selection)
     this.assertSessionLoadAllowed(target)
@@ -5508,10 +5520,7 @@ export class AgentBridge {
     this.assertHistoryAvailable()
     const selection = this.sessionSelectionGeneration
     const target = resolve(sessionPath)
-    const manager = this.openBranchWriter(target)
-    if (nativeIntent && (nativeIntent.source.sessionPath !== target || nativeIntent.source.sessionId !== manager.getSessionId()
-      || nativeIntent.source.cwd !== resolve(manager.getCwd()))) throw new Error('Native fork source header changed')
-    if (nativeIntent?.sourceLeafId !== undefined && nativeIntent.sourceLeafId !== manager.getLeafId()) throw new Error('Native fork source leaf changed')
+    const manager = this.openBranchWriter(target, nativeIntent)
     this.assertUsageSelection(selection)
     nativeIntent?.assertCurrent()
     const result = await this.createForkedSession(manager, entryId, nativeIntent)
@@ -6831,7 +6840,7 @@ export class AgentBridge {
   }
 
   async renameSession(name: string, sessionPath?: string, nativeIntent?: {
-    source?: { cwd: string; sessionId: string }
+    source: { cwd: string; sessionId: string }
     assertCurrent(ownControl?: Promise<unknown>): void; beforeMutation(ownControl?: Promise<unknown>): void; committed(): void
   }): Promise<void> {
     nativeIntent?.assertCurrent()
@@ -6865,7 +6874,6 @@ export class AgentBridge {
     const source = nativeIntent?.source
     const ownerCwd = source?.cwd ?? this.sessionManagers.get(target)?.getCwd() ?? backend?.cwd
     this.assertHistoryAvailable()
-    if (nativeIntent && !source && (!backend || backend !== this.getActiveBackend())) throw new Error('Native session backend unavailable')
     if (backend) {
       if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Oneiron 后再使用此会话')
       await backend.startPromise

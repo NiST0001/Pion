@@ -1,6 +1,6 @@
 //! The viewport, grip hit tests, cable endpoints and drag previews share one transform.
 use super::*;
-use crate::controls::slider::{SliderInput, capture_pointer};
+use crate::controls::slider::{SliderInput, capture_pointer_for};
 use gpui::{FontWeight, MouseButton, MouseDownEvent, PathBuilder, ScrollEvent, size};
 
 const WIDTH: f32 = 212.;
@@ -10,6 +10,13 @@ const ROW: f32 = HEIGHT + 52.;
 type Pos = Point<Pixels>;
 fn pos(x: f32, y: f32) -> Pos { point(px(x), px(y)) }
 fn scaled(p: Pos, factor: f32) -> Pos { point(p.x * factor, p.y * factor) }
+fn overlaps(a: Pos, b: Pos) -> bool {
+    let d = a - b;
+    d.x.abs() < px(WIDTH + 24.) && d.y.abs() < px(HEIGHT + 16.)
+}
+fn move_to(key: &str, at: Pos) -> Value {
+    json!({"op":"move","id":key,"x":at.x.as_f32(),"y":at.y.as_f32()})
+}
 fn origin(n: &Value) -> Pos {
     pos(n["x"].as_f64().unwrap_or_default() as f32, n["y"].as_f64().unwrap_or_default() as f32)
 }
@@ -31,7 +38,7 @@ impl Camera {
     }
 }
 
-enum Gesture { Pan(Pos), Move(Pos), Wire { output: bool } }
+enum Gesture { Pan(Pos), Marquee, Move, Wire { output: bool } }
 
 pub(super) struct Drag {
     id: String,
@@ -54,22 +61,38 @@ impl Board {
 
     fn bounds(&self, node: &Value) -> Bounds<Pixels> {
         let k = self.camera.scale;
-        let mut world = origin(node);
-        if let Some((key, p)) = &self.landing && key == id(node) { world = *p; }
-        if let Some(Drag { gesture: Gesture::Move(base), id: key, start, at }) = &self.drag && key == id(node) {
-            world = *base + scaled(*at - *start, 1. / k);
+        let mut world = self.landing.get(id(node)).copied().unwrap_or_else(|| origin(node));
+        if let Some(Drag { gesture: Gesture::Move, id: key, start, at }) = &self.drag
+            && (key == id(node) || self.group.contains(id(node))) {
+            world += scaled(*at - *start, 1. / k);
         }
         Bounds::new(self.camera.screen(world), size(px(WIDTH * k), px(HEIGHT * k)))
     }
 
-    fn hit<'a>(&self, nodes: &'a [Value], selected: &str, at: Pos) -> Option<(&'a Value, Option<bool>)> {
-        let pick = |node: &'a Value| {
-            let b = self.bounds(node);
-            let socket = [true, false].into_iter().find(|&out| near(port(b, out), at));
-            (socket.is_some() || b.contains(&at)).then_some((node, socket))
-        };
-        nodes.iter().find(|n| id(n) == selected).and_then(pick).or_else(|| nodes.iter().rev().find_map(pick))
+    // Card and editor share the same pan, zoom, drag preview and pending move.
+    // Keep the text at screen scale and leave the wire's drop targets clear.
+    pub(super) fn editor_anchor(&self, node: &Value) -> Option<Bounds<Pixels>> {
+        if matches!(&self.drag, Some(Drag { gesture: Gesture::Wire { .. } | Gesture::Marquee, .. })) { return None; }
+        let b = self.bounds(node);
+        let viewport = Bounds::new(Pos::default(), self.rect.get().size);
+        (!viewport.intersect(&b).is_empty()).then_some(b)
     }
+
+    fn button(&self) -> MouseButton {
+        match &self.drag {
+            Some(Drag { gesture: Gesture::Pan(_), .. }) => MouseButton::Middle,
+            _ => MouseButton::Left,
+        }
+    }
+
+    fn marquee(&self) -> Option<Bounds<Pixels>> {
+        let Drag { gesture: Gesture::Marquee, start, at, .. } = self.drag.as_ref()? else { return None };
+        Some(selection_box(*start, *at))
+    }
+}
+
+fn selection_box(a: Pos, b: Pos) -> Bounds<Pixels> {
+    Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y)))
 }
 
 fn tone(node: &Value, p: NativePalette) -> u32 {
@@ -78,6 +101,20 @@ fn tone(node: &Value, p: NativePalette) -> u32 {
 }
 
 impl CreationPanel {
+    fn paint_order(&self) -> impl DoubleEndedIterator<Item = (usize, &Value)> {
+        let items = self.visible_items();
+        let front = items.clone().find(|(_, n)| id(n) == self.selected);
+        items.filter(|(_, n)| id(n) != self.selected).chain(front)
+    }
+
+    fn node_at(&self, at: Pos) -> Option<(&Value, Option<bool>)> {
+        self.paint_order().rev().find_map(|(_, node)| {
+            let b = self.board.bounds(node);
+            let socket = [true, false].into_iter().find(|&out| kind(node) != "folder" && near(port(b, out), at));
+            (socket.is_some() || b.contains(&at)).then_some((node, socket))
+        })
+    }
+
     pub(super) fn add_node(&mut self, kind: &str, cx: &mut Context<Self>) {
         // Prefer the next column. Wrap to a free row instead of piling cards up.
         let cols = (((self.board.rect.get().size.width.as_f32() / self.board.camera.scale) + 8.) / PITCH).floor().max(1.) as usize;
@@ -85,26 +122,66 @@ impl CreationPanel {
         let mut i = 0;
         let at = loop {
             let at = corner + pos((i % cols) as f32 * PITCH, (i / cols) as f32 * ROW);
-            if self.node_list().iter().all(|node| {
-                let d = origin(node) - at;
-                d.x.abs() >= px(WIDTH + 24.) || d.y.abs() >= px(HEIGHT + 16.)
-            }) { break at; }
+            if self.visible_items().all(|(_, node)| !overlaps(origin(node), at)) { break at; }
             i += 1;
         };
+        self.insert_item(kind, at, None, cx);
+    }
+
+    pub(super) fn insert_item(&mut self, kind: &str, at: Pos, folder_name: Option<&str>, cx: &mut Context<Self>) {
         let key = uid();
+        let mut add = json!({"op":"add", "id":key, "kind":kind, "x":at.x.as_f32(), "y":at.y.as_f32()});
+        if !self.board.folder.is_empty() { add["folderId"] = json!(self.board.folder); }
+        let mut edits = Vec::new();
+        if let Some(name) = folder_name {
+            add["name"] = json!(name);
+            edits.extend(self.selected_ids().map(|id| json!({"op":"set","id":id,"folderId":key})));
+        }
         self.select_node(&key);
         let end = self.board.camera.screen(at + pos(WIDTH, HEIGHT));
         let area = self.board.rect.get().size;
         self.board.frame_all = end.y > area.height - px(12.) || end.x > area.width - px(12.);
-        self.node_edit(Some(json!({"op":"add", "id":key, "kind":kind, "x":at.x.as_f32(), "y":at.y.as_f32()})), cx);
+        self.node_edit(std::iter::once(add).chain(edits), cx);
+    }
+
+    // A folder can occupy the exact position of its contents. Keep their relative
+    // layout, shifting the whole group only when it would cover a destination card.
+    fn arrange_incoming<'a>(incoming: impl Iterator<Item = (usize, &'a Value)>, occupied: &mut Vec<Pos>, edits: &mut Vec<Value>) {
+        let incoming = incoming.map(|(_, n)| (id(n), origin(n))).collect::<Vec<_>>();
+        let mut shift = Pos::default();
+        if incoming.iter().any(|(_, at)| occupied.iter().any(|&other| overlaps(*at, other))) {
+            let left = incoming.iter().map(|(_, p)| p.x).min().unwrap();
+            shift.x = occupied.iter().map(|p| p.x).max().unwrap() + px(PITCH) - left;
+            edits.extend(incoming.iter().map(|(key, at)| move_to(key, *at + shift)));
+        }
+        occupied.extend(incoming.into_iter().map(|(_, at)| at + shift));
+    }
+
+    pub(super) fn place_items(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let mut edits = self.selected_ids().map(|id| json!({"op":"set","id":id,"folderId":folder})).collect::<Vec<_>>();
+        let mut occupied = items(&self.data["project"], folder).map(|(_, n)| origin(n)).collect();
+        Self::arrange_incoming(self.visible_items().filter(|(_, n)| self.picked(id(n))), &mut occupied, &mut edits);
+        self.node_edit(edits, cx);
+    }
+
+    pub(super) fn remove_node(&mut self, cx: &mut Context<Self>) {
+        let mut edits = self.selected_ids().map(|id| json!({"op":"remove", "id":id})).collect::<Vec<_>>();
+        if edits.is_empty() { return; }
+        let mut occupied: Vec<_> = self.visible_items().filter(|(_, n)| !self.picked(id(n))).map(|(_, n)| origin(n)).collect();
+        let remaining = occupied.len();
+        for f in rows(&self.data["project"]["nodeFolders"]).iter().filter(|f| self.picked(id(f))) {
+            Self::arrange_incoming(items(&self.data["project"], id(f)), &mut occupied, &mut edits);
+        }
+        self.board.frame_all = occupied.len() > remaining;
+        self.node_edit(edits, cx);
     }
 
     pub(super) fn fit_nodes(&mut self) {
         self.board.frame_all = false;
-        let Some(first) = self.node_list().first() else { self.board.camera = Camera::default(); return };
+        let Some((_, first)) = self.visible_items().next() else { self.board.camera = Camera::default(); return };
         let mut lo = origin(first);
         let mut hi = lo;
-        for p in self.node_list().iter().map(origin) {
+        for p in self.visible_items().map(|(_, n)| origin(n)) {
             lo = point(lo.x.min(p.x), lo.y.min(p.y));
             hi = point(hi.x.max(p.x), hi.y.max(p.y));
         }
@@ -133,11 +210,20 @@ impl CreationPanel {
 
     fn press_node(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
         let start = e.position - self.board.rect.get().origin;
-        let (key, gesture) = match self.board.hit(self.node_list(), &self.selected, start) {
-            Some((n, socket)) => (id(n).to_owned(), socket.map_or_else(|| Gesture::Move(origin(n)), |output| Gesture::Wire { output })),
-            None => (String::new(), Gesture::Pan(self.board.camera.pan)),
-        };
-        if !key.is_empty() { self.select_node(&key); }
+        let (key, gesture) = if e.button == MouseButton::Middle {
+            (String::new(), Gesture::Pan(self.board.camera.pan))
+        } else if let Some((n, socket)) = self.node_at(start) {
+            let key = id(n).to_owned();
+            if kind(n) == "folder" && e.click_count == 2 {
+                self.visit_folder(&key);
+                cx.notify();
+                return;
+            }
+            let gesture = socket.map_or(Gesture::Move, |output| Gesture::Wire { output });
+            if socket.is_some() || !self.board.group.contains(&key) { self.select_node(&key); }
+            (key, gesture)
+        } else { (String::new(), Gesture::Marquee) };
+        if key.is_empty() { self.picker.retire(); }
         self.board.drag = Some(Drag { id: key, start, at: start, gesture });
         cx.notify();
     }
@@ -155,15 +241,23 @@ impl CreationPanel {
             self.board.drag = Some(drag);
         } else if input != SliderInput::Cancel && self.ready() && rect.contains(&pointer) {
             match drag.gesture {
-                Gesture::Pan(_) if !moved => self.select_node(""),
-                Gesture::Move(base) if moved => {
-                    let at = base + scaled(delta, 1. / self.board.camera.scale);
-                    self.board.landing = Some((drag.id.clone(), at));
-                    self.node_edit(Some(json!({"op":"move","id":drag.id,"x":at.x.as_f32(),"y":at.y.as_f32()})), cx);
+                Gesture::Marquee => {
+                    let area = selection_box(drag.start, drag.at);
+                    let keys = self.visible_items().filter(|(_, n)| moved && !area.intersect(&self.board.bounds(n)).is_empty())
+                        .map(|(_, n)| id(n).to_owned()).collect();
+                    self.select_items(keys);
                 }
+                Gesture::Move if moved => {
+                    let shift = scaled(delta, 1. / self.board.camera.scale);
+                    self.board.landing = self.visible_items().filter(|(_, n)| self.picked(id(n)))
+                        .map(|(_, n)| (id(n).to_owned(), origin(n) + shift)).collect();
+                    let moves = self.board.landing.iter().map(|(key, at)| move_to(key, *at)).collect::<Vec<_>>();
+                    self.node_edit(moves, cx);
+                }
+                Gesture::Move => self.select_node(&drag.id),
                 Gesture::Wire { output } if moved => {
-                    if let Some((n, socket)) = self.board.hit(self.node_list(), &self.selected, drag.at)
-                        && drag.id != id(n) && socket != Some(output) {
+                    if let Some((n, socket)) = self.node_at(drag.at)
+                        && kind(n) != "folder" && drag.id != id(n) && socket != Some(output) {
                         let (from, to) = if output { (drag.id, id(n).to_owned()) } else { (id(n).to_owned(), drag.id) };
                         self.select_node(&to);
                         self.node_edit(Some(json!({"op":"connect", "id":to, "from":from})), cx);
@@ -180,14 +274,14 @@ impl CreationPanel {
     }
 
     fn wiring(&self) -> Vec<(Pos, Pos, u32, bool)> {
-        let nodes = self.node_list();
-        let pins: BTreeMap<_, _> = nodes.iter().map(|n| (id(n), (self.board.bounds(n), tone(n, self.palette)))).collect();
+        let nodes = self.visible_items().map(|(_, n)| n).filter(|n| kind(n) != "folder");
+        let pins: BTreeMap<_, _> = nodes.clone().map(|n| (id(n), (self.board.bounds(n), tone(n, self.palette)))).collect();
         let mut lines = Vec::new();
         for n in nodes {
             let end = port(pins[id(n)].0, false);
             for key in rows(&n["inputs"]).iter().map(label) {
                 if let Some(&(start, color)) = pins.get(key) {
-                    lines.push((port(start, true), end, color, self.selected == key || self.selected == id(n)));
+                    lines.push((port(start, true), end, color, self.picked(key) || self.picked(id(n))));
                 }
             }
         }
@@ -210,8 +304,9 @@ impl CreationPanel {
         }, move |b, _, window, _| {
             grid(b, camera, p, window);
             for (a, end, color, active) in lines { cable(b, a, end, color, active, window); }
-            capture_pointer(window, move |input, at, cx|
-                owner.update(cx, |this, cx| this.board_input(input, at, cx)).unwrap_or(false));
+            let panel = owner.clone();
+            capture_pointer_for(window, move |cx| panel.upgrade().map_or(MouseButton::Left, |p| p.read(cx).board.button()),
+                move |input, at, cx| owner.update(cx, |this, cx| this.board_input(input, at, cx)).unwrap_or(false));
         }).absolute().inset_0().size_full();
         let focus = window.use_keyed_state("node-canvas-focus", cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let keys = focus.clone();
@@ -219,7 +314,18 @@ impl CreationPanel {
             .rounded(px(16.)).bg(gpui::rgba(if p == NativePalette::Contrast { 0x000000ff } else { 0x101216ad }))
             .track_focus(&focus).tab_stop(true).role(gpui::Role::Group).aria_label("节点画布")
             .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                if e.button != MouseButton::Left || !this.ready() { return; }
+                if !this.ready() || this.board.drag.is_some() { return; }
+                if this.board.menu.is_some() { this.close_node_menu(); }
+                if e.button == MouseButton::Right {
+                    if this.settings_composing(window, cx) { return; }
+                    let at = e.position - this.board.rect.get().origin;
+                    let (key, world) = this.node_at(at).map(|(node, _)| (id(node).to_owned(), origin(node)))
+                        .unwrap_or_else(|| (String::new(), this.board.camera.world(at)));
+                    if key.is_empty() || !this.picked(&key) { this.select_node(&key); }
+                    this.open_node_menu(&focus, e.position, world, window, cx);
+                    return;
+                }
+                if !matches!(e.button, MouseButton::Left | MouseButton::Middle) { return; }
                 window.focus(&focus, cx);
                 this.press_node(e, cx);
                 cx.stop_propagation();
@@ -244,29 +350,30 @@ impl CreationPanel {
                 }
                 cx.stop_propagation(); cx.notify();
             })).child(surface);
-        let nodes = self.node_list();
-        if nodes.is_empty() {
+        if self.visible_items().next().is_none() {
             return graph.flex().flex_col().items_center().justify_center().gap_2()
                 .child(studio::heading("从一个节点开始"))
-                .child(studio::caption("在上方添加图像、视频或音频", p));
+                .child(studio::caption("右键添加节点或文件夹", p));
         }
         let assets: BTreeMap<_, _> = rows(&self.data["project"]["assets"]).iter().map(|a| (id(a), a)).collect();
         let clip = Bounds::new(Pos::default(), self.board.rect.get().size);
-        let selected = nodes.iter().position(|n| id(n) == self.selected);
-        for i in (0..nodes.len()).filter(|&i| Some(i) != selected).chain(selected) {
-            let node = &nodes[i];
+        for (i, node) in self.paint_order() {
             let b = self.board.bounds(node);
             if !clip.is_empty() && clip.intersect(&b).is_empty() { continue; }
             let asset = assets.get(label(&self.data["nodeOutputs"][id(node)])).copied();
-            graph = graph.child(self.node_card(i, b, asset, window, cx));
+            graph = graph.child(self.node_card((i, node), b, asset, window, cx));
+        }
+        if let Some(area) = self.board.marquee() {
+            let ink = rgb(p.selection_ink());
+            graph = graph.child(div().absolute().left(area.left()).top(area.top()).w(area.size.width).h(area.size.height)
+                .bg(ink.opacity(0.14)).border_1().border_color(ink));
         }
         graph
     }
 
-    fn node_card(&self, index: usize, b: Bounds<Pixels>, asset: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let n = &self.node_list()[index];
+    fn node_card(&self, (index, n): (usize, &Value), b: Bounds<Pixels>, asset: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let key = id(n);
-        let selected = self.selected == key;
+        let selected = self.board.marquee().map_or_else(|| self.picked(key), |area| !area.intersect(&b).is_empty());
         let p = self.palette;
         let k = self.board.camera.scale;
         let color = tone(n, p);
@@ -275,12 +382,18 @@ impl CreationPanel {
         let head = div().flex().w_full().justify_between().items_center().gap_1().flex_none()
             .text_size(px((16. * k).max(11.))).line_height(px((21. * k).max(13.)))
             .text_color(rgb(if selected { p.selection_ink() } else { color })).font_weight(FontWeight::SEMIBOLD)
-            .child(if selected { format!("✓ {title}") } else { title.clone() });
-        let service = if n["assetId"].is_string() { "素材" } else { providers::title(label(&n["settings"]["provider"])) };
+            .child(div().min_w_0().truncate().child(if selected { format!("✓ {title}") } else { title.clone() }));
+        let folder = kind(n) == "folder";
+        let service = if folder { "文件夹" } else if n["assetId"].is_string() { "素材" }
+            else { providers::title(label(&n["settings"]["provider"])) };
         let head = head.when(k >= 0.65, |d| d.child(div().text_size(px(13. * k)).text_color(rgb(p.colors().muted)).child(service.to_owned())));
         let h = 103. * k;
         let preview = studio::media_well().h(px(h)).flex_none();
-        let preview = if let Some(a) = asset && kind(n) == "video" && self.board.drag.is_none() {
+        let preview = if folder {
+            let count = items(&self.data["project"], key).count();
+            preview.gap_1().child(crate::sidebar::entry_icon(true))
+                .when(k >= 0.55, |d| d.text_size(px(15. * k)).child(format!("{count} 项")))
+        } else if let Some(a) = asset && kind(n) == "video" && self.board.drag.is_none() {
             let slot = Bounds::new(self.board.rect.get().origin + b.origin, b.size);
             preview.child(self.hover_thumb(a, slot, (WIDTH - 20.) * k, h, window, cx))
         } else if let Some(path) = asset.and_then(|a| a["thumbnail"].as_str()) {
@@ -290,7 +403,8 @@ impl CreationPanel {
             if samples.is_empty() { preview.text_color(rgb(color)).text_size(px(28. * k)).child("♪") }
             else { preview.px_2().child(assets::waveform(samples, color, h * 0.75)) }
         } else if k >= 0.5 { preview.child(studio::media_mark(kind(n) == "video", p)) } else { preview };
-        let text = asset.map(|a| label(&a["name"])).or_else(|| self.board.drafts.get(key).map(String::as_str))
+        let text = if folder { Some("双击打开") } else { asset.map(|a| label(&a["name"])) }
+            .or_else(|| self.board.drafts.get(key).map(String::as_str))
             .unwrap_or_else(|| label(&n["prompt"])).lines().next().unwrap_or("待创作");
         let foot = div().w_full().min_w_0().truncate().text_size(px(14. * k)).line_height(px(19. * k)).child(text.to_owned());
         let button = style::selection_card(Button::new(element.clone()).cursor_pointer().accessibility_label(title), selected, p)
@@ -300,11 +414,12 @@ impl CreationPanel {
             .child(head).child(preview).when(k >= 0.5, |d| d.child(foot))
             .on_click(cx.listener(move |this, event, _, cx| {
                 if this.ready() && matches!(event, ClickEvent::Keyboard(_) | ClickEvent::Touch(_)) {
-                    this.select_node(&target);
+                    if folder { this.visit_folder(&target); } else { this.select_node(&target); }
                     cx.notify();
                 }
             })).with_images();
         let mut box_ = div().absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height).child(card);
+        if folder { return box_; }
         for output in [false, true] {
             let pin = port(b, output) - b.origin;
             box_ = box_.child(div().absolute().left(pin.x - px(8.)).top(pin.y - px(8.)).size(px(16.)).rounded_full()

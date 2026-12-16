@@ -23,6 +23,7 @@ export interface NativeP4CommandsPorts {
   /** Explicit existing-client metadata RPCs only; constructors/list stay cache-only. */
   prepareExisting?(context: NativeBusinessContext): Promise<NativeP4CommandLease | null>
   clipboardAvailable?: boolean
+  sessionName?(name: string, context: NativeBusinessContext): Promise<string | undefined>
   importSession?(path: string, context: NativeBusinessContext): Promise<string>
   readChangelog?(context: NativeBusinessContext): Promise<PiChangelog>
   executeDesktopCommand(rawSlash: string, lease: NativeP4CommandLease, context: NativeBusinessContext): Promise<string>
@@ -35,8 +36,10 @@ export interface NativeP4CommandBridge {
   getSessionCommandInfo(target: SessionCommandTarget, ownerId: number, nativeGuard?: () => void): Promise<SessionCommandInfo>
   copyLastAssistantText(target: SessionCommandTarget, ownerId: number, nativeGuard?: () => void): Promise<boolean>
   exportSessionForCommand(target: SessionCommandTarget, path: string | undefined, ownerId: number, nativeGuard?: () => void): Promise<string>
-  renameSession(name: string, path?: string, intent?: { assertCurrent(): void; beforeMutation(): void; committed(): void }): Promise<void>
 }
+const matchesSelection = (target: NativeBusinessContext['target'], scope: NativeP4CommandScope) =>
+  !!target && target.cwd === scope.cwd && target.sessionPath === scope.sessionPath
+    && target.sessionId === scope.sessionId && target.selectionRevision === scope.selectionRevision
 const display = (text: string, scope?: NativeP4CommandScope): NativeP4CommandResult => ({ status: 'display',
   text, ...(scope ? { scope } : {}) })
 function projectChangelog({ version, markdown }: PiChangelog): NativeCommandChangelog {
@@ -69,7 +72,6 @@ export function createNativeP4DesktopCommandExecutor(bridge: NativeP4CommandBrid
       switch (name) {
         case 'session': {
           const info = await bridge.getSessionCommandInfo(target, context.ownerId, check)
-          check()
           result = JSON.stringify(info)
           break
         }
@@ -77,20 +79,13 @@ export function createNativeP4DesktopCommandExecutor(bridge: NativeP4CommandBrid
         case 'export':
           lease.assertIdle()
           result = await bridge.exportSessionForCommand(target, argument || undefined, context.ownerId, check); break
-        case 'name':
-          if (!argument) { result = (await bridge.getSessionCommandInfo(target, context.ownerId, check)).sessionName ?? '会话名称未知'; break }
-          lease.assertIdle()
-          if (!target.sessionPath) throw new Error('Saved session target required')
-          await bridge.renameSession(argument, target.sessionPath, { assertCurrent: check,
-            beforeMutation() { check(); lease.assertIdle(true) }, committed() {} })
-          result = '已提交会话名称。'; break
         case 'compact': lease.assertIdle(); await lease.compact(argument || undefined, context.assertCurrent); result = '压缩操作已收口。'; break
         default: throw new Error('Unsupported desktop command')
       }
-      if (name === 'session' || name === 'name' && !argument) check()
+      if (name === 'session') check()
       return result
     }
-    return name === 'session' || name === 'name' && !argument || isDesktopInspection(name, argument) ? execute() : bridge.withSessionOperation(execute)
+    return name === 'session' || isDesktopInspection(name, argument) ? execute() : bridge.withSessionOperation(execute)
   }
 }
 
@@ -105,10 +100,10 @@ export async function executeNativeP4ComposerCommand(ports: NativeP4CommandsPort
   if (!parsed) return null
   context.assertCurrent()
   if (requiresDesktopConfirmation(parsed.name, parsed.argument)) return unavailable()
-  let lease = parsed.name === 'changelog' || parsed.name === 'keyword' || NAVIGATION[parsed.name] ? null : ports.captureExisting(context)
+  let lease = ['name', 'changelog', 'keyword'].includes(parsed.name) || NAVIGATION[parsed.name] ? null : ports.captureExisting(context)
   // A real Send is the explicit preparation intent. Pure local/status commands
   // remain cache-only; unknown resources never prepare or connect a backend.
-  if (!lease && ['session', 'name', 'compact', 'export'].includes(parsed.name) && ports.prepareExisting) {
+  if (!lease && ['session', 'compact', 'export'].includes(parsed.name) && ports.prepareExisting) {
     lease = await ports.prepareExisting(context)
     context.assertCurrent()
   }
@@ -144,10 +139,8 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
       }
       if (operation === 'list') {
         const lease = ports.captureExisting(context)
-        const target = context.target
         lease?.assertCurrent()
-        const scope = lease && target && target.cwd === lease.scope.cwd && target.sessionPath === lease.scope.sessionPath
-          && target.sessionId === lease.scope.sessionId && target.selectionRevision === lease.scope.selectionRevision ? { ...lease.scope } : undefined
+        const scope = lease && matchesSelection(context.target, lease.scope) ? { ...lease.scope } : undefined
         return { ...display('核心命令由原生消费；资源命令继续交 SDK。', scope), commands: catalog() }
       }
       const parsed = args.command
@@ -159,14 +152,21 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
       // The mounted transcript owns search and navigation. A direct directory
       // invocation can show usage, without inspecting a session or echoing the query.
       if (parsed.name === 'keyword') return display(entry.description)
-      if (isPiRuntimeCommand(parsed.name) || parsed.name === 'import') {
+      if (isPiRuntimeCommand(parsed.name) || parsed.name === 'import' || parsed.name === 'name') {
         const { name, argument } = parsed
         if (['reload', 'share'].includes(name) && argument) return unavailable()
         if (requiresDesktopConfirmation(name, argument) && !args.confirmed) return unavailable()
-        const reading = isDesktopInspection(name, argument)
+        const reading = isDesktopInspection(name, argument) || name === 'name' && !argument
         if (!reading && mutation) throw new Error('Command still pending')
         const invoke = async () => {
           const owner = { ...context, assertCurrent: check }
+          if (name === 'name') {
+            if (!ports.sessionName || !owner.target?.sessionPath || !owner.target.sessionId) return unavailable()
+            if (args.scope && !matchesSelection(owner.target, args.scope)) return unavailable()
+            const title = await ports.sessionName(argument, owner)
+            if (!argument) check()
+            return display(argument ? '已提交会话名称。' : title ?? '会话名称未知')
+          }
           if (name === 'import') {
             if (!ports.importSession || !argument) return unavailable()
             return display(await ports.importSession(argument, owner))
@@ -182,7 +182,7 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
         mutation = work
         try { return await work } finally { if (mutation === work) mutation = undefined }
       }
-      if (!['name', 'compact', 'export', 'model', 'thinking', 'login', 'logout', 'plan', 'yolo'].includes(parsed.name) && parsed.argument) return display('此命令无需参数；原草稿与附件保留。')
+      if (!['compact', 'export', 'model', 'thinking', 'login', 'logout', 'plan', 'yolo'].includes(parsed.name) && parsed.argument) return display('此命令无需参数；原草稿与附件保留。')
       const navigation = NAVIGATION[parsed.name]
       if (navigation) {
         if (parsed.name === 'plan' && !['', 'on', 'start', 'exit', 'off'].includes(parsed.argument.toLowerCase())) return display('用法：/plan start 或 /plan exit')
@@ -206,21 +206,18 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
       const lease = ports.captureExisting(context)
       if (!lease) return unavailable()
       lease.assertCurrent()
-      const target = context.target
-      if (!target || target.cwd !== lease.scope.cwd || target.sessionPath !== lease.scope.sessionPath
-        || target.sessionId !== lease.scope.sessionId || target.selectionRevision !== lease.scope.selectionRevision) return unavailable()
+      if (!matchesSelection(context.target, lease.scope)) return unavailable()
       if (parsed.name === 'status') return display(lease.statusText, lease.scope)
       // Every existing-runtime command, including reads, requires the exact scope
       // from a prior status reply. Composer routing obtains the same private scope.
       if (!args.scope || !sameNativeP4CommandScope(args.scope, lease.scope)) return unavailable()
-      const reading = parsed.name === 'session' || parsed.name === 'name' && !parsed.argument
+      const reading = parsed.name === 'session'
       if (!reading && mutation) throw new Error('Command still pending')
       const work = track(ports.executeDesktopCommand(args.rawSlash!, lease, { ...context, assertCurrent: check }))
       if (!reading) mutation = work
       try {
         const result = await work
-        if (parsed.name === 'session' || parsed.name === 'name' && !parsed.argument) check()
-        if (parsed.name === 'session') return { status: 'display', text: result }
+        if (reading) check()
         return display(result)
       }
       finally { if (mutation === work) mutation = undefined }

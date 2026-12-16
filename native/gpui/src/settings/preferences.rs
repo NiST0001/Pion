@@ -475,6 +475,10 @@ impl PreferencesPanel {
     fn enabled(&self) -> bool {
         self.preview_about.is_none() && self.scope.active && !self.state.busy() && self.reads.is_empty()
     }
+    fn rename_enabled(&self) -> bool {
+        self.preview_about.is_none() && self.scope.active
+            && self.scope.target.as_ref().is_some_and(|t| t.session_path.is_some() && t.session_id.is_some())
+    }
     fn session_enabled(&self) -> bool {
         self.enabled() && self.session.as_ref().is_some_and(Session::writable)
     }
@@ -504,10 +508,8 @@ impl PreferencesPanel {
         );
     }
     fn command(&mut self, name: String, cx: &mut Context<Self>) {
-        if !self.session_enabled() {
-            return;
-        }
-        cx.emit(PreferencesEvent::Command { name, scope: self.scope.clone() });
+        let enabled = if name.starts_with("/name ") { self.rename_enabled() } else { self.session_enabled() };
+        if enabled { cx.emit(PreferencesEvent::Command { name, scope: self.scope.clone() }); }
     }
     fn sync_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut values = [

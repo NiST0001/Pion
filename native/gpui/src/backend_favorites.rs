@@ -1,5 +1,5 @@
 //! One profile-wide favorite read. Only writes select a worktree.
-use std::{cell::Cell, path::Path, rc::Rc};
+use std::{cell::Cell, collections::VecDeque, path::Path, rc::Rc};
 use serde_json::{Value, json};
 use pion_native_dev::{agent_wire::{AgentMethod as Method, AgentMode}, read_only_owner::{OwnerEvent, OwnerState, ReadOnlyOwner}};
 use crate::sidebar::favorites::{FavoritePaths, FavoriteStatus as Status, FavoritesProjection};
@@ -9,6 +9,7 @@ pub(crate) struct Favorites {
     view: FavoritesProjection,
     writable_snapshot: Option<String>,
     flight: Option<(u64, Method, Step)>,
+    pending: VecDeque<(String, String, bool)>,
 }
 
 enum Step {
@@ -27,6 +28,7 @@ impl Favorites {
             if matches!(owner.state(), OwnerState::Closed | OwnerState::Failed | OwnerState::Closing) {
                 self.view.status = Status::Unavailable;
                 self.flight = None;
+                self.pending.clear();
             }
             return;
         }
@@ -36,6 +38,13 @@ impl Favorites {
     }
 
     pub fn set(&mut self, owner: &mut ReadOnlyOwner, tickets: &Cell<u64>, cwd: &str, path: &str, favorite: bool) -> bool {
+        // The previous ACK is visible before the next writable snapshot arrives.
+        // Carry explicit clicks across that read, then compare with the fresh paths.
+        if self.view.status == Status::Failed { self.load(owner, tickets); }
+        if self.flight.is_some() {
+            self.pending.push_back((cwd.into(), path.into(), favorite));
+            return true;
+        }
         if self.view.paths.contains(cwd, path) == favorite { return true; }
         let Some(snapshot) = self.writable_snapshot.take() else { return false; };
         let params = json!({"cwd":cwd, "sessionPath":path, "snapshotId":snapshot, "favorite":favorite});
@@ -53,6 +62,7 @@ impl Favorites {
     fn fail(&mut self) {
         self.view.status = Status::Failed;
         self.writable_snapshot = None;
+        self.pending.clear();
     }
 
     fn submit(&mut self, owner: &mut ReadOnlyOwner, tickets: &Cell<u64>, method: Method, params: Value, step: Step) {
@@ -134,6 +144,9 @@ impl Favorites {
             self.view.paths = Rc::new(paths);
             self.writable_snapshot = (owner.mode() == AgentMode::Interactive).then_some(id);
             self.view.status = Status::Ready;
+            while self.flight.is_none() && let Some((cwd, path, favorite)) = self.pending.pop_front() {
+                if !self.set(owner, tickets, &cwd, &path, favorite) { break; }
+            }
         } else {
             let params = json!({"kind":"favorite-paths", "snapshotId":id, "offset":offset, "limit":64});
             self.submit(owner, tickets, Method::DisplayCollections, params, Step::Page { id, total, offset, paths });

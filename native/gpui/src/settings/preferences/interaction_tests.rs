@@ -108,7 +108,21 @@ fn settings_headless_preferences_last_read_and_confirmed_write_navigation() {
             let mut failure = response(&read, 8, Value::Null);
             failure.result = Err("fixture failure".into());
             step!(|cx| panel.update(cx, |p, cx| { assert!(p.receive(&failure, cx)); }));
-            step!(|cx| assert!(panel.read(cx).pending.is_none()));
+            step!(|cx| panel.update(cx, |p, cx| {
+                assert!(p.pending.is_none() && !p.rename_enabled());
+                p.set_scope(BusinessScope { epoch: 8, selection: 2, active: true,
+                    target: Some(crate::conversation_state::ConversationTarget {
+                        cwd: "/work".into(), session_path: Some("/sessions/a.jsonl".into()), session_id: Some("a".into()),
+                    }) }, cx);
+                p.set_page(PreferencesPage::Session, cx);
+                assert!(p.rename_enabled() && !p.session_enabled());
+            }));
+            let session = requests.borrow().last().unwrap().clone();
+            step!(|cx| panel.update(cx, |p, cx| {
+                assert_eq!(session.params["operation"], "session.read");
+                p.receive(&response(&session, 8, json!({"active":false,"sessionName":"标题"})), cx);
+                assert!(p.rename_enabled() && !p.session_enabled());
+            }));
             step!(|cx| AnyWindowHandle::from(win).update(cx, |_, window, cx| window.draw(cx).clear(cx)).unwrap());
             step!(|cx| cx.quit());
         }).detach();

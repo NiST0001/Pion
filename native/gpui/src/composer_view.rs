@@ -557,7 +557,7 @@ impl ComposerView {
             let Some((route, selection)) = self.backend_media_scope() else { return; };
             Some((epoch, route.to_owned(), selection, self.editor.receipt(cx)))
         } else { None };
-        let Some(id) = self.picker.borrow_mut().start(cx) else { return; };
+        let Some(id) = self.picker.borrow_mut().start(crate::system::file_picker::Mode::Files, window) else { return; };
         self.slash.dismiss();
         let session = if backend_capture.is_none() {
             self.picker_route = self.route.clone().map(|route| (route, id));

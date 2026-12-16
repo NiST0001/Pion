@@ -104,17 +104,24 @@ describe('native P4 command route', () => {
     await expect(createNativeP4DesktopCommandExecutor(bridge)('/export published.jsonl', x.lease, x.context))
       .resolves.toBe('/project/published.jsonl')
   })
-  it('checks rename before mutation with its one owned control and accepts the resulting revision change', async () => {
+  it('routes /name through the saved selection without a runtime or idle probe', async () => {
     const x = setup()
-    const bridge = { withSessionOperation: async <T>(work: () => T | Promise<T>) => work(),
-      renameSession: async (_name: string, _path: string, intent: { beforeMutation(): void; committed(): void }) => {
-        intent.beforeMutation()
-        x.lease.assertCurrent = () => { throw new Error('Old revision retired by successful rename') }
-        intent.committed()
-      } } as unknown as NativeP4CommandBridge
-    await expect(createNativeP4DesktopCommandExecutor(bridge)('/name renamed', x.lease, x.context)).resolves.toBe('已提交会话名称。')
-    expect(x.lease.assertIdle).toHaveBeenNthCalledWith(1)
-    expect(x.lease.assertIdle).toHaveBeenNthCalledWith(2, true)
+    const sessionName = vi.fn(async (name: string) => name || '原标题')
+    const ports = { captureExisting: x.captureExisting, executeDesktopCommand: x.executeDesktopCommand,
+      prepareExisting: vi.fn(), sessionName }
+    const domain = createNativeP4CommandsDomain(ports)
+    const send = (raw: string) => executeNativeP4ComposerCommand(ports, domain, raw, x.context)
+    await expect(send('/name')).resolves.toMatchObject({ text: '原标题' })
+    await expect(send('/name renamed')).resolves.toMatchObject({ text: '已提交会话名称。' })
+    expect(sessionName).toHaveBeenLastCalledWith('renamed', expect.objectContaining({ target: x.context.target }))
+    await expect(domain.execute('execute', { rawSlash: '/name', scope: { ...scope, leafId: 'older' } }, x.context))
+      .resolves.toMatchObject({ text: '原标题' })
+    await expect(domain.execute('execute', { rawSlash: '/name stale', scope: { ...scope, sessionId: 'other' } }, x.context))
+      .resolves.toMatchObject({ status: 'unavailable' })
+    expect(sessionName).toHaveBeenCalledTimes(3)
+    expect(ports.captureExisting).not.toHaveBeenCalled()
+    expect(ports.prepareExisting).not.toHaveBeenCalled()
+    expect(x.executeDesktopCommand).not.toHaveBeenCalled()
   })
   it('forwards the live context guard to compact before mutation without post-leaf self-rejection', async () => {
     const x = setup()

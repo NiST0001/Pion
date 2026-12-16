@@ -294,11 +294,15 @@ pub(crate) fn sidebar_overlay<F: FnOnce(Bounds<Pixels>) -> Bounds<Pixels> + 'sta
 fn picker_glass(window: &Window, plate: AnyElement) -> PickerGlass {
     // UniformList creates its rows during deferred prepaint, after the
     // collector's layout scope. Carry the same lease as the plate.
+    PickerGlass { plate, option: picker_option(window) }
+}
+
+pub(crate) fn picker_option(window: &Window) -> Rc<dyn Fn(f32, f32) -> AnyElement> {
     let lease = current(window);
-    PickerGlass { plate, option: Rc::new(move |radius, lift| {
+    Rc::new(move |radius, lift| {
         Surface { level: SurfaceLevel::PopupRaised, radius, lift, composer: false, material: Some(GlassPose::picker) }
             .layer(lease.clone(), std::convert::identity).into_any_element()
-    }) }
+    })
 }
 
 pub(crate) fn menu_item(radius: f32, lift: f32) -> impl IntoElement + use<> {

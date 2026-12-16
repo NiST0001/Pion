@@ -217,7 +217,7 @@ impl Command {
         self.review().is_some() || matches!(self, Self::Name(Some(_)) | Self::Export(_) | Self::Compact(_))
     }
 
-    fn needs_idle_saved_session(&self) -> bool {
+    fn needs_saved_selection(&self) -> bool {
         matches!(self, Self::Fork | Self::Name(_) | Self::Session | Self::Copy | Self::Export(_) | Self::Compact(_))
     }
 }
@@ -268,7 +268,7 @@ struct Flight {
 #[derive(Clone, Copy)]
 pub struct CommandAdmission<'a> {
     pub selection: &'a Selection,
-    pub idle_saved_session: bool,
+    pub saved_selection_current: bool,
     pub trusted: bool,
     pub confirmed: bool,
     pub view: (gpui::WindowId, gpui::EntityId),
@@ -349,7 +349,7 @@ impl BackendCommands {
         if selection.route.is_empty() || !(1..=SAFE_INTEGER).contains(&selection.revision)
             || !target.valid() || !Path::new(&target.cwd).is_absolute()
             || target.session_path.as_deref().is_some_and(|p| !Path::new(p).is_absolute())
-            || (command.needs_idle_saved_session() && (!admission.idle_saved_session || target.session_path.is_none()))
+            || (command.needs_saved_selection() && (!admission.saved_selection_current || target.session_path.is_none()))
             || (matches!(command, Command::Compact(_)) && !admission.trusted) {
             return unavailable;
         }
@@ -392,29 +392,29 @@ impl BackendCommands {
 
     /// Forward only this owner's events in order, including after UI retirement.
     /// `current` also fences original editor revision, IME and window ownership.
-    /// `idle_saved_session` is rechecked before the second phase of Copy.
+    /// `saved_selection_current` is rechecked before the second phase of Copy.
     #[cfg(test)]
-    pub fn owner_event(&mut self, event: &OwnerEvent, current: Option<&Selection>, idle_saved_session: bool,
+    pub fn owner_event(&mut self, event: &OwnerEvent, current: Option<&Selection>, saved_selection_current: bool,
         cx: &mut gpui::App) -> Option<CommandOutcome> {
-        self.owner_event_with(event, current, idle_saved_session, |state, value, current| state.apply(value, current, cx))
+        self.owner_event_with(event, current, saved_selection_current, |state, value, current| state.apply(value, current, cx))
     }
 
     /// Route a captured root command independently of other source intents.
     pub fn owner_event_for(&mut self, ticket: u64, event: &OwnerEvent, current: Option<&Selection>,
-        idle_saved_session: bool, cx: &mut gpui::App,
+        saved_selection_current: bool, cx: &mut gpui::App,
     ) -> Option<CommandOutcome> {
-        self.owner_event_for_with(Some(ticket), event, current, idle_saved_session,
+        self.owner_event_for_with(Some(ticket), event, current, saved_selection_current,
             |state, value, current| state.apply(value, current, cx))
     }
 
     #[cfg(test)]
-    fn owner_event_with(&mut self, event: &OwnerEvent, current: Option<&Selection>, idle_saved_session: bool,
+    fn owner_event_with(&mut self, event: &OwnerEvent, current: Option<&Selection>, saved_selection_current: bool,
         apply: impl FnMut(&mut NativeClipboard, &Value, Option<&ClipboardRequestContext>) -> Result<Value, &'static str>,
     ) -> Option<CommandOutcome> {
-        self.owner_event_for_with(None, event, current, idle_saved_session, apply)
+        self.owner_event_for_with(None, event, current, saved_selection_current, apply)
     }
 
-    fn owner_event_for_with(&mut self, ticket: Option<u64>, event: &OwnerEvent, current: Option<&Selection>, idle_saved_session: bool,
+    fn owner_event_for_with(&mut self, ticket: Option<u64>, event: &OwnerEvent, current: Option<&Selection>, saved_selection_current: bool,
         mut apply: impl FnMut(&mut NativeClipboard, &Value, Option<&ClipboardRequestContext>) -> Result<Value, &'static str>,
     ) -> Option<CommandOutcome> {
         let mut outcome = None;
@@ -427,13 +427,13 @@ impl BackendCommands {
                 flight.retired = true;
                 if let Some(copy) = &mut flight.copy { copy.state.retire_intent(); }
             }
-            let result = self.flight_event(flight, event, idle_saved_session, &mut apply);
+            let result = self.flight_event(flight, event, saved_selection_current, &mut apply);
             if outcome.is_none() { outcome = result; }
         }
         outcome
     }
 
-    fn flight_event(&mut self, mut flight: Flight, event: &OwnerEvent, idle_saved_session: bool,
+    fn flight_event(&mut self, mut flight: Flight, event: &OwnerEvent, saved_selection_current: bool,
         apply: &mut impl FnMut(&mut NativeClipboard, &Value, Option<&ClipboardRequestContext>) -> Result<Value, &'static str>,
     ) -> Option<CommandOutcome> {
         let epoch = self.epoch;
@@ -469,7 +469,7 @@ impl BackendCommands {
             if matches_response(flight.ticket, AgentMethod::BusinessRequest) {
                 if flight.retired { return None; }
                 let OwnerEvent::Response(r) = event else { unreachable!() };
-                if !idle_saved_session || !r.result.as_ref().is_ok_and(|v| prepared_copy(&flight, v)) {
+                if !saved_selection_current || !r.result.as_ref().is_ok_and(|v| prepared_copy(&flight, v)) {
                     return Some(CommandOutcome::Unavailable);
                 }
                 if self.send_copy(&mut flight).is_none() { return Some(CommandOutcome::NotSent); }
@@ -488,7 +488,7 @@ impl BackendCommands {
                     // Reserve a distinct ticket before touching the interface.
                     if let Some(ticket) = next_ticket(&self.tickets) {
                         let ready = self.owner.borrow().state() == OwnerState::Ready;
-                        let current = (!flight.retired && ready && idle_saved_session).then_some(&copy.context);
+                        let current = (!flight.retired && ready && saved_selection_current).then_some(&copy.context);
                         if let Ok(ack) = apply(&mut copy.state, value, current) {
                             let submitted = ack["outcome"] == "interface-submitted";
                             copy.ack = Some(if self.owner.borrow_mut().request(AgentMethod::ClipboardAck, ack, ticket).is_ok() {
@@ -511,7 +511,7 @@ impl BackendCommands {
                 let OwnerEvent::Response(r) = event else { unreachable!() };
                 let result = r.result.as_ref().ok().and_then(|v| project(&flight.command, &flight.selection, v))
                     .unwrap_or(CommandOutcome::Unknown);
-                flight.result = Some(if matches!(&result, CommandOutcome::Session(_)) && !idle_saved_session {
+                flight.result = Some(if matches!(&result, CommandOutcome::Session(_)) && !saved_selection_current {
                     CommandOutcome::Unavailable
                 } else { result });
             } else if rejected(flight.ticket) { flight.result = Some(CommandOutcome::NotSent); }
@@ -856,7 +856,7 @@ mod tests {
     fn command_reading_requires_the_exact_metadata_only_receipt() {
         let selection = selection();
         let command = Command::parse("/hotkeys").unwrap().unwrap();
-        assert!(!command.needs_idle_saved_session());
+        assert!(!command.needs_saved_selection());
         assert!(Command::parse("/hotkeys extra").is_err());
         let mut value = projected(&selection, json!({ "status": "display", "text": "ready", "navigation": {
             "kind": "hotkeys", "target": selection.target.wire(3), "ownerId": 1, "intentRevision": 3,
@@ -872,7 +872,7 @@ mod tests {
     #[test]
     fn debug_requires_its_own_response_and_projects_only_scoped_categories() {
         let selection = selection();
-        assert!(!Command::parse("/debug").unwrap().unwrap().needs_idle_saved_session());
+        assert!(!Command::parse("/debug").unwrap().unwrap().needs_saved_selection());
         assert!(Command::parse("/debug extra").is_err());
         let mut value = json!({"target":selection.target.wire(3), "domain":"commands", "operation":"diagnostics",
             "intentRevision":20, "payload":{"activity":"idle", "recent":[], "runtime":{"status":"running",

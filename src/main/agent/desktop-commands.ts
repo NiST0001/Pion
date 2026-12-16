@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { resolveModelScopeWithDiagnostics, type AgentSession } from '@earendil-works/pi-coding-agent'
 import { messageText, type WireMessage } from '../../shared/types'
-import { sessionMode } from './wire'
+import { sessionForkPoints, sessionMode } from './wire'
 import { promptPreview } from './utils'
 import { isDesktopInspection } from '../../shared/slash-commands'
 import { isGeneratedImageOnBranch } from './generated-image-bridge-receipt'
@@ -94,11 +94,7 @@ export async function runDesktopCommand(session: AgentSession | undefined, reque
   if (name === 'image-on-branch') {
     return request.binding && isGeneratedImageOnBranch(manager.getBranch(), request.binding) ? 'present' : 'absent'
   }
-  if (name === 'fork-points') {
-    const points = manager.getBranch().flatMap(entry => entry.type === 'message' && entry.message.role === 'user'
-      ? [{ entryId: entry.id, preview: messageText(entry.message as unknown as WireMessage) }] : [])
-    return JSON.stringify({ leafId: leaf, points })
-  }
+  if (name === 'fork-points') return JSON.stringify(sessionForkPoints(manager.getBranch(), leaf))
   if (leaf !== request.leafId) throw new Error('Desktop session changed')
   if (name === 'rewind-entry' || name === 'rewind-mode') {
     const branch = manager.getBranch()

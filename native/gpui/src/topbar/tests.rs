@@ -274,7 +274,7 @@ fn split_and_close_keep_the_full_tab_strip_and_shortcuts() {
                 // 16 px inset plus the radius of the 3 px round cap.
                 assert!((state.lights[0].center[0] - split.slots[slot].left().as_f32() - 17.5).abs() < 0.1);
             }
-            assert_eq!(dock.close_pane(id), Some(TabId::Chat));
+            assert_eq!(dock.close_pane(1, id), Some(TabId::Chat));
             assert_eq!(layout(window, cx).slots, split.slots);
 
             tabs.update(cx, |v, cx| {

@@ -24,6 +24,12 @@ export function sessionMode(entries: readonly SessionEntry[], end = entries.leng
   return 'build'
 }
 
+export function sessionForkPoints(branch: readonly SessionEntry[], leafId: string | null) {
+  const points = branch.flatMap(entry => entry.type === 'message' && entry.message.role === 'user'
+    ? [{ entryId: entry.id, preview: messageText(entry.message as unknown as WireMessage) }] : [])
+  return { leafId, points }
+}
+
 /** Physical JSONL order contains abandoned branches; UI paging follows only ancestry. */
 export function sessionBranch(entries: SessionEntry[], leafId: string | null): SessionEntry[] {
   const byId = new Map(entries.map((entry) => [entry.id, entry]))

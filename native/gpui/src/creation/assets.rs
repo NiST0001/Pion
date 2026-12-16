@@ -7,8 +7,42 @@ use std::{collections::BTreeSet, path::PathBuf};
 mod references;
 mod proxies;
 mod transfer;
+mod menu;
+pub(super) use menu::Menu;
 
-const RELINK: &str = "asset-relink";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edit { Name, Folder, Tags, Relink }
+
+impl Edit {
+    const ALL: [Self; 4] = [Self::Name, Self::Folder, Self::Tags, Self::Relink];
+
+    fn labels(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Name => ("name", "名称", "重命名"),
+            Self::Folder => ("folder", "目录 · 留空移回根目录", "移动"),
+            Self::Tags => ("tags", "标签 · 用逗号分隔，留空清除", "替换标签"),
+            Self::Relink => ("asset-relink", "新文件的完整路径", "重新链接"),
+        }
+    }
+
+    fn batch(self) -> bool { matches!(self, Self::Folder | Self::Tags) }
+
+    fn initial(self, asset: &Value) -> String {
+        match self {
+            Self::Tags => tags(asset).collect::<Vec<_>>().join("，"),
+            Self::Relink => String::new(),
+            _ => label(&asset[self.labels().0]).to_owned(),
+        }
+    }
+
+    fn request(self, ids: &[String], value: &str) -> (&'static str, Value) {
+        if self == Self::Relink { return ("assets.relink", json!({"id":ids[0], "path":value})); }
+        let value = if self == Self::Tags {
+            json!(value.split([',', '，', '、']).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+        } else { json!(value.trim()) };
+        ("assets.update", json!({"ids":ids, (self.labels().0):value}))
+    }
+}
 
 fn tags(asset: &Value) -> impl Iterator<Item = &str> {
     rows(&asset["tags"]).iter().map(label)
@@ -125,7 +159,8 @@ impl CreationPanel {
         if !peaks.is_empty() {
             preview = preview.child(waveform(peaks, ink, if has_cover { 22. } else { 64. }));
         }
-        let button = style::selection_card(Button::new(key.clone()).disabled(!self.ready())
+        let focus = window.use_keyed_state((key.clone(), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let button = style::selection_card(Button::new(key.clone()).track_focus(&focus).disabled(!self.ready())
             .when(self.ready(), |b| b.cursor_pointer()).focus_visible(|s| s.underline())
             .accessibility_label(hint.clone()).tooltip(move |_, cx| cx.new(|_| StatusHint(hint.clone(), forced)).into()), selected, p)
             .overflow_hidden().text_left().child(preview)
@@ -134,12 +169,16 @@ impl CreationPanel {
             .children([info, location].into_iter().map(|text| div().w_full().truncate().text_size(px(14.))
                 .line_height(px(20.)).text_color(rgb(p.colors().muted)).child(text)));
         let target = id.clone();
+        let trigger = focus.clone();
+        let keyboard = id.clone();
         style::selection_feedback(button, key, self.wire.scope().epoch, self.ready(), 15., p, window, cx)
-            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                if !this.ready() { return; }
-                this.target_asset(&target);
-                this.open_transfer(json!({"assetIds": this.selected_assets()}), window, cx);
-                cx.stop_propagation();
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                this.open_asset_menu(&target, &trigger, event.position, false, window, cx);
+            }))
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "f2" && !event.is_held && event.keystroke.modifiers == Default::default() {
+                    this.open_asset_menu(&keyboard, &focus, slot.center(), true, window, cx);
+                }
             }))
             .on_click(cx.listener(move |this, event, _, cx| {
                 if !this.ready() || !primary_activation(event) { return; }
@@ -163,36 +202,26 @@ impl CreationPanel {
 
     fn reset_asset_editor(&mut self) {
         self.close_transfer();
+        self.close_asset_menu();
         self.form["assetPanel"] = Value::Null;
-        for key in ["name", "folder", "tags", RELINK] { self.fields.remove(key); }
+        self.form["assetReference"] = Value::Null;
+        for edit in Edit::ALL { self.fields.remove(edit.labels().0); }
     }
 
     fn asset_editor(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let single = rows(&self.data["project"]["assets"]).iter().find(|a| ids.len() == 1 && a["id"] == ids[0]);
-        let initial = single.map(|a| [label(&a["name"]).to_owned(), label(&a["folder"]).to_owned(), tags(a).collect::<Vec<_>>().join("，")]).unwrap_or_default();
+        let single = if let [id] = ids { studio::find(&self.data["project"]["assets"], id) } else { None };
+        let values = Edit::ALL.map(|edit| (edit, single.map(|asset| edit.initial(asset)).unwrap_or_default()));
         let mut editor = style::settings_card(&format!("整理所选 · {} 项", ids.len()), "", self.palette, cx);
-        for ((key, title, action), initial) in [("name", "名称", "重命名"), ("folder", "目录 · 留空移回根目录", "移动"),
-            ("tags", "标签 · 用逗号分隔，留空清除", "替换标签")].into_iter().zip(initial) {
-            if key == "name" && ids.len() != 1 { continue; }
+        for (edit, initial) in values {
+            if !edit.batch() && ids.len() != 1 { continue; }
+            let (key, title, action) = edit.labels();
             let ids = ids.to_vec();
-            editor = editor.child(style::actions().items_end()
-                .child(self.field(key, title, &initial, window, cx).flex_1())
-                .child(self.action(format!("update-asset-{key}"), action, window, cx, move |this, cx| {
-                    let value = this.value(key, cx);
-                    let mut patch = json!({"ids": ids});
-                    patch[key] = if key == "tags" {
-                        json!(value.split([',', '，', '、']).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>())
-                    } else { json!(value.trim()) };
-                    this.send("assets.update", patch, cx);
-                })));
-        }
-        if let [id] = ids {
-            let id = id.clone();
-            editor = editor.child(style::actions().items_end().child(self.field(RELINK, "新文件的完整路径", "", window, cx).flex_1())
-                .child(self.path_button(Choose::File(RELINK), window, cx))
-                .child(self.action("relink-asset", "重新链接", window, cx, move |this, cx| {
-                    this.send("assets.relink", json!({"id": id, "path": this.value(RELINK, cx)}), cx);
-                })));
+            let mut line = style::actions().items_end().child(self.field(key, title, &initial, window, cx).flex_1());
+            if edit == Edit::Relink { line = line.child(self.path_button(Choose::File(key), window, cx)); }
+            editor = editor.child(line.child(self.action(format!("update-asset-{key}"), action, window, cx, move |this, cx| {
+                let (op, args) = edit.request(&ids, &this.value(key, cx));
+                this.send(op, args, cx);
+            })));
         }
         editor
     }
@@ -257,8 +286,8 @@ impl CreationPanel {
                 this.reset_asset_editor();
             }));
             for (key, title) in [("edit", "整理"), ("references", "查看引用")] {
-                if key == "references" && selected.len() != 1 { continue; }
                 let active = self.form["assetPanel"] == key;
+                if key == "references" && selected.len() != 1 && !active { continue; }
                 actions = actions.child(self.action(format!("{key}-assets"), title, window, cx, move |this, _| {
                     this.reset_asset_editor();
                     if !active { this.form["assetPanel"] = json!(key); }
@@ -269,11 +298,13 @@ impl CreationPanel {
         page = page.child(tools.child(actions)).child(self.proxy_controls(&selected, window, cx));
         let detail = if self.form["assetPanel"] == "edit" && !selected.is_empty() {
             Some((0, self.asset_editor(&selected, window, cx)))
-        } else if self.form["assetPanel"] == "references" && let [id] = selected.as_slice() {
+        } else if self.form["assetPanel"] == "references"
+            && let Some(id) = self.form["assetReference"].as_str().or_else(|| selected.first().map(String::as_str)) {
             Some((1, self.asset_references(id, window, cx)))
         } else { None };
         page = page.children(motion::drawer("asset-details", detail, self.palette, window, cx));
         let owner = cx.weak_entity();
+        page = page.children(self.asset_popup(selected.len(), window, cx));
         page.child(RowBand::squares(visible.len(), 204., 12., move |range, grid, window, cx| {
             owner.update(cx, |view, cx| {
                 range.map(|i| view.asset_card(&view.data["project"]["assets"][visible[i]],

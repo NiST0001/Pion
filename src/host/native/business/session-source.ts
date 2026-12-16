@@ -64,11 +64,12 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
 } {
   let retired = false
   let pending: Promise<unknown> | undefined
+  const reads = new Set<Promise<unknown>>()
   const journal: NativeP4SessionSourceFact[] = []
   const effects = new Map<string, { effect: NativeP4SessionRetainedEffect; guard(): void; ready: boolean; taking: boolean;
     selectionEpoch: number; selectionIntent: number; takenTarget?: NativeConversationTarget }>()
   const capture = (context: NativeBusinessContext, assertCurrent: () => void) => {
-    if (retired || pending) throw new Error('Native session source closed or pending')
+    if (retired) throw new Error('Native session source closed')
     context.assertCurrent()
     assertCurrent()
     const receipt = ports.currentSelection()
@@ -99,28 +100,25 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
     void work.then(() => { if (pending === work) pending = undefined }, () => { if (pending === work) pending = undefined })
     return work
   }
+  const saved = ['rename', 'copy', 'fork'] as const
   const mutations: readonly NativeP4SessionMutation[] = Object.freeze([
-    'rename', 'copy', 'fork', 'revert', 'delete', ...(ports.validateDestination ? ['migrate' as const] : [])
+    ...saved, 'revert', 'delete', ...(ports.validateDestination ? ['migrate' as const] : [])
   ])
   return {
     mutations,
     availableMutations(context, assertCurrent) {
-      try { return capture(context, assertCurrent).bridge.renameOnly ? ['rename'] : mutations }
+      try { return capture(context, assertCurrent).bridge.noActiveWriter ? saved : mutations }
       catch { context.assertCurrent(); assertCurrent(); return [] }
     },
     forkPoints(context, assertCurrent) {
       const lease = capture(context, assertCurrent)
-      return track(Promise.resolve().then(async () => {
-        lease.guard()
-        const points = await lease.bridge.forkPoints()
-        lease.guard()
-        return points
-      }))
+      const read = lease.bridge.forkPoints().then(points => { lease.guard(); return points })
+      reads.add(read)
+      return read.finally(() => { reads.delete(read) })
     },
     capture(operation, args, context, assertCurrent) {
       if (operation === 'revert' || !mutations.includes(operation) || args.confirmed !== true
-        || (operation === 'rename' && (typeof args.name !== 'string' || !args.name.trim()
-))
+        || (operation === 'rename' && (typeof args.name !== 'string' || !args.name.trim()))
         || (operation === 'fork' && !args.entryId)
         || (operation === 'migrate' && (!ports.validateDestination || !args.destinationCwd))) throw new Error('Native session mutation unavailable')
       const lease = capture(context, assertCurrent)
@@ -293,7 +291,7 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
     retire() { retired = true },
     async shutdown() {
       retired = true
-      await pending?.then(() => undefined, () => undefined)
+      await Promise.allSettled([...reads, pending])
     }
   }
 }

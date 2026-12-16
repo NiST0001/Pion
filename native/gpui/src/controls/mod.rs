@@ -18,6 +18,22 @@ pub use pion_native_dev::scroll::{SmoothScrollHandle, precise_scroll, wheel_boun
 use crate::theme::NativePalette;
 use gpui::{Div, Rgba, div, prelude::*, px, relative, rgb};
 
+use std::time::Duration;
+
+// The Linux headless platform always reports a hidden, inactive window.
+#[cfg(test)]
+pub(crate) struct TestForeground;
+#[cfg(test)]
+impl gpui::Global for TestForeground {}
+
+pub(crate) fn motion_timing(ms: u64, palette: NativePalette, window: &gpui::Window, cx: &gpui::App) -> gpui_base::motion::Transition {
+    let foreground = window.is_visible() && window.is_window_active();
+    #[cfg(test)]
+    let foreground = foreground || cx.has_global::<TestForeground>();
+    let live = foreground && palette != NativePalette::Contrast && !cx.reduce_motion() && !cx.has_active_drag();
+    gpui_base::motion::Transition::new(if live { Duration::from_millis(ms) } else { Duration::ZERO })
+}
+
 // GPUI's hover callback needs an entity; the popup itself is the shared Tooltip.
 pub(crate) struct StatusHint(pub gpui::SharedString, pub bool);
 impl gpui::Render for StatusHint {

@@ -1267,8 +1267,8 @@ fn message_body(index: usize, role: MessageBodyRole, body: impl IntoElement, fra
 fn status_copy(state: &Status, sample: Sample) -> (&'static str, bool, &'static str) {
     if let Some(phase) = state.picker_projection() {
         let (source, detail) = match phase {
-            PickerPhase::Waiting => ("正在选择附件", "等待系统文件选择器返回。"),
-            PickerPhase::Unconfirmed => ("附件结果待确认", "系统文件选择器的结果尚未确认。"),
+            PickerPhase::Waiting => ("正在选择附件", "请在 Oneiron 文件选择器中选择文件。"),
+            PickerPhase::Unconfirmed => ("附件结果待确认", "文件选择结果尚未确认。"),
             PickerPhase::Selected => ("已选择附件", "附件仅保留在本地，发送已停用。"),
             PickerPhase::Cancelled => ("已取消选择", "本次文件选择已取消。"),
         };

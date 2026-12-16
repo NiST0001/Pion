@@ -1,15 +1,18 @@
 use super::*;
 use crate::controls::{StatusHint, primary_activation};
 use gpui::FontWeight;
-use gpui_base::input::InputEvent;
 use pion_native_dev::row_band::{RowBand, RowGrid};
 use std::cmp::Reverse;
 
 mod editor;
+mod manager;
 use editor::START;
 
+const FILM_RATIO: f32 = 21. / 9.;
+const FILM_HEIGHT: f32 = 240.;
+const HEADER_HEIGHT: f32 = 50.;
+
 const GALLERIES: &[(&str, &str, CreationPage)] = &[
-    ("video", "最近视频", CreationPage::Video),
     ("image", "图片画廊", CreationPage::Images),
     ("entity", "最近实体", CreationPage::Entities),
 ];
@@ -20,8 +23,16 @@ struct ProjectList {
     has_recent: bool,
 }
 
+fn opened_at(entry: &Value) -> u64 { entry["openedAt"].as_u64().unwrap_or_default() }
+
+// Match the picker's stable order, including ties. A zero timestamp means "从最近移除".
+pub(super) fn recent_project(entries: &[Value]) -> Option<&str> {
+    let entry = entries.iter().min_by_key(|entry| Reverse(opened_at(entry)))?;
+    entry["id"].as_str().filter(|_| opened_at(entry) > 0)
+}
+
 fn project_list(entries: &[Value], all: bool, limit: usize, query: &str) -> ProjectList {
-    let opened = |i: usize| entries[i]["openedAt"].as_u64().unwrap_or_default();
+    let opened = |i: usize| opened_at(&entries[i]);
     let has_recent = limit > 0 && (0..entries.len()).any(|i| opened(i) > 0);
     let all = all || !has_recent || !query.is_empty();
     let mut indices: Vec<_> = (0..entries.len()).filter(|&i| {
@@ -31,7 +42,6 @@ fn project_list(entries: &[Value], all: bool, limit: usize, query: &str) -> Proj
     if all {
         indices.sort_by_cached_key(|&i| (label(&entries[i]["name"]).to_lowercase(), label(&entries[i]["file"])));
     } else {
-        // The registry places the most recent open first, including same-millisecond ties.
         indices.sort_by_key(|&i| Reverse(opened(i)));
         indices.truncate(limit);
     }
@@ -70,98 +80,77 @@ impl CreationPanel {
         let p = self.palette;
         let mut page = div().w_full().min_w_0().flex().flex_col().gap_4();
         let Some(entries) = self.data["entries"].as_array() else { return page; };
-        if self.form["homeAction"].is_string() || self.form["homeProject"].is_string() {
-            return page.child(self.project_editor(window, cx));
-        }
         let empty = entries.is_empty();
-        let expanded = self.form["projectsOpen"].as_bool().unwrap_or(rows(&self.data["recent"]).is_empty());
         let mut actions = style::actions();
         if !empty {
-            actions = actions.child(self.action("home-projects", "打开工程", window, cx, move |this, _| {
-                this.form["projectsOpen"] = json!(!expanded);
-            }).selected(expanded).when(expanded, |b| b.underline()));
+            actions = actions.child(self.action("home-projects", "打开工程", window, cx, |this, _| {
+                this.form["projectsOpen"] = json!(true);
+            }));
         }
         for &(op, title) in START {
             actions = actions.child(self.action(format!("home-{op}"), title, window, cx, move |this, _| {
                 this.edit_project(None, Some(op));
             }).when(op == "create", |b| b.text_color(rgb(p.selection_ink()))));
         }
+        let projects = Rc::new(project_labels(entries));
+        let limit = self.settings["recentLimit"].as_u64().map_or(entries.len(), |n| n as usize);
         if empty {
-            return page.child(style::settings_surface(p, cx).items_center().py(px(52.)).gap_4()
+            page = page.child(style::settings_surface(p, cx).items_center().py(px(52.)).gap_4()
                 .child(div().text_size(px(16.)).text_color(rgb(p.selection_ink())).child("Oneiron  /  创作"))
                 .child(div().text_size(px(30.)).font_weight(FontWeight::SEMIBOLD).child("从第一个工程开始"))
                 .child(style::settings_hint("把角色、画面和分镜保存在同一个本机工程里。", p))
                 .child(actions.justify_center()));
+            return page.children(self.project_overlay(projects, limit, window, cx));
         }
-        let projects = Rc::new(project_labels(entries));
         page = page.child(style::settings_header("我的工程", "", p).child(actions));
-        if expanded { page = page.child(self.project_picker(projects.clone(), window, cx)); }
+        let films = gallery_indices(rows(&self.data["recent"]), "video");
+        let recent = project_list(entries, false, limit, "");
+        if !films.is_empty() || recent.has_recent {
+            let mut shelf = div().w_full().min_w_0().flex().flex_wrap().items_start().gap_4();
+            if !films.is_empty() {
+                shelf = shelf.child(self.home_gallery("最近视频", CreationPage::Video, films, projects.clone(), window, cx)
+                    .w(px(FILM_HEIGHT * FILM_RATIO)).max_w_full().flex_none());
+            } else { shelf = shelf.max_w(px(FILM_HEIGHT * FILM_RATIO)); }
+            if recent.has_recent {
+                shelf = shelf.child(div().w(px(380.)).min_w_0().max_w_full().flex_grow(1.).flex().flex_col().gap_2()
+                    .child(style::settings_row("最近项目", "", p).min_h(px(HEADER_HEIGHT)))
+                    .child(self.recent_rows(recent.indices, projects.clone(), cx)));
+            }
+            page = page.child(shelf);
+        }
         for &(kind, title, target) in GALLERIES {
             let items = gallery_indices(rows(&self.data["recent"]), kind);
             if !items.is_empty() { page = page.child(self.home_gallery(title, target, items, projects.clone(), window, cx)); }
         }
-        page
+        page.children(self.project_overlay(projects, limit, window, cx))
     }
 
-    fn project_picker(&mut self, projects: Rc<BTreeMap<String, ProjectLabel>>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn recent_rows(&self, indices: Vec<usize>, projects: Rc<BTreeMap<String, ProjectLabel>>,
+        cx: &Context<Self>) -> gpui::Stateful<Div> {
         let p = self.palette;
-        let search = self.fields.entry("homeQuery".into()).or_insert_with(|| {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索全部工程 · 名称、路径或 ID"));
-            cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) { cx.notify(); }
-                if matches!(event, InputEvent::PressEnter { shift: false, secondary: false }) && this.ready()
-                    && !this.settings_composing(window, cx) {
-                    let query = input.read(cx).value().trim().to_lowercase();
-                    let entries = rows(&this.data["entries"]);
-                    if !query.is_empty() && let [i] = project_list(entries, true, 0, &query).indices.as_slice() {
-                        let id = label(&entries[*i]["id"]).to_owned();
-                        this.open_project(&id, CreationPage::Assets, "", cx);
-                    }
-                }
-            }).detach();
-            input
-        }).clone();
-        let query = search.read(cx).value().trim().to_lowercase();
-        let entries = rows(&self.data["entries"]);
-        let limit = self.settings["recentLimit"].as_u64().map_or(entries.len(), |n| n as usize);
-        let ProjectList { indices, all, has_recent } = project_list(entries, self.form["homeAll"] == true, limit, &query);
-        let mut bar = style::actions().child(div().min_w_0().w(px(280.)).flex_grow(1.).child(style::input(&search, p, cx)));
-        for (value, title) in [(false, "最近打开"), (true, "全部工程")] {
-            if !value && !has_recent { continue; }
-            bar = bar.child(self.action(format!("home-all-{value}"), title, window, cx, move |this, _| {
-                this.form["homeAll"] = json!(value);
-                if !value { this.fields.remove("homeQuery"); }
-            }).selected(all == value).when(all == value, |b| b.underline().text_color(rgb(p.selection_ink()))));
-        }
-        let body = div().w_full().flex().flex_col().gap_2().child(bar);
-        if indices.is_empty() { return body.child(style::settings_hint("没有匹配的工程。", p)); }
         let owner = cx.weak_entity();
-        body.child(RowBand::new(indices.len(), 76., 8., move |visible, _, window, cx| {
+        let band = RowBand::new(indices.len(), 54., 8., move |visible, _, window, cx| {
             owner.update(cx, |view, cx| {
                 let entries = rows(&view.data["entries"]);
                 indices[visible].iter().map(|&i| {
-                    let entry = &entries[i];
-                    let id = label(&entry["id"]).to_owned();
-                    let ProjectLabel { title: name, file } = &projects[&id];
+                    let id = label(&entries[i]["id"]);
+                    let ProjectLabel { title, file } = &projects[id];
                     let current = view.data["project"]["id"] == id;
-                    let card = view.open_card(&id, CreationPage::Assets, "", format!("打开工程 {name} · {file}\n{id}"), window, cx)
-                        .child(div().w_full().truncate().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD)
-                            .when(current, |d| d.text_color(rgb(p.selection_ink())).child("✓ ")).child(name.to_owned()))
-                        .child(div().w_full().truncate().text_size(px(15.)).text_color(rgb(p.colors().muted)).child(file.to_owned()));
-                    let manage = view.action(format!("home-manage-{id}"), "管理", window, cx, move |this, cx| {
-                        // Before the first open, other destinations can also host the home picker.
-                        if this.page != CreationPage::Home { this.show(CreationPage::Home, cx); }
-                        this.edit_project(Some(&id), None);
-                    }).accessibility_label(format!("管理工程 {name}，{file}"));
-                    div().size_full().flex().items_center().gap_2()
-                        .child(div().h_full().min_w_0().flex_1().child(card)).child(manage).into_any_element()
+                    view.open_card(id, CreationPage::Assets, "", format!("打开工程 {title} · {file}\n{id}"), None, window, cx)
+                        .flex_row().items_center().justify_start().gap_4().px_4()
+                        .child(div().truncate().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD)
+                            .flex_none().max_w(gpui::relative(0.48))
+                            .when(current, |d| d.text_color(rgb(p.selection_ink())).child("✓ ")).child(title.clone()))
+                        .child(div().min_w_0().truncate().text_size(px(15.)).text_color(rgb(p.colors().muted))
+                            .flex_1().child(file.clone())).into_any_element()
                 }).collect()
             }).unwrap_or_default()
-        }))
+        });
+        div().id("home-recent").w_full().min_w_0().max_h(px(FILM_HEIGHT)).overflow_y_scroll().child(band)
     }
 
     fn open_card(&self, project: &str, page: CreationPage, object: &str, title: String,
-        window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {
+        layer: Option<&studio::Surface>, window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {
         let key = ElementId::from(format!("home-open-{page:?}-{project}-{object}"));
         let (project, object) = (project.to_owned(), object.to_owned());
         let enabled = self.ready();
@@ -172,17 +161,24 @@ impl CreationPanel {
             .accessibility_label(hint.clone()).tooltip(move |_, cx| cx.new(|_| StatusHint(hint.clone(), forced)).into())
             .when(enabled, |b| b.cursor_pointer()).focus_visible(|s| s.underline()), selected, self.palette)
             .p(px(10.)).text_left().text_color(rgb(self.palette.colors().text));
-        style::selection_feedback(button, key, self.wire.scope().epoch, enabled, 15., self.palette, window, cx)
-            .on_click(cx.listener(move |this, event, _, cx| {
-                if this.ready() && primary_activation(event) { this.open_project(&project, page, &object, cx); cx.stop_propagation(); }
-            }))
+        let epoch = self.wire.scope().epoch;
+        let card = if let Some(layer) = layer {
+            let (button, lift) = style::feedback(button, key, epoch, enabled, self.palette, window, cx);
+            style::Projected(button.relative().child(layer(15., lift)))
+        } else { style::selection_feedback(button, key, epoch, enabled, 15., self.palette, window, cx) };
+        card.on_click(cx.listener(move |this, event, window, cx| {
+            if this.ready() && primary_activation(event) && !this.settings_composing(window, cx) {
+                this.open_project(&project, page, &object, cx);
+                cx.stop_propagation();
+            }
+        }))
     }
 
     fn home_gallery(&self, title: &str, page: CreationPage, mut indices: Vec<usize>, projects: Rc<BTreeMap<String, ProjectLabel>>,
         window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let film = page == CreationPage::Video;
-        let mut header = style::settings_row(title, "", p);
+        let mut header = style::settings_row(title, "", p).when(film, |d| d.min_h(px(HEADER_HEIGHT)));
         if film && indices.len() > 1 {
             let count = indices.len();
             let recent = rows(&self.data["recent"]);
@@ -214,18 +210,18 @@ impl CreationPanel {
                     let (project, file) = projects.get(project_id).map_or((label(&item["projectName"]), ""),
                         |e| (e.title.as_str(), e.file.as_str()));
                     let card = view.open_card(project_id, page, object_id,
-                        format!("{name} · {project}\n{file}\n{object_id}"), window, cx);
+                        format!("{name} · {project}\n{file}\n{object_id}"), None, window, cx);
                     let size = grid.bounds(i).size;
                     let width = (size.width.as_f32() - 20.).max(1.);
                     let h = (size.height.as_f32() - if film { 20. } else { 76. }).max(1.);
                     let entity = page == CreationPage::Entities;
                     let w = if film { width * 0.56 } else if entity { h } else { width };
                     let path = label(&item["thumbnail"]);
-                    let cover = if film { view.hover_thumb(item, grid.bounds(i), w, h, window, cx) }
+                    let cover = if film && !view.managing_projects() { view.hover_thumb(item, grid.bounds(i), w, h, window, cx) }
                     else if path.is_empty() {
                         div().w(px(w)).h(px(h)).flex().items_center().justify_center()
                             .text_size(px(36.)).text_color(rgb(p.selection_ink()))
-                            .child(if film { "▶".to_owned() } else { name.chars().take(1).collect() })
+                            .child(if film { "▶".to_owned() } else { name.chars().take(1).collect::<String>() })
                     } else { view.thumb(path, w, h) };
                     let caption = div().min_w_0().flex().flex_col().gap_1()
                         .when(film, |d| d.flex_1().child(div().text_size(px(15.)).text_color(rgb(p.selection_ink())).child("继续剪辑  ›")))
@@ -240,7 +236,7 @@ impl CreationPanel {
             }).unwrap_or_default()
         };
         div().w_full().flex().flex_col().gap_2().child(header).child(if film {
-            RowBand::new(count, 200., 0., build)
+            RowBand::aspect(FILM_RATIO, build)
         } else { RowBand::squares(count, 184., 12., build) })
     }
 }
@@ -252,16 +248,73 @@ mod tests {
     #[test]
     fn recent_uses_open_time_while_searching_all_finds_older_and_forgotten_projects() {
         let entries = json!([
-            {"name":"乙", "openedAt":4}, {"name":"甲", "openedAt":9},
-            {"name":"A", "file":"/Home/Films/A.oneironproj", "openedAt":0}
+            {"id":"b","name":"乙", "openedAt":4}, {"id":"a","name":"甲", "openedAt":9},
+            {"id":"hidden","name":"A", "file":"/Home/Films/A.oneironproj", "openedAt":0}
         ]);
         let entries = rows(&entries);
+        assert_eq!(recent_project(entries), Some("a"));
+        assert_eq!(recent_project(&entries[2..]), None);
+        assert_eq!(recent_project(&[]), None);
         assert_eq!(project_list(entries, false, 1, "").indices, vec![1]);
         assert_eq!(project_list(entries, false, 4, "").indices, vec![1, 0]);
         assert_eq!(project_list(entries, false, 1, "films").indices, vec![2]);
         assert_eq!(project_list(entries, true, 1, "乙").indices, vec![0]);
         assert_eq!(project_list(entries, false, 0, "").indices.len(), 3);
         assert_eq!(project_list(&entries[2..], false, 4, "").indices, vec![0]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn project_tabs_share_the_first_open_and_keep_the_last_destination() {
+        use CreationPage::*;
+        gpui_platform::headless().run(|cx| {
+            let panel = cx.new(|_| {
+                let mut p = CreationPanel::new(Default::default());
+                p.wire.set_scope(BusinessScope { target: None, epoch: 1, selection: 1, active: true });
+                p.enabled = true;
+                p.settings = json!({"installed":true,"enabled":true,"recentLimit":0});
+                p
+            });
+            let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let sink = requests.clone();
+            let _sub = cx.subscribe(&panel, move |_, req: &BusinessRequest, _| sink.borrow_mut().push(req.clone()));
+            let show = |page, cx: &mut App| panel.update(cx, |p, cx| p.show(page, cx));
+            let reply = |op: &str, payload: Value, cx: &mut App| {
+                let req = requests.borrow_mut().pop().unwrap();
+                assert!(requests.borrow().is_empty());
+                assert_eq!(req.params["operation"], op);
+                panel.update(cx, |p, cx| p.receive(&Response { connection_epoch: 1, ticket: req.ticket,
+                    id: req.ticket, method: req.method, result: Ok(json!({"payload":payload})) }, cx));
+                req.params["args"].clone()
+            };
+            let home = json!({"entries":[{"id":"a","openedAt":8},{"id":"b","openedAt":8}],
+                "recent":[{"projectId":"b","updatedAt":100}]});
+            show(Video, cx);
+            reply("home", json!({"entries":[{"id":"hidden","openedAt":0}]}), cx);
+            assert!(requests.borrow().is_empty() && panel.read(cx).ready());
+            show(Home, cx);
+            reply("home", home.clone(), cx);
+            assert!(requests.borrow().is_empty());
+            show(Images, cx);
+            assert_eq!(reply("open", json!({"error":"工程已移动"}), cx)["projectId"], "a");
+            assert!(requests.borrow().is_empty() && panel.read(cx).error.is_some());
+
+            show(Home, cx);
+            show(Assets, cx);
+            show(Video, cx);
+            reply("home", home, cx);
+            show(Nodes, cx);
+            let opened = reply("open", json!({"project":{"id":"a","revision":2}}), cx);
+            assert_eq!(opened["projectId"], "a");
+            assert_eq!(panel.read(cx).page(), Nodes);
+            assert_eq!(panel.read(cx).data["project"]["id"], "a");
+            assert!(requests.borrow().is_empty());
+            show(Home, cx);
+            reply("home", json!({"entries":[{"id":"b","openedAt":12},{"id":"a","openedAt":8}]}), cx);
+            show(Entities, cx);
+            assert_eq!(reply("open", json!({"project":{"id":"a","revision":2}}), cx)["projectId"], "a");
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
 
     #[test]
@@ -273,6 +326,81 @@ mod tests {
         assert_eq!(project_list(&entries, true, 1, "片").indices, vec![1, 0]);
         entries.reverse();
         assert_eq!(labels["a"].title, project_labels(&entries)["a"].title);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn film_keeps_its_ratio_and_projects_wrap_below_it_only_when_needed() {
+        use crate::controls::content_glass::{self, Frame};
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, Render, WindowBounds,
+            WindowOptions, bounds, point, size};
+
+        struct Host(Entity<CreationPanel>, Frame);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                content_glass::collect(self.0.clone(), self.1.clone(), true)
+            }
+        }
+
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            content_glass::install(cx);
+            for width in [2100., 1080., 430.] {
+                let frame = Frame::default();
+                let panel = cx.new(|_| {
+                    let mut p = CreationPanel::new(Default::default());
+                    p.wire.set_scope(BusinessScope { target: None, epoch: 1, selection: 1, active: true });
+                    p.enabled = true;
+                    p.settings = json!({"installed":true, "enabled":true, "recentLimit":8});
+                    let entries: Vec<_> = (0..12).map(|i| json!({"id":i.to_string(), "name":"短片",
+                        "file":format!("/films/{i}/project.oneironproj"), "openedAt":i})).collect();
+                    p.data = json!({"entries":entries, "recent":[
+                        {"kind":"video", "projectId":"2", "id":"older", "name":"旧片", "updatedAt":1},
+                        {"kind":"video", "projectId":"5", "id":"film", "name":"新片", "updatedAt":9}
+                    ]});
+                    p
+                });
+                let win = cx.open_window(WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds(Default::default(), size(px(width), px(1024.))))),
+                    ..Default::default()
+                }, |window, cx| {
+                    let host = cx.new(|_| Host(panel.clone(), frame.clone()));
+                    cx.new(|cx| gpui_base::Root::new(host, window, cx))
+                }).unwrap();
+                let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let sink = opened.clone();
+                let _sub = cx.subscribe(&panel, move |_, req: &BusinessRequest, _| sink.borrow_mut().push(req.params.clone()));
+                gpui::AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let cards: Vec<_> = frame.borrow().surfaces.iter().map(|(s, _)| s.surface)
+                        .filter(|s| s.height >= 54.).collect();
+                    assert_eq!(cards.len(), 5, "{width}: {cards:?}");
+                    let film = cards[0];
+                    let first = cards[1];
+                    assert!((film.height - film.width / FILM_RATIO).abs() <= 1., "{film:?}");
+                    if width > 1000. {
+                        assert_eq!(film.width, 560.);
+                        assert!(first.x > film.x + film.width && first.y == film.y, "{cards:?}");
+                        assert_eq!(cards[4].y + cards[4].height, film.y + film.height);
+                    } else {
+                        assert!(film.width < 430. && first.y > film.y + film.height, "{cards:?}");
+                    }
+                    let target = if width == 1080. { film } else { first };
+                    let position = point(px(target.x + target.width / 2.), px(target.y + target.height / 2.));
+                    let button = MouseButton::Left;
+                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }), cx);
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }), cx);
+                }).unwrap();
+                let (id, page, object) = if width == 1080. { ("5", CreationPage::Video, "film") } else { ("11", CreationPage::Assets, "") };
+                let opened = opened.borrow();
+                assert_eq!(opened.len(), 1);
+                assert_eq!(opened[0]["operation"], "open");
+                assert_eq!(opened[0]["args"]["projectId"], id);
+                assert_eq!(panel.read(cx).opening, Some((page, object.to_owned())));
+            }
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
 
     #[test]

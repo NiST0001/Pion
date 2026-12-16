@@ -6,7 +6,7 @@ import { createNativeP4DesktopCommandExecutor, type NativeP4CommandsPorts } from
 export interface NativeP4CommandSourceDependencies {
   connection: object
   bridge: Partial<Pick<AgentBridge, 'importDesktopSession'>> & Pick<AgentBridge, 'captureNativeCommandLease' | 'prepareNativeCommandLease' | 'withSessionOperation'
-    | 'getSessionCommandInfo' | 'copyLastAssistantText' | 'exportSessionForCommand' | 'getPiChangelog' | 'renameSession'>
+    | 'getSessionCommandInfo' | 'copyLastAssistantText' | 'exportSessionForCommand' | 'getPiChangelog' | 'listSessions' | 'captureNativeSessionIntent'>
   currentSelection(): NativeP4SessionSelectionReceipt | null
   /** Explicit composition fact; false keeps copy unsupported before any query. */
   clipboardAvailable: boolean
@@ -57,6 +57,21 @@ export function createNativeP4CommandSource(ports: NativeP4CommandSourceDependen
       const scope = capture(context)
       if (!scope) return Promise.resolve(null)
       return track(ports.bridge.prepareNativeCommandLease(scope.target, scope.stableCheck))
+    },
+    sessionName(name, context) {
+      const scope = capture(context)
+      if (!scope?.target.sessionPath || !scope.target.sessionId) throw new Error('Saved session required')
+      const { target, check } = scope
+      return track(ports.bridge.listSessions(target.cwd).then(async rows => {
+        check()
+        const row = rows.find(item => item.projectCwd === target.cwd && item.path === target.sessionPath
+          && item.id === target.sessionId && !item.optimistic)
+        if (!row) throw new Error('Native session source identity changed')
+        if (!name) return row.name
+        const session = ports.bridge.captureNativeSessionIntent(target, context.ownerId, check)
+        await session.rename(name, { beforeMutation: check, committed() {} })
+        return name
+      }))
     },
     async importSession(path, context) {
       const scope = capture(context)

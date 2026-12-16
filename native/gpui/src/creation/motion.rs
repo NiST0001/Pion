@@ -2,21 +2,9 @@
 use super::*;
 use gpui::{Bounds, Pixels, point, size};
 use gpui_base::motion::{Interpolate, Presence, Transition, transition};
-use std::time::Duration;
-
-// The Linux headless platform always reports a hidden, inactive window.
 #[cfg(test)]
-pub(super) struct TestForeground;
-#[cfg(test)]
-impl gpui::Global for TestForeground {}
-
-pub(super) fn timing(ms: u64, palette: NativePalette, window: &Window, cx: &App) -> Transition {
-    let foreground = window.is_visible() && window.is_window_active();
-    #[cfg(test)]
-    let foreground = foreground || cx.has_global::<TestForeground>();
-    let live = foreground && palette != NativePalette::Contrast && !cx.reduce_motion() && !cx.has_active_drag();
-    Transition::new(if live { Duration::from_millis(ms) } else { Duration::ZERO })
-}
+pub(super) use crate::controls::TestForeground;
+pub(super) use crate::controls::motion_timing as timing;
 
 pub(super) fn tone(mut button: style::Projected<Button>, selected: bool, [idle, active]: [u32; 2], p: NativePalette,
     window: &mut Window, cx: &mut App) -> style::Projected<Button> {

@@ -85,7 +85,7 @@ impl RootView {
     fn choose_project_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.backend.as_ref().is_none_or(|b| b.project_picker.pending() || !b.project_picker_available()) { return; }
         let picker = self.graphics.borrow().picker.clone();
-        let Some(id) = picker.borrow_mut().start_directory(cx) else { return; };
+        let Some(id) = picker.borrow_mut().start(crate::system::file_picker::Mode::Directory, window) else { return; };
         self.project_modal.as_mut().unwrap().chooser = Some(id);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = crate::system::file_picker::wait_for_selection(&picker, id).await;
@@ -102,7 +102,7 @@ impl RootView {
                             } else { backend.project_picker.notice = Some("目录选择结果无效"); }
                         }
                         Some(PickerOutcome::Cancelled) => {}
-                        _ => backend.project_picker.notice = Some("系统目录选择结果未确认"),
+                        _ => backend.project_picker.notice = Some("目录选择结果未确认"),
                     }
                 }
                 cx.notify();

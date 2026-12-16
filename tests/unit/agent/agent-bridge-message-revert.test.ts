@@ -1149,6 +1149,39 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.backend.historyMutation).toBe(false)
   })
 
+  it.each(['copy', 'fork'] as const)('native %s reads the selected background branch while streaming', async operation => {
+    const h = await fixture(), hooks = nativeHooks(h)
+    const other = join(h.root, 'other.jsonl')
+    h.internals.activeSessionPath = other
+    h.internals.activeKey = other
+    h.backend.busy = true
+    h.backend.activeRunId = 'running'
+    h.state.isStreaming = true
+    h.state.pendingMessageCount = 1
+    const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    const { leafId, points } = await lease.forkPoints()
+    expect(points).toContainEqual({ entryId: h.selected, preview: h.text })
+    await lease.mutate(operation, { entryId: h.selected, expectedLeafId: leafId }, hooks)
+    const [child] = hooks.realTarget.mock.calls[0]
+    expect(SessionManager.open(child.sessionPath!).getHeader()?.parentSession).toBe(h.request.sessionPath)
+    expect(h.internals.activeSessionPath).toBe(other)
+    expect(h.client.stop).not.toHaveBeenCalled()
+    expect(hooks.completed).toHaveBeenCalledOnce()
+  })
+
+  it('uses the saved identity and rejects an old fork point when the cold branch advances', async () => {
+    const h = await fixture(), hooks = nativeHooks(h)
+    h.backendPool.delete(h.backend.key)
+    const capture = (target = hooks.source) => h.bridge.captureNativeSessionIntent(target, OWNER_ID, hooks.assertCurrent)
+    await expect(capture({ ...hooks.source, sessionId: 'other' }).forkPoints()).rejects.toThrow('identity changed')
+    const { leafId, points } = await capture().forkPoints()
+    expect(points).toContainEqual({ entryId: h.selected, preview: h.text })
+    SessionManager.open(h.request.sessionPath).appendSessionInfo('updated')
+    await expect(capture().mutate('fork', { entryId: h.selected, expectedLeafId: leafId }, hooks)).rejects.toThrow('leaf changed')
+    expect(hooks.beforeMutation).not.toHaveBeenCalled()
+    expect(h.createBackend).not.toHaveBeenCalled()
+  })
+
   it('native fork refuses a missing pipe or a response from a retired selection without reading the tree', async () => {
     const h = await fixture(), hooks = nativeHooks(h)
     const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)

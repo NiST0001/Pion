@@ -93,8 +93,7 @@ async fn drain(owner: &Graphics, cx: &AsyncApp) {
     // pending window/UI-store resource; GPU and helper receipts follow below.
     for outcome in [window, store] { report(owner, &mut receipts, Ok(outcome.err()), false); }
 
-    // The portal reply needs the foreground loop. Keep it live alongside GPU and
-    // video draining, before explicit quit and its bounded on_app_quit phase.
+    // Keep the foreground loop live for directory read completions alongside GPU and video.
     let picker = cx.spawn(async move |_| file_picker::finish(&picker).await);
     let video = video.map(|mut video| cx.background_executor().spawn(async move {
         let receipt = barrier("video shutdown", || video.finish_blocking().map(|()| video.error()));

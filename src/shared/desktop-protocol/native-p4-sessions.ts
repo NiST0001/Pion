@@ -20,7 +20,7 @@ export interface NativeP4SessionPublicationEvidence {
 /** HOST-only synchronous hooks. Never serialize this object or its image payload. */
 export interface NativeP4SessionCoreHooks {
   readonly source: Readonly<NativeConversationTarget>
-  /** Captured from the existing client's actual getEntries, then checked by core. */
+  /** Live or selected fork leaf, checked against the private SDK writer. */
   readonly sourceLeafId?: string | null
   assertCurrent(): void
   beforeMutation(): void

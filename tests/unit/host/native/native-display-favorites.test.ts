@@ -87,11 +87,22 @@ it('restores only verified profile/cwd favorites after writer restart, and prese
         kind: cursor.kind, snapshotId: both.snapshotId, version: 1, offset: 0, items: [sessionPath], total: 2, nextOffset: 1,
       })
       await expect(store.collections({ ...cursor, offset: 1 }, own)).resolves.toMatchObject({ items: [add], nextOffset: null })
+      // Removing a saved preference still works when the session files have disappeared.
+      await rm(sessionPath)
+      await rm(otherPath)
       await store.setFavorite({ ...remove, snapshotId: both.snapshotId }, own, () => {}, verify)
       const last = await all()
       await expect(store.collections({ ...cursor, snapshotId: last.snapshotId, offset: 0, limit: 64 }, own))
         .resolves.toMatchObject({ items: [sessionPath, add, remove], nextOffset: null })
-      expect(JSON.parse(await readFile(file, 'utf8')).favorites).toEqual([sessionPath])
+      await store.setFavorite({ ...add, favorite: false, snapshotId: last.snapshotId }, own, () => {}, verify)
+      expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ favorites: [sessionPath], nativeFavoritesV1: [remove] })
+    })
+    await useProfile(otherProfile, async (store, own) => {
+      expect((await load(store, own, cwd)).total).toBe(0)
+      const { snapshotId, total } = await load(store, own, other)
+      expect(total).toBe(1) // the imported path is suppressed only for its own worktree
+      await expect(store.setFavorite({ cwd: other, sessionPath: otherPath, favorite: true, snapshotId }, own, () => {}, verify))
+        .rejects.toMatchObject({ code: 'ENOENT' })
     })
   } finally { await rm(root, { recursive: true, force: true }) }
 })

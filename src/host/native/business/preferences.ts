@@ -28,6 +28,7 @@ interface PreferencesPorts {
   display: Pick<NativeDisplaySettingsStore, 'read' | 'patchPreferences'>
   setTheme(themeId: ThemeId, guard: () => void): Promise<unknown>
   captureExisting(target: NativeConversationTarget, context: NativeBusinessContext): NativeSessionPreferencesLease | null
+  readSessionName?(context: NativeBusinessContext): Promise<string | undefined>
   about: { version: string; sdkVersion: string; nodeVersion: string; profileDir: string; agentDir: string
     releaseNotes: readonly { version: string; date?: string; changes: readonly string[] }[] }
   diagnostics(context: NativeBusinessContext): unknown
@@ -82,7 +83,9 @@ export function createNativePreferencesDomain(ports: PreferencesPorts): NativeBu
         const lease = ports.captureExisting(context.target!, context)
         if (!lease) {
           if (operation === 'session.set') throw new Error('Existing session required')
-          return { active: false }
+          const sessionName = context.target?.sessionPath ? await ports.readSessionName?.(context) : undefined
+          context.assertCurrent()
+          return { active: false, ...(sessionName && { sessionName }) }
         }
         if (patch) {
           if (lease.backendId !== args.expectedBackendId) throw new Error('Session backend changed')

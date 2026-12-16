@@ -770,8 +770,9 @@ fn oneiron_heading_has_no_actions_and_legacy_folds_keep_archive_visible() {
     use crate::controls::content_glass::{Frame, collect};
     struct Host(Entity<SidebarView>, Frame);
     impl gpui::Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            collect(self.0.clone(), self.1.clone(), true)
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let menu = self.0.update(cx, |view, cx| view.row_menu_overlay(&Default::default(), window, cx));
+            collect(div().size_full().child(self.0.clone()).children(menu), self.1.clone(), true)
         }
     }
     gpui_platform::headless().run(|cx| {
@@ -840,29 +841,39 @@ fn oneiron_heading_has_no_actions_and_legacy_folds_keep_archive_visible() {
                 assert!(view.favorite_visible(&key));
                 cx.notify();
             });
+            use super::organizer::{SessionMenuIntent, SessionMenuOperation};
+            let intent = Rc::new(Cell::new(None));
+            let received = intent.clone();
+            let _subscription = cx.subscribe(&sidebar, move |_, event: &SessionMenuIntent, _| {
+                received.set(Some(event.clone()));
+            });
             cx.update_window(handle.into(), |_, win, cx| {
-                use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput};
+                use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
                 win.refresh(); win.draw(cx).clear(cx);
                 let (x, y, w, h) = tools().into_iter().find(|r| r.1 > header.1 && r.3 == ROW).unwrap();
                 let position = point(px(x + w / 2.), px(y + h / 2.));
-                win.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
-                win.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left, position, click_count: 1, ..Default::default()
-                }), cx);
-                win.dispatch_event(PlatformInput::MouseUp(gpui::MouseUpEvent {
-                    button: MouseButton::Left, position, click_count: 1, ..Default::default()
-                }), cx);
+                let click = |position, button, win: &mut Window, cx: &mut App| {
+                    win.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                    win.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }), cx);
+                    win.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }), cx);
+                };
+                click(position, MouseButton::Left, win, cx);
                 let request = sidebar.read(cx).shared.borrow_mut().request_chat.take().unwrap();
                 assert!(request.route.is_none());
                 let (target, title) = request.catalog.unwrap();
                 assert_eq!((target.cwd.as_str(), target.session_id.as_deref(), title.as_str()), ("/other", Some("other"), "另一项目"));
                 sidebar.update(cx, |view, _| { view.select_backend_route(None); });
-                win.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Right, position, click_count: 1, ..Default::default()
-                }), cx);
+                click(position, MouseButton::Right, win, cx);
                 assert!(sidebar.read(cx).row_menu_open());
+                win.refresh(); win.draw(cx).clear(cx);
+                // Click the second item (取消收藏) while the main tree is filtered.
+                click(position + point(px(12.), px(79.)), MouseButton::Left, win, cx);
                 assert!(sidebar.read(cx).tree.selected().is_none());
             }).unwrap();
+            let intent = intent.take().expect("favorite menu click");
+            assert_eq!(intent.operation, SessionMenuOperation::Favorite(false));
+            assert_eq!(intent.target.cwd, "/other");
+            assert_eq!(intent.target.session_path.as_deref(), Some("/other/saved.jsonl"));
         }
         cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
     });

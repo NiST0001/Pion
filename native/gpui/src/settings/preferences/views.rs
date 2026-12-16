@@ -209,7 +209,7 @@ impl PreferencesPanel {
         if let Some(session) = &self.session {
             if !session.writable() {
                 current = current.child(hint(
-                    "当前会话尚无已运行的 Agent。可阅读信息，行为变更在运行时可用后开放。",
+                    "启动会话后可调整消息与生命周期设置。",
                     p,
                 ));
             }
@@ -223,7 +223,7 @@ impl PreferencesPanel {
         let save = self.action(
             "preferences-name-save",
             "保存名称",
-            enabled && !composing && !name.is_empty() && self.editors[0].dirty,
+            self.rename_enabled() && !composing && !name.is_empty() && self.editors[0].dirty,
             false,
             |panel, window, cx| {
                 if panel.editors[0].input.update(cx, |input, cx| {

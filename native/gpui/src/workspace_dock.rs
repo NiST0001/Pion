@@ -13,7 +13,7 @@ pub(crate) const PROFILE_PANES: [TabId; 4] = [TabId::Tasks, TabId::Review, TabId
 pub(crate) const ALL_TABS: [TabId; 7] = [TabId::Chat, TabId::Tasks, TabId::Memory, TabId::Status,
     TabId::Review, TabId::Terminal, TabId::GitTree];
 // Four optical divider slots in dock_view; additional tabs remain selectable in groups.
-const MAX_DIVIDERS: usize = 4;
+pub(crate) const MAX_DIVIDERS: usize = 4;
 const MIN_SIZE: [f64; 2] = [260., 170.];
 const MIN_RATIO: f32 = 0.08;
 const MAX_RATIO: f32 = 0.92;
@@ -225,18 +225,10 @@ impl DockLayout {
         dividers
     }
 
-    /// Only direct leaf children get a button. Stack a pair along the strip;
-    /// a lone button uses the visible strip's midpoint.
+    /// Each button belongs to the pane spanning that entire side of the strip.
     pub(crate) fn close_targets(&self, path: u8) -> [Option<CloseTarget>; 2] {
-        self.close_targets_where(path, |_| true)
-    }
-
-    pub(crate) fn close_targets_where(&self, path: u8, closable: impl Fn(TabId) -> bool) -> [Option<CloseTarget>; 2] {
-        let Some(Node::Split { first, second, .. }) = self.0.at(path) else { return [None; 2]; };
-        let tabs = [first.as_ref(), second.as_ref()].map(|child| match child {
-            Node::Group { active, .. } if closable(*active) => Some(*active),
-            _ => None,
-        });
+        let Some(Node::Split { axis, first, second, .. }) = self.0.at(path) else { return [None; 2]; };
+        let tabs = [first.seam_tab(*axis, true), second.seam_tab(*axis, false)];
         let step = if tabs.iter().all(Option::is_some) { (CLOSE_ALONG + CLOSE_GAP) * 0.5 } else { 0. };
         std::array::from_fn(|side| tabs[side].map(|tab| CloseTarget {
             tab, second: side == 1, along: if side == 1 { step } else { -step },
@@ -272,19 +264,34 @@ impl DockLayout {
         (next != *self && next.dividers().len() <= MAX_DIVIDERS && next.fits(area)).then_some(next)
     }
 
-    fn close_path(&self, active: TabId) -> Option<u8> {
-        self.0.group_path(active, true, 1).filter(|&path| path != 1)
+    pub(crate) fn close_target(&self, divider: u8, tab: TabId) -> Option<CloseTarget> {
+        self.close_targets(divider).into_iter().flatten().find(|target| target.tab == tab)
     }
 
-    pub(crate) fn can_close_pane(&self, active: TabId) -> bool {
-        self.close_path(active).is_some()
-    }
-
-    /// Close a displayed group and return the active tab of its seam neighbour.
-    pub(crate) fn close_pane(&self, active: TabId) -> Option<(Self, TabId)> {
-        let path = self.close_path(active)?;
+    /// A middle pane can close across either seam. Transfer its tabs and extent
+    /// across the chosen divider, then collapse its now-empty parent split.
+    pub(crate) fn close_pane(&self, divider: u8, tab: TabId) -> Option<(Self, TabId)> {
+        let target = self.close_target(divider, tab)?;
+        let split = self.0.at(divider)?;
+        let leaf = split.group_path(tab, true, 1)?;
+        let (Node::Group { tabs, .. }, span, _) = split.locate(leaf, [1.; 2], [[0.; 2]; 2])? else { return None; };
         let mut next = self.clone();
-        let neighbour = next.0.close_group(path)?;
+        let split = next.0.at_mut(divider)?;
+        let Node::Split { axis, ratio, first, second } = split else { return None; };
+        let opposite = if target.second { &mut *first } else { &mut *second };
+        let neighbour = opposite.absorb_at_seam(*axis, target.second, tabs);
+        let cut = f64::from(*ratio);
+        let extent = span[axis.index()];
+        let mut next_cut = if target.second { cut + extent } else { cut - extent };
+        // A direct child takes this split with it. Otherwise the split survives
+        // at the far edge of the closed pane. Rebase children on its stored cut.
+        if leaf / 2 != 1 {
+            *ratio = inward_ratio(next_cut, !target.second).clamp(MIN_RATIO, MAX_RATIO);
+            next_cut = f64::from(*ratio);
+        }
+        first.move_edge(*axis, true, cut, next_cut);
+        second.move_edge(*axis, false, 1. - cut, 1. - next_cut);
+        split.promote_sibling(leaf)?;
         Some((next, neighbour))
     }
 
@@ -303,10 +310,7 @@ impl DockLayout {
         let [a, b] = split_insets(insets, *axis);
         let lo = (first.minimum(a)[i] / span[i]).max(f64::from(MIN_RATIO));
         let hi = (1. - second.minimum(b)[i] / span[i]).min(f64::from(MAX_RATIO));
-        // Round inward: an outward f32 step can fail fits() and reset the drag preview.
-        let (mut min, mut max) = (lo as f32, hi as f32);
-        if f64::from(min) < lo { min = min.next_up(); }
-        if f64::from(max) > hi { max = max.next_down(); }
+        let (min, max) = (inward_ratio(lo, true), inward_ratio(hi, false));
         if min > max { return None; }
         let mut next = self.clone();
         let Node::Split { ratio: current, .. } = next.0.at_mut(path)? else { return None; };
@@ -343,16 +347,18 @@ impl DockLayout {
     fn previous_after_close(&self, previous: &Value) -> Option<Value> {
         let saved = Self::from_json(previous)?;
         let panels = self.panels();
-        let old_panels = saved.panels();
-        if old_panels.len() != panels.len() + 1 { return None; }
-        for (closed, _) in old_panels {
+        if saved.panels().len() != panels.len() + 1 { return None; }
+        let targets = saved.dividers().into_iter().flat_map(|d| {
+            saved.close_targets(d.path).into_iter().flatten().map(move |t| (d.path, t.tab))
+        });
+        for (divider, closed) in targets {
             let path = saved.0.group_path(closed, true, 1)?;
             // A close never activates a tab from the removed group. Use ownership
             // to disambiguate even when selection changed since the last save.
             if panels.iter().any(|&(active, _)| saved.0.group_path(active, false, 1) == Some(path)) {
                 continue;
             }
-            let (mut candidate, _) = saved.close_pane(closed)?;
+            let (mut candidate, _) = saved.close_pane(divider, closed)?;
             for &(active, _) in &panels { candidate.select(active); }
             if candidate != *self { continue; }
             let mut root = previous.get("root")?.clone();
@@ -384,6 +390,15 @@ fn child_step(path: u8) -> Option<(bool, u8)> {
     if path < 2 { return None; }
     let bit = 1u8 << (u8::BITS - 2 - path.leading_zeros());
     Some((path & bit != 0, bit | (path & (bit - 1))))
+}
+
+// Round toward the movable pane. Losing even one f32 step on a fixed pane
+// at its minimum size can switch the whole workspace to the compact layout.
+fn inward_ratio(bound: f64, keep_first: bool) -> f32 {
+    let ratio = bound as f32;
+    if keep_first && f64::from(ratio) < bound { ratio.next_up() }
+    else if !keep_first && f64::from(ratio) > bound { ratio.next_down() }
+    else { ratio }
 }
 
 // Keep inherited pane edges on each child; only the new shared edges change.
@@ -458,16 +473,36 @@ impl Node {
         }
     }
 
-    fn close_group(&mut self, path: u8) -> Option<TabId> {
+    fn seam_tab(&self, seam_axis: Axis, trailing: bool) -> Option<TabId> {
+        match self {
+            Self::Group { active, .. } => Some(*active),
+            Self::Split { axis, first, second, .. } if *axis == seam_axis => {
+                let edge = if trailing { second } else { first };
+                edge.seam_tab(seam_axis, trailing)
+            }
+            // A perpendicular split puts multiple panes against this edge.
+            Self::Split { .. } => None,
+        }
+    }
+
+    /// Move one outer edge while keeping parallel interior cuts in place.
+    fn move_edge(&mut self, seam_axis: Axis, trailing: bool, span: f64, next_span: f64) {
+        let Self::Split { axis, ratio, first, second } = self else { return; };
+        if *axis != seam_axis { return; }
+        let cut = span * f64::from(*ratio);
+        let bound = if trailing { cut / next_span } else { 1. - (span - cut) / next_span };
+        *ratio = inward_ratio(bound, trailing).clamp(MIN_RATIO, MAX_RATIO);
+        let next_cut = next_span * f64::from(*ratio);
+        if trailing { second.move_edge(seam_axis, true, span - cut, next_span - next_cut); }
+        else { first.move_edge(seam_axis, false, cut, next_cut); }
+    }
+
+    fn promote_sibling(&mut self, path: u8) -> Option<()> {
         let parent = self.at_mut(path / 2)?;
-        let Self::Split { axis, first, second, .. } = parent else { return None; };
-        let closed_second = path % 2 != 0;
-        let (closed, sibling) = if closed_second { (second, first) } else { (first, second) };
-        let Self::Group { tabs, .. } = closed.as_ref() else { return None; };
-        let mut promoted = sibling.as_ref().clone();
-        let neighbour = promoted.absorb_at_seam(*axis, closed_second, tabs);
-        *parent = promoted;
-        Some(neighbour)
+        let Self::Split { first, second, .. } = parent else { return None; };
+        let sibling = if path % 2 == 0 { second } else { first };
+        *parent = sibling.as_ref().clone();
+        Some(())
     }
 
     fn absorb_at_seam(&mut self, seam_axis: Axis, trailing: bool, closed: &[TabId]) -> TabId {
@@ -618,22 +653,69 @@ mod tests {
         let two = DockLayout::default().preview(Memory, Chat, Edge::Right, wider).unwrap();
         let three = two.preview(Status, Chat, Edge::Right, wider).unwrap()
             .resized(2, 0.6, wider).unwrap();
-        let (nested_close, neighbour) = three.close_pane(Status).unwrap();
+        let (nested_close, neighbour) = three.close_pane(2, Status).unwrap();
         assert_eq!(neighbour, Chat);
         assert_eq!(nested_close.dividers(), two.dividers());
 
-        let (mut next, neighbour) = three.close_pane(Memory).unwrap();
+        let (mut next, neighbour) = three.close_pane(1, Memory).unwrap();
         assert_eq!(neighbour, Status); // The trailing leaf touches the removed right pane.
-        assert_eq!(next.dividers(), vec![Divider { path: 1, axis: Axis::X, rect: Rect::UNIT, ratio: 0.6 }]);
+        assert_eq!(next.dividers(), vec![Divider { path: 1, axis: Axis::X, rect: Rect::UNIT, ratio: 0.3 }]);
         assert_eq!(next.panels().iter().map(|p| p.0).collect::<Vec<_>>(), [Chat, Status]);
-        assert!(next.close_pane(Memory).is_none());
+        assert!(next.close_pane(1, Memory).is_none());
         next.select(Memory);
         assert_eq!(next.panels()[1].0, Memory);
-        let (mut single, neighbour) = next.close_pane(Memory).unwrap();
+        let (mut single, neighbour) = next.close_pane(1, Memory).unwrap();
         assert_eq!(neighbour, Chat);
-        assert!(single.close_pane(Chat).is_none());
+        assert!(single.close_pane(1, Chat).is_none());
         single.select(Status);
         assert_eq!(single.panels(), vec![(Status, Rect::UNIT)]);
+    }
+
+    #[test]
+    fn parallel_splits_merge_only_the_panes_touching_the_chosen_seam() {
+        let area = [1600., 1000.];
+        for edge in [Edge::Right, Edge::Bottom] {
+            // (Chat | Status) | (Memory | Tasks), or the same stack vertically.
+            let layout = DockLayout::default().with_profile_tabs()
+                .preview(Memory, Chat, edge, area).unwrap()
+                .preview(Status, Chat, edge, area).unwrap()
+                .preview(TabId::Tasks, Memory, edge, area).unwrap();
+            let before = layout.panels();
+            let mut saved = layout.to_json(None);
+            saved["root"]["first"]["first"]["future_chat"] = json!(1);
+            saved["root"]["second"]["second"]["future_tasks"] = json!(2);
+            let [left, right] = layout.close_targets(1).map(Option::unwrap);
+            assert_eq!((left.tab, left.along, right.tab, right.along), (Status, -14., Memory, 14.));
+            assert!(layout.close_pane(1, Chat).is_none());
+            for (closed, kept) in [(Status, Memory), (Memory, Status)] {
+                let (mut next, neighbour) = layout.close_pane(1, closed).unwrap();
+                assert_eq!(neighbour, kept);
+                let after = next.panels();
+                assert_eq!(after[1].0, kept);
+                for ((old, a), (new, b)) in [(before[0], after[0]), (before[3], after[2])] {
+                    assert_eq!(old, new);
+                    let bounds = |r: Rect| [r.x, r.y, r.w, r.h];
+                    assert!(bounds(a).into_iter().zip(bounds(b)).all(|(x, y)| (x-y).abs() <= f32::EPSILON));
+                }
+                let encoded = next.to_json(Some(&saved));
+                assert_eq!(DockLayout::from_json(&encoded).as_ref(), Some(&next));
+                if closed == Status { assert_eq!(encoded["root"]["first"]["future_chat"], 1); }
+                else { assert_eq!(encoded["root"]["second"]["future_tasks"], 2); }
+                next.select(closed);
+                assert_eq!(next.panels()[1].0, closed);
+            }
+        }
+    }
+
+    #[test]
+    fn merge_keeps_a_minimum_width_outer_pane_in_split_view() {
+        let area = [1440., 640.];
+        let layout = DockLayout::default().preview(Memory, Chat, Edge::Right, area).unwrap()
+            .preview(Status, Memory, Edge::Left, area).unwrap().resized(3, 1., area).unwrap();
+        let (next, neighbour) = layout.close_pane(1, Chat).unwrap();
+        assert_eq!(neighbour, Status);
+        assert!(next.fits(area));
+        assert!((next.panels()[1].1.w * area[0] - 268.).abs() < 0.001);
     }
 
     #[test]
@@ -645,7 +727,7 @@ mod tests {
         previous["root"]["future_root"] = json!(1);
         previous["root"]["first"]["future_split"] = json!(2);
         previous["root"]["first"]["first"]["future_chat"] = json!(3);
-        let (next, _) = three.close_pane(Memory).unwrap();
+        let (next, _) = three.close_pane(1, Memory).unwrap();
         let encoded = next.to_json(Some(&previous));
         assert_eq!(encoded["future_layout"], json!(true));
         assert_eq!(encoded["root"]["future_root"], json!(1));

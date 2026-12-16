@@ -22,35 +22,34 @@ fn inputs(op: &str) -> &'static [Field] {
 }
 
 impl CreationPanel {
-    pub(super) fn edit_project(&mut self, project: Option<&str>, op: Option<&str>) {
+    pub(in crate::creation) fn edit_project(&mut self, project: Option<&str>, op: Option<&str>) {
         self.fields.retain(|key, _| key == "homeQuery");
         self.form["homeProject"] = json!(project);
         self.form["homeAction"] = json!(op);
         self.error = None;
-        self.scroll.set_offset(Default::default());
     }
 
-    fn cancel_project_edit(&mut self) {
+    pub(super) fn cancel_project_edit(&mut self) {
         let back = self.form["homeProject"].as_str().filter(|&id| self.form["homeAction"].is_string()
             && rows(&self.data["entries"]).iter().any(|e| e["id"] == id)).map(str::to_owned);
         self.edit_project(back.as_deref(), None);
     }
 
-    fn manage_project(&self, entry: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn manage_project(&self, entry: &Value, option: &Option<studio::Surface>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let id = label(&entry["id"]);
         let file = label(&entry["file"]).to_owned();
-        let mut actions = style::actions().child(self.action(format!("home-directory-{id}"), "打开工程目录", window, cx,
-            move |_, cx| cx.reveal_path(Path::new(&file))));
+        let mut actions = style::actions().child(self.project_button(format!("home-directory-{id}"), "打开工程目录", option, window, cx,
+            move |_, _, cx| cx.reveal_path(Path::new(&file))));
         for &(op, title) in MANAGE {
             let project = id.to_owned();
-            actions = actions.child(self.action(format!("home-{op}-{id}"), title, window, cx, move |this, cx| {
+            actions = actions.child(self.project_button(format!("home-{op}-{id}"), title, option, window, cx, move |this, _, cx| {
                 this.edit_project(Some(&project), Some(op));
                 if op != "relocate" { this.open_project(&project, CreationPage::Home, "", cx); }
             }));
         }
         if entry["openedAt"].as_u64().unwrap_or_default() > 0 {
             let project = id.to_owned();
-            actions = actions.child(self.action(format!("home-forget-{id}"), "从最近移除", window, cx, move |this, cx| {
+            actions = actions.child(self.project_button(format!("home-forget-{id}"), "从最近移除", option, window, cx, move |this, _, cx| {
                 this.edit_project(None, None);
                 this.send("forgetRecent", json!({"projectId": project}), cx);
             }));
@@ -58,26 +57,27 @@ impl CreationPanel {
         actions
     }
 
-    pub(super) fn project_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn project_edit_title(&self) -> &'static str {
+        let op = label(&self.form["homeAction"]);
+        START.iter().chain(MANAGE).find(|(key, _)| *key == op).map_or("工程管理", |(_, title)| *title)
+    }
+
+    pub(super) fn project_editor(&mut self, option: &Option<studio::Surface>, previous: Option<gpui::FocusHandle>,
+        window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let id = label(&self.form["homeProject"]).to_owned();
         let op = label(&self.form["homeAction"]).to_owned();
         let entry = rows(&self.data["entries"]).iter().find(|e| e["id"] == id);
         let name = entry.map_or("", |e| label(&e["name"])).to_owned();
-        let title = START.iter().chain(MANAGE).find(|(key, _)| *key == op).map_or("工程管理", |(_, title)| *title);
-        let back = if op.is_empty() { "返回首页" } else { "取消" };
-        let mut footer = style::actions().child(self.action("home-back", back, window, cx, |this, _| this.cancel_project_edit()));
-        let mut body = style::settings_card(title, "", p, cx)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && !event.is_held && this.ready() && !this.settings_composing(window, cx) {
-                    this.cancel_project_edit();
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }));
+        let title = self.project_edit_title();
+        let back = if op.is_empty() { "返回" } else { "取消" };
+        let mut footer = style::actions().justify_end().child(self.project_button("home-back", back, option, window, cx,
+            move |this, window, cx| this.back_from_project(&previous, window, cx)));
+        let mut body = div().w_full().min_w_0().flex().flex_col().gap_4();
         if let Some(entry) = entry {
-            body = body.child(style::settings_row(&name, label(&entry["file"]), p));
-            if op.is_empty() { return body.child(self.manage_project(entry, window, cx)).child(footer); }
+            body = body.child(studio::heading(&name).w_full().truncate())
+                .child(studio::caption(label(&entry["file"]), p).w_full().whitespace_normal());
+            if op.is_empty() { return body.child(self.manage_project(entry, option, window, cx)).child(footer); }
             // A failed initial read leaves no form; a failed save keeps the current inputs.
             let read_failed = self.error.is_some() && inputs(&op).iter().all(|&(key, _, _)| !self.fields.contains_key(key));
             if op != "relocate" && (self.opening.is_some() || self.data["project"]["id"] != id || read_failed) {
@@ -88,14 +88,16 @@ impl CreationPanel {
         }
         let initial = if op == "copy" { format!("{name} 副本") } else { name };
         for &(key, arg, label) in inputs(&op) {
-            let field = self.field(key, label, if arg == "name" { &initial } else { "" }, window, cx);
+            let input = self.line_state(key, if arg == "name" { &initial } else { "" }, window, cx);
+            let field = div().min_w_0().flex().flex_col().gap_1().child(label)
+                .child(crate::glass_window::session_dialog::name_field(input, p));
             body = if arg == "name" || op == "pack" { body.child(field) }
-                else { body.child(self.project_path(field, key, arg == "directory", window, cx)) };
+                else { body.child(self.project_path(field, key, arg == "directory", option, window, cx)) };
         }
         let submit = match op.as_str() {
             "rename" => "保存名称", "relocate" => "更新位置", "copy" => "创建副本", "pack" => "导出工程包", _ => title,
         };
-        footer = footer.child(self.action(format!("home-submit-{op}-{id}"), submit, window, cx, move |this, cx| {
+        footer = footer.child(self.project_button(format!("home-submit-{op}-{id}"), submit, option, window, cx, move |this, _, cx| {
             let mut args = json!({});
             if !id.is_empty() { args["projectId"] = json!(id); }
             for &(key, arg, _) in inputs(&op) { args[arg] = json!(this.value(key, cx)); }
@@ -104,7 +106,8 @@ impl CreationPanel {
         body.child(footer)
     }
 
-    fn project_path(&self, field: Div, key: &'static str, directory: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn project_path(&self, field: Div, key: &'static str, directory: bool, option: &Option<studio::Surface>,
+        window: &mut Window, cx: &mut Context<Self>) -> Div {
         let editor = self.fields[key].entity_id();
         let row = style::actions().items_end().child(field.w(px(260.)).flex_grow(1.))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
@@ -113,7 +116,8 @@ impl CreationPanel {
                     cx.notify();
                 }
             }));
-        row.child(self.path_button(if directory { Choose::Directory(key) } else { Choose::File(key) }, window, cx))
+        let choice = if directory { Choose::Directory(key) } else { Choose::File(key) };
+        row.child(self.picker_button(choice, option, window, cx))
     }
 }
 

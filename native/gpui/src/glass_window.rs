@@ -245,7 +245,7 @@ pub(super) fn workspace_tab_bindings() -> Vec<gpui::KeyBinding> {
     .chain(["up", "down", "left", "right", "enter"].into_iter().map(|key| {
         gpui::KeyBinding::new(key, gpui::NoAction, Some("PionModelGrid > Input"))
     })).chain(["escape", "tab", "shift-tab"].into_iter().flat_map(|key| {
-        [crate::backend_interactions::MODEL_KEYS, "PionModelDrawer > Input"].map(|context|
+        [crate::backend_interactions::MODEL_KEYS, "PionModelDrawer > Input", "OneironProjectManager", "OneironProjectManager > Input"].map(|context|
             gpui::KeyBinding::new(key, gpui::NoAction, Some(context)))
     })).collect()
 }
@@ -357,7 +357,7 @@ pub(super) struct RootView {
     panel_search_focus: Option<(ModelSearch, FocusHandle)>,
     divider_focus: BTreeMap<u8, FocusHandle>,
     divider_grab: Option<DividerGrab>,
-    close_press: Option<(TabId, u64, Point<Pixels>)>,
+    close_press: Option<(u8, TabId, u64, Point<Pixels>)>,
     settings_open: bool,
     // Park the current creation route while Settings occupies the full page.
     creation_page: Option<CreationPage>,
@@ -708,6 +708,7 @@ impl RootView {
     }
 
     fn down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.graphics.borrow().picker.borrow().pending().is_some() { return; }
         if self.opening.is_some() {
             self.skip_opening(window, cx);
             window.prevent_default();
@@ -1135,7 +1136,6 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         }
                     }).detach();
                     cx.subscribe_in(&content, window, |this: &mut RootView, _, event: &BackendPickedFiles, window, cx| {
-                        // A native chooser can return before its window regains activation.
                         if !this.backend_media_visible(window, cx) || this.media_dialog_open(cx)
                             || gpui_base::active_focus_trap(window, cx).is_some()
                             || (event.dropped && !window.is_window_active()) { return; }

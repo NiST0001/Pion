@@ -129,15 +129,11 @@ impl CreationPanel {
         let ready = self.can_confirm_review(review);
         let (panel, option) = studio::floating("video-generation-review", p, window, cx);
         let button = |id: &'static str, title: &'static str, enabled: bool, submit: bool, window: &mut Window, cx: &mut Context<Self>| {
-            let key = ElementId::from(id);
-            let button = Button::new(key.clone()).disabled(!enabled).relative().rounded_full().h(px(38.)).px_4()
-                .when(enabled, |b| b.cursor_pointer()).accessibility_label(title).focus_visible(|s| s.underline());
-            let (button, lift) = style::feedback(button, key, self.wire.scope().epoch, enabled, p, window, cx);
-            let color = if !enabled { p.colors().muted } else if submit { p.selection_ink() } else { p.colors().text };
             let args = args.clone();
             let focus = review.focus.clone();
-            style::Projected(button.children(option.as_ref().map(|layer| layer(19., lift)))).text_color(rgb(color))
-                .text_size(px(17.)).child(title).on_click(cx.listener(move |this, event, window, cx| {
+            self.floating_action(id, title, enabled, &option, window, cx)
+                .when(enabled && submit, |b| b.text_color(rgb(p.selection_ink())))
+                .on_click(cx.listener(move |this, event, window, cx| {
                     if !primary_activation(event) { return; }
                     if submit { this.confirm_review(&focus, &args, window, cx); }
                     else { this.dismiss_review(&focus, true, window, cx); }

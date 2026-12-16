@@ -27,11 +27,14 @@ impl RowGrid {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Shape { Rows, Squares, Aspect(f32) }
+
 pub struct RowBand<F> {
     count: usize,
     height: f32,
     gap: f32,
-    squares: bool,
+    shape: Shape,
     build: F,
 }
 
@@ -39,11 +42,16 @@ impl<F> RowBand<F>
 where F: FnMut(Range<usize>, RowGrid, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
 {
     pub fn new(count: usize, height: f32, gap: f32, build: F) -> Self {
-        Self { count, height, gap, build, squares: false }
+        Self { count, height, gap, build, shape: Shape::Rows }
     }
 
     pub fn squares(count: usize, side: f32, gap: f32, build: F) -> Self {
-        Self { squares: true, ..Self::new(count, side, gap, build) }
+        Self { shape: Shape::Squares, ..Self::new(count, side, gap, build) }
+    }
+
+    /// A single card whose final height follows its measured column width.
+    pub fn aspect(ratio: f32, build: F) -> Self {
+        Self { shape: Shape::Aspect(ratio), ..Self::new(1, 0., 0., build) }
     }
 
     fn row_metrics(&self, scale: f32) -> (f32, f32) {
@@ -101,7 +109,10 @@ where F: FnMut(Range<usize>, RowGrid, &mut Window, &mut App) -> Vec<AnyElement> 
         };
         let mut style = Style { flex_shrink: 0., ..Style::default() };
         style.size.width = relative(1.).into();
-        let layout = if self.squares {
+        let layout = if let Shape::Aspect(ratio) = self.shape {
+            style.aspect_ratio = Some(ratio);
+            window.request_layout(style, [], cx)
+        } else if matches!(self.shape, Shape::Squares) {
             window.request_measured_layout(style, move |known, available, _, _| {
                 let width = known.width.unwrap_or_else(|| match available.width {
                     AvailableSpace::Definite(width) => width,
@@ -120,7 +131,11 @@ where F: FnMut(Range<usize>, RowGrid, &mut Window, &mut App) -> Vec<AnyElement> 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut LayoutId, window: &mut Window, cx: &mut App) -> Self::PrepaintState {
         let scale = window.scale_factor();
         let (card, gap) = self.row_metrics(scale);
-        let (columns, card) = if self.squares { grid(bounds.size.width, card, gap, scale) } else { (1, card) };
+        let (columns, card) = match self.shape {
+            Shape::Rows => (1, card),
+            Shape::Squares => grid(bounds.size.width, card, gap, scale),
+            Shape::Aspect(_) => (1, bounds.size.height.as_f32() * scale),
+        };
         let offset = window.pixel_snap(window.element_offset().y);
         // Start from the unscrolled device origin to avoid losing precision
         // from subtracting a large translated scroll coordinate.
@@ -129,7 +144,7 @@ where F: FnMut(Range<usize>, RowGrid, &mut Window, &mut App) -> Vec<AnyElement> 
         let clip = window.content_mask().bounds;
         let height = px(card / scale);
         let grid = RowGrid { columns, left: bounds.left(), device_top, scale, offset, pitch: card + gap,
-            cell: size(if self.squares { height } else { bounds.size.width }, height) };
+            cell: size(if matches!(self.shape, Shape::Squares) { height } else { bounds.size.width }, height) };
         let visible = if height > px(0.) && clip.size.height.as_f32().is_finite()
             && clip.size.width.as_f32().is_finite() && !bounds.intersect(&clip).is_empty() {
             let rows = visible_rows(self.count.div_ceil(columns), |row| grid.row_top(row), height, clip);

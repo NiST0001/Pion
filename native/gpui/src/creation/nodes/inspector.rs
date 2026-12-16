@@ -1,11 +1,11 @@
-//! The inspector edits one selected node. Connections refer to node IDs, never
-//! to the asset that happened to be selected at drag time.
+//! An editor anchored to the selected card. Connections follow node IDs.
 use super::*;
 use gpui::AnyElement;
 use style::PickerChoice;
 
 const ASSET: &str = "node-asset";
 const SOURCE: &str = "node-source";
+const SERVICE: &str = "node-service";
 const MODEL: &str = "node-model";
 type Choice = PickerChoice<(String, String)>;
 
@@ -18,10 +18,15 @@ impl CreationPanel {
         select: impl Fn(&mut Self, String, &mut Context<Self>) + 'static) -> AnyElement {
         let focus = window.use_keyed_state(format!("{name}-focus"), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let key = self.selected.clone();
+        let search = match name {
+            SERVICE => None,
+            MODEL => Some("搜索名称、ID、家族或规格"),
+            _ => Some("搜索名称或编号"),
+        };
         self.picker.render_with_search(style::PickerView {
             id: name, kind: name, title: title.to_owned(), choices: choices.into(), enabled: self.ready(), focus: &focus,
             palette: self.palette, group: |(_, details)| (!details.is_empty()).then_some(details),
-        }, Some("搜索名称或编号"), move |this: &mut Self| {
+        }, search, move |this: &mut Self| {
             (this.page == CreationPage::Nodes && this.ready() && this.selected == key).then_some(&mut this.picker)
         }, |_| {}, move |this, (value, _), cx| {
             this.picker.retire();
@@ -30,8 +35,7 @@ impl CreationPanel {
         }, window, cx)
     }
 
-    fn node_output(&self, node: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
+    fn node_output(&self, node: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let assets = &self.data["project"]["assets"];
         let mut choices = Vec::new();
         if self.picker.is_open(ASSET) {
@@ -44,21 +48,15 @@ impl CreationPanel {
         }
         let output = label(&self.data["nodeOutputs"][id(node)]);
         let pinned = node["assetId"].is_string();
-        let name = if pinned { "固定素材" } else { "自动" };
-        let title = find(assets, output).map(|a| format!("{name} · {}", label(&a["name"]))).unwrap_or_else(|| "选用素材库中的原件…".into());
-        let picker = self.node_picker(ASSET, &title, choices, window, cx, |this, asset, cx| {
+        let name = if pinned { "固定" } else { "自动" };
+        let title = find(assets, output).map(|a| format!("输出 · {name} · {}", label(&a["name"])))
+            .unwrap_or_else(|| "输出 · 选素材".into());
+        self.node_picker(ASSET, &title, choices, window, cx, |this, asset, cx| {
             this.node_edit(Some(json!({"op":"set", "id":this.selected, "assetId":asset})), cx);
-        });
-        let mut body = div().flex_none().min_w_0().flex().flex_col().gap_1().child(studio::caption("输出", p)).child(picker);
-        if pinned && (kind(node) != "audio" || rows(&node["inputs"]).is_empty()) {
-            body = body.child(self.action("node-unpin", "切回创作", window, cx, |this, cx| {
-                this.node_edit(Some(json!({"op":"set", "id":this.selected, "assetId":""})), cx);
-            }));
-        }
-        body
+        })
     }
 
-    fn node_inputs(&self, node: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn node_connections(&self, node: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let nodes = self.node_list();
         let inputs = rows(&node["inputs"]);
@@ -73,10 +71,18 @@ impl CreationPanel {
                 choices.push(choice(id(n), title(n, i), details.lines().next().unwrap_or("尚无输出")));
             }
         }
-        let add = self.node_picker(SOURCE, &format!("输入 · {}  ＋ 连接节点", inputs.len()), choices, window, cx, |this, from, cx| {
+        let add = self.node_picker(SOURCE, &format!("连接节点 · {}", inputs.len()), choices, window, cx, |this, from, cx| {
             this.node_edit(Some(json!({"op":"connect", "id":this.selected, "from":from})), cx);
         });
-        body = body.child(add);
+        let mut row = style::actions().gap_1().child(add)
+            .child(div().flex_1().min_w(px(128.)).child(self.node_output(node, window, cx)));
+        if node["assetId"].is_string() && (kind(node) != "audio" || inputs.is_empty()) {
+            row = row.child(self.action("node-unpin", "切回创作", window, cx, |this, cx| {
+                this.node_edit(Some(json!({"op":"set", "id":this.selected, "assetId":""})), cx);
+            }));
+        }
+        row = row.child(self.action("node-remove", "删除节点", window, cx, Self::remove_node).px_2().text_size(px(14.)));
+        body = body.child(row);
         for (i, source) in inputs.iter().enumerate() {
             let Some((index, n)) = nodes.iter().enumerate().find(|(_, n)| n["id"] == *source) else { continue };
             let from = id(n).to_owned();
@@ -99,23 +105,26 @@ impl CreationPanel {
         let cache = if video { "videoModels" } else { "imageModels" };
         let services = if video { providers::VIDEO } else { providers::IMAGE };
         let provider = services.iter().find(|(key, _)| state["provider"] == *key).map_or(services[0].0, |s| s.0);
-        let mut header = style::actions().gap_1();
-        for &(key, name) in services {
-            let action = self.action(format!("node-service-{key}"), name, window, cx, move |this, cx| {
-                if provider == key { return; }
-                this.picker.retire();
-                this.node_settings(cx, |s| *s = json!({"provider":key}));
-            }).px_2().h(px(28.)).text_size(px(14.));
-            header = header.child(studio::active(action, key == provider, p, window, cx));
-        }
-        let mut body = div().flex().flex_col().flex_none().min_w_0().gap_2();
+        let choices = services.iter().map(|&(key, name)| choice(key, name, "")).collect();
+        let service = self.node_picker(SERVICE, providers::title(provider), choices, window, cx, move |this, key, cx| {
+            if provider != key { this.node_settings(cx, |s| *s = json!({"provider":key})); }
+        });
+        let header = style::actions().gap_1().child(service);
+        let mut body = div().flex().flex_col().flex_none().min_w_0().gap_1();
         if provider == "codex" {
             let models = images::CODEX_MODELS.iter().map(|&(key, name)| choice(key, name, "Codex")).collect();
             let model = state["model"].as_str().unwrap_or(images::CODEX_MODELS[0].0);
             let spec = json!({"qualities":["auto","low","medium","high"],"sizes":["auto","1024x1024","1536x1024","1024x1536"]});
-            return body.child(header).child(self.node_picker(MODEL, model, models, window, cx, |this, model, cx| {
-                this.node_settings(cx, |s| s["model"] = json!(model));
-            })).child(self.model_options(&spec, state, "", window, cx));
+            let name = images::CODEX_MODELS.iter().find(|(id, _)| *id == model).map_or(model, |(_, name)| *name);
+            let picker = self.node_picker(MODEL, name, models, window, cx, |this, model, cx| {
+                this.node_settings(cx, |s| {
+                    if s["model"].as_str().unwrap_or(images::CODEX_MODELS[0].0) != model {
+                        *s = json!({"provider":"codex","model":model});
+                    }
+                });
+            });
+            return body.child(header.child(div().min_w(px(100.)).flex_1().child(picker)).child(self.preview_button(window, cx)))
+                .child(self.model_options(&spec, state, "", window, cx));
         }
         let catalog = &self.data[cache][provider];
         if catalog.is_null() && self.ready() && !self.hover.models.busy() {
@@ -128,13 +137,11 @@ impl CreationPanel {
                 }
             });
         }
-        header = header.child(self.action("node-model-refresh", "↻", window, cx, move |this, cx| {
+        let refresh = self.action("node-model-refresh", "↻", window, cx, move |this, cx| {
             this.picker.retire();
             this.data[cache][provider] = Value::Null;
             this.request_models(provider, media, cx);
-        }).h(px(28.)).w(px(28.)).px_0().accessibility_label("刷新模型"));
-        body = body.child(header);
-        if let Some(error) = catalog["error"].as_str() { body = body.child(studio::caption(error, p)); }
+        }).h(px(28.)).w(px(28.)).px_0().accessibility_label("刷新模型");
         let mut choices = Vec::new();
         if self.picker.is_open(MODEL) {
             for (i, spec) in rows(&catalog["models"]).iter().enumerate() {
@@ -143,9 +150,12 @@ impl CreationPanel {
                     format!("{}  {}", label(&spec["family"]), video::model_details(spec))));
             }
         }
-        let spec = &state["modelSpec"];
+        let spec = if provider == providers::EVO && state["model"].is_string() {
+            rows(&catalog["models"]).iter().find(|s| s["model"] == state["model"] && providers::output_kind(s) == media)
+                .unwrap_or(&state["modelSpec"])
+        } else { &state["modelSpec"] };
         let title = spec["name"].as_str().or(state["model"].as_str()).unwrap_or("选择模型");
-        body = body.child(self.node_picker(MODEL, title, choices, window, cx, move |this, key, cx| {
+        let picker = self.node_picker(MODEL, title, choices, window, cx, move |this, key, cx| {
             let Ok(i) = key.parse::<usize>() else { return };
             let spec = this.data[cache][provider]["models"][i].clone();
             if spec.is_object() {
@@ -153,33 +163,14 @@ impl CreationPanel {
                     if s["modelSpec"] != spec { *s = json!({"provider":provider,"model":spec["model"],"modelSpec":spec}); }
                 });
             }
-        }));
+        });
+        body = body.child(header.child(div().min_w(px(100.)).flex_1().child(picker)).child(refresh)
+            .child(self.preview_button(window, cx)));
+        if let Some(error) = catalog["error"].as_str() { body = body.child(studio::caption(error, p)); }
         if !spec.is_object() { return body; }
         let mut options = state.clone();
         options["director"] = json!({"assetIds":rows(&node["inputs"]).iter().map(|s| &self.data["nodeOutputs"][label(s)]).collect::<Vec<_>>()});
         let seconds = state["duration"].as_u64().map(|v| v.to_string()).unwrap_or_default();
-        if video {
-            let times = rows(&spec["durations"]);
-            if !times.is_empty() {
-                let mut choices = vec![choice("", "默认时长", "")];
-                choices.extend(times.iter().map(|n| choice(&n.to_string(), format!("{n} 秒"), "")));
-                let title = if seconds.is_empty() { "默认时长".to_owned() } else { format!("{seconds} 秒") };
-                body = body.child(self.node_picker("node-time", &title, choices, window, cx, |this, key, cx| {
-                    this.node_settings(cx, |s| if let Ok(seconds) = key.parse::<u64>() { s["duration"] = json!(seconds); }
-                        else { s.as_object_mut().unwrap().remove("duration"); });
-                }));
-            }
-            if spec["generateAudio"] == true {
-                let sound = state["generateAudio"].as_bool();
-                let title = match sound { Some(true) => "同步音频 · 开", Some(false) => "同步音频 · 关", None => "同步音频 · 默认" };
-                body = body.child(self.action("node-audio-toggle", title, window, cx, move |this, cx| {
-                    this.node_settings(cx, |s| match sound {
-                        None => s["generateAudio"] = json!(true), Some(true) => s["generateAudio"] = json!(false),
-                        Some(false) => { s.as_object_mut().unwrap().remove("generateAudio"); }
-                    });
-                }));
-            }
-        }
         body.child(self.model_options(spec, &options, &seconds, window, cx))
     }
 
@@ -208,35 +199,53 @@ impl CreationPanel {
         })).child(studio::caption("在生成任务中关联录好的音频，或连接有声素材直接合成。", self.palette))
     }
 
-    pub(super) fn node_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn node_editor(&mut self, reviewing: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         let p = self.palette;
-        let pane = style::settings_surface(p, cx).p_3().gap_2();
-        let selected = self.node_list().iter().position(|n| id(n) == self.selected);
-        let pane = motion::page("node-inspector", selected.map_or(0, |i| i + 1), pane, p, window, cx);
-        let Some(index) = selected else {
-            return pane.justify_center().gap_3().child(studio::heading("节点创作"))
-                .child(studio::caption("选中节点，填写描述或指定素材。", p))
-                .child(studio::caption("从右侧实心点拖到下一张卡片，按连线顺序传递输出。", p))
-                .child(studio::caption("拖空白移动画布，滚轮缩放。", p));
-        };
-        let node = self.node_list()[index].clone();
-        let mut head = style::actions().justify_between().flex_none().child(studio::heading(&title(&node, index)));
-        let audio = kind(&node) == "audio";
+        let selected = self.node_list().iter().position(|n| id(n) == self.selected && label(&n["folderId"]) == self.board.folder);
+        let offset = motion::switch("node-editor", selected.map_or(0, |i| i + 1), motion::timing(165, p, window, cx), window, cx);
+        let index = selected?;
+        let node = &self.node_list()[index];
+        let card = self.board.editor_anchor(node)?;
+        let area = self.board.rect.get().size;
+        let edge = px(10.);
+        let width = (area.width - edge * 2.).clamp(px(1.), px(560.));
+        let left = (card.center().x - width * 0.5).clamp(edge, (area.width - edge - width).max(edge));
+        let above = card.top() - edge * 2.;
+        let below = area.height - card.bottom() - edge * 2.;
+        let flip = below < px(128.) && above > below;
+        let room = if flip { above } else { below };
+        let limit = room.clamp(px(128.), px(380.));
+        let inset = area.height - edge - room.max(limit) + px(6. * offset.abs());
+
+        // A dropdown or the generation preview gets the shared foreground glass while open.
+        let nested = !self.enabled || reviewing || [ASSET, SOURCE, SERVICE, MODEL].into_iter().any(|id| self.picker.is_open(id));
+        let (pane, _) = if nested { studio::floating_shell("node-editor", p, None) }
+            else { studio::floating("node-editor", p, window, cx) };
+        let pane = pane.absolute().left(left).w(width).max_h(limit).p(px(10.)).gap_1()
+            .when_else(flip, |d| d.bottom(inset), |d| d.top(inset))
+            .opacity(1. - 0.4 * offset.abs()).role(gpui::Role::Group).aria_label(title(node, index))
+            .on_key_down(cx.listener(move |this, e: &gpui::KeyDownEvent, window, cx| {
+                if !nested && e.keystroke.key == "escape" && !e.prefer_character_input && !this.settings_composing(window, cx) {
+                    this.select_node("");
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }));
+        let audio = kind(node) == "audio";
         let pinned = node["assetId"].is_string();
-        if !audio && !pinned { head = head.child(self.preview_button(window, cx)); }
-        let mut form = video::pane_scroll("node-properties").track_scroll(&self.board.inspector).gap_3()
-            .child(self.node_output(&node, window, cx)).child(self.node_inputs(&node, window, cx));
+        let mut form = video::pane_scroll("node-properties").flex_initial().track_scroll(&self.board.editor_scroll).gap_1();
         if !pinned && (!audio || rows(&node["inputs"]).is_empty()) {
-            let key = format!("node:{}", id(&node));
-            let text = self.board.drafts.get(id(&node)).map_or_else(|| label(&node["prompt"]), String::as_str).to_owned();
-            let name = if node["settings"]["mode"] == "tts" { "台词" } else { "创作描述" };
-            form = form.child(self.body_field(&key, name, &text, window, cx).flex_none());
+            let key = format!("node:{}", id(node));
+            let text = self.board.drafts.get(id(node)).map_or_else(|| label(&node["prompt"]), String::as_str).to_owned();
+            form = form.child(self.body_input(&key, &text, window, cx));
         }
+        let node = &self.node_list()[index];
         if audio && (!pinned || !rows(&node["inputs"]).is_empty()) {
-            form = form.child(self.audio_controls(&node, window, cx).flex_none());
+            form = form.child(self.audio_controls(node, window, cx).flex_none());
         } else if !audio && !pinned {
-            form = form.child(self.node_model(&node, window, cx));
+            form = form.child(self.node_model(node, window, cx));
         }
+        form = form.child(self.node_connections(node, window, cx));
         if let Some(job) = rows(&self.data["project"]["jobs"]).iter().rev().find(|j| j["nodeId"] == node["id"]) {
             let status = match label(&job["status"]) {
                 "done" => "已入库", "failed" => "生成失败", "submitted" => "已提交", "unknown" => "待核对",
@@ -248,7 +257,6 @@ impl CreationPanel {
                 this.form["nodeJob"] = job_id.clone();
             }).flex_none());
         }
-        let remove = self.action("node-remove", "删除节点", window, cx, Self::remove_node).text_size(px(14.));
-        pane.child(head).child(form).child(style::actions().justify_end().flex_none().child(remove))
+        Some(pane.child(form))
     }
 }
