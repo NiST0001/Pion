@@ -1,7 +1,7 @@
 {
   "name": "oneiron",
   "productName": "Oneiron",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Oneiron desktop app for the pi coding agent",
   "type": "module",
   "license": "MIT",

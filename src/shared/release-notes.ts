@@ -8,6 +8,14 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    version: '0.2.6',
+    changes: [
+      '默认配置目录改为 oneiron。可在「设置 → 通用」确认迁移旧配置，重启后生效，保留旧目录和替换前的备份。',
+      '设置中可查看和自定义快捷键。',
+      '「设置 → 关于」补充第三方声明与字体许可，创作工作台标明即梦 CLI 为外部工具。'
+    ]
+  },
+  {
     version: '0.2.5',
     changes: [
       '创作工作台新增任务进度栏，显示生成、视频导出和批量素材操作进度。',
