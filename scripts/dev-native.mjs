@@ -175,7 +175,7 @@ try {
   log(`starting ${launch.mode === 'interactive' ? 'Oneiron development window' : launch.mode}`)
   // Interactive workspaces inherit the ordinary desktop/agent environment, as main does.
   // Diagnostics and read-only launches retain their minimal environment.
-  const env = nativeWindowEnvironment(launch)
+  const env = nativeWindowEnvironment(launch, directories)
   checkInterrupted()
   stage?.check()
   await new Promise((resolve, reject) => {

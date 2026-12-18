@@ -6,7 +6,7 @@ pub(super) use options::{accepts_video, option_caption, option_name, reset_video
 
 pub(super) const JIMENG: &str = "jimeng-novel";
 pub(super) const EVO: &str = "evolink";
-pub(super) const VIDEO: &[(&str, &str)] = &[(JIMENG, "即梦"), (EVO, "EvoLink")];
+pub(super) const VIDEO: &[(&str, &str)] = &[(JIMENG, "即梦 CLI"), (EVO, "EvoLink")];
 pub(super) const IMAGE: &[(&str, &str)] = &[("codex", "Codex"), VIDEO[0], VIDEO[1]];
 
 pub(super) fn title(key: &str) -> &str {

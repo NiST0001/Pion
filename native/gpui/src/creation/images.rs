@@ -454,7 +454,7 @@ impl CreationPanel {
             else { format!("jimeng-novel {}", label(&cli["version"])) };
         let key = if services[providers::EVO]["configured"] == true { "已配置 EVOLINK_API_KEY" }
             else { "请设置 EVOLINK_API_KEY 并重启 Oneiron" };
-        card.child(style::settings_row("即梦", &status, p)).child(style::settings_row("EvoLink API", key, p))
+        card.child(style::settings_row("即梦 CLI（外部工具）", &status, p)).child(style::settings_row("EvoLink API", key, p))
     }
 
     fn attachment_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> BTreeMap<String, Div> {
@@ -571,7 +571,7 @@ impl CreationPanel {
         let entities = looks(project);
         for (step, title, detail) in [
             ("query", "进行中与待核对", ""),
-            (providers::JIMENG, "即梦 · 待提交生成", "直接发送描述和所列原件，可能立即消耗积分。无预报价。"),
+            (providers::JIMENG, "即梦 CLI · 待提交生成", "通过本机 CLI 发送描述和所列原件，可能立即消耗账号积分。请确认素材已获授权。无预报价。"),
             (providers::EVO, "EvoLink · 待提交生成", "将原件上传至 EvoLink 文件服务，按所选 API 模型付费生成。参考素材可能另计费，无预报价。"),
             ("submit", "Codex · 待提交生成", "一次确认后直接发送描述和所列原件。实际模型版本未报告，失败或中止也可能消耗额度。"),
             ("retrieve", "原件已就绪", "取回原图或视频并保存到本工程。已另选版本的片段保留当前选择。"),

@@ -459,6 +459,7 @@ impl CreationPanel {
                 if this.board.loose_wire() { this.board_input(SliderInput::Cancel, e.position, cx); }
             })).on_scroll(cx.listener(Self::board_scroll))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                let event = &pion_native_dev::shortcuts::local_event(event);
                 let mods = event.keystroke.modifiers;
                 if !keys.is_focused(window) || !this.ready() || event.prefer_character_input || mods.function || mods.alt { return; }
                 let command = (mods.control ^ mods.platform) && !event.is_held;

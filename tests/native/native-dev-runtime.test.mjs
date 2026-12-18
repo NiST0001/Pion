@@ -1,11 +1,43 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { nativeBuildRuntime, nativeCatalogArguments, nativeRuntimeConfig, nativeWorkspaceArguments } from '../../scripts/native-dev-runtime.mjs'
+import { nativeBuildRuntime, nativeCatalogArguments, nativeRuntimeConfig, nativeWorkspaceArguments, nativeWindowEnvironment } from '../../scripts/native-dev-runtime.mjs'
+
+test('confirmed profile migration copies the old tree once and retains the replaced profile', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'oneiron-migrate-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const userData = join(root, 'oneiron'), old = join(root, 'pion')
+  const start = () => nativeWindowEnvironment({ mode: 'interactive' }, { userData }).PION_NATIVE_PROFILE_MIGRATION
+  const override = process.env.PION_USER_DATA_DIR
+  t.after(() => {
+    if (override === undefined) delete process.env.PION_USER_DATA_DIR
+    else process.env.PION_USER_DATA_DIR = override
+  })
+  delete process.env.PION_USER_DATA_DIR
+  await mkdir(userData)
+  await writeFile(join(userData, 'existing'), 'keep')
+  assert.equal(start(), 'missing')
+  await mkdir(join(old, 'native-drafts'), { recursive: true })
+  await writeFile(join(old, 'native-drafts', 'draft'), 'old')
+  assert.equal(start(), 'ready')
+  assert.deepEqual(await readdir(userData), ['existing'])
+  await writeFile(join(userData, '.migrate-pion.json'), JSON.stringify({ confirmed: true }))
+  process.env.PION_USER_DATA_DIR = userData
+  assert.equal(start(), undefined)
+  delete process.env.PION_USER_DATA_DIR
+  const result = start()
+  assert.match(result, /^done:/)
+  assert.equal(await readFile(join(result.slice(5), 'existing'), 'utf8'), 'keep')
+  assert.equal(await readFile(join(userData, 'native-drafts', 'draft'), 'utf8'), 'old')
+  await writeFile(join(userData, 'native-drafts', 'draft'), 'new')
+  assert.equal(start(), 'ready')
+  assert.equal(await readFile(join(old, 'native-drafts', 'draft'), 'utf8'), 'old')
+  assert.equal(await readFile(join(userData, 'native-drafts', 'draft'), 'utf8'), 'new')
+})
 
 const workspaceArgs = [
   '--read-only-entry', '/artifacts with spaces/agent-sidecar.mjs',
@@ -57,11 +89,11 @@ console.log(JSON.stringify(nativePionDirectories(getAgentDir)))`
     const directories = (env = {}) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', command], {
       cwd: home, env: { HOME: home, ...env }, encoding: 'utf8'
     }))
-    const defaults = { userData: join(home, '.config/pion'), sdkAgentDir: join(home, '.pi/agent') }
+    const defaults = { userData: join(home, '.config/oneiron'), sdkAgentDir: join(home, '.pi/agent') }
     assert.deepEqual(directories(), defaults)
     assert.deepEqual(directories({ XDG_DATA_HOME: '/installer-only', XDG_CONFIG_HOME: 'relative', PION_USER_DATA_DIR: '  ' }), defaults)
     assert.deepEqual(directories({ XDG_CONFIG_HOME: join(home, 'custom config'), PI_CODING_AGENT_DIR: '~/.pion/agent' }), {
-      userData: join(home, 'custom config/pion'), sdkAgentDir: join(home, '.pion/agent')
+      userData: join(home, 'custom config/oneiron'), sdkAgentDir: join(home, '.pion/agent')
     })
     assert.deepEqual(directories({ XDG_CONFIG_HOME: '/unused', PION_USER_DATA_DIR: ' override ', PI_CODING_AGENT_DIR: pathToFileURL(join(home, 'my agent')).href }), {
       userData: join(home, 'override'), sdkAgentDir: join(home, 'my agent')

@@ -290,6 +290,7 @@ fn is_chat_mode_press(event: &KeyDownEvent) -> bool {
 }
 
 fn keyword_step(stroke: &gpui::Keystroke) -> Option<bool> {
+    let stroke = pion_native_dev::shortcuts::local_key(stroke);
     let mods = stroke.modifiers;
     (stroke.key.eq_ignore_ascii_case("n") && !mods.control && !mods.platform && !mods.alt && !mods.function)
         .then_some(mods.shift || stroke.key == "N")
@@ -301,6 +302,11 @@ fn init_workspace_keys(cx: &mut App) {
     // case, plus F12 from an outer overlay, only for this window root type.
     cx.intercept_keystrokes(|event, window, cx| {
         let Some(root) = RootView::for_window(window, cx) else { return; };
+        if pion_native_dev::shortcuts::capture(&event.keystroke, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if root.read(cx).opening.is_some() {
             root.update(cx, |root, cx| root.skip_opening(window, cx));
             if matches!(event.keystroke.key.as_str(), "escape" | "enter" | "space") {
@@ -838,6 +844,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
     let topbar_state = Rc::new(RefCell::new(TopbarShared::default()));
     let static_wallpaper = background.is_some();
     let ui_store = Store::open(ui_preferences);
+    let shortcuts = ui_store.shortcuts();
     let opening_config = ui_store.opening();
     let (wallpaper_settings, wallpaper_error) = match ui_store.wallpaper() {
         Ok(settings) => (settings, None),
@@ -873,6 +880,10 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
         // GPUI clears windows before awaiting on_app_quit (200 ms; no quit veto there).
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         let close_state = state.clone();
+        let store = Rc::downgrade(&state);
+        pion_native_dev::shortcuts::install(shortcuts, move |keys| {
+            store.upgrade().unwrap().borrow_mut().ui_store.save_shortcuts(keys)
+        });
         let window_state = state.clone();
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(800.)), cx))),

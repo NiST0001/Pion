@@ -114,7 +114,7 @@ Node 按工作树复用 `.pion-native-dev-cache`，每次从独立的 `0700` 暂
 
 构建失败或收到 SIGINT/SIGTERM 时停止本次在途构建；暂存区仅在写入方退出且应用未启动或已正常退出时清理。退出未确认则保留暂存区，其他启动的暂存区不动。
 
-Oneiron 普通启动沿用原 profile，数据目录、配置文件名、环境变量、可执行命令及内部 ID 保持兼容，无需导入：`PION_USER_DATA_DIR` 显式覆盖优先，否则取绝对 `$XDG_CONFIG_HOME/pion`，再回退 `~/.config/pion`。Pi 根由本工作树的 SDK 路径助手解析，支持 `PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`。切换前端不搬迁或清理用户数据；正常运行沿原 owner 读取和保存。日常启动忽略旧 `.pion-profile-writer.lock`；同时用多个实例编辑同一份设置，较晚的保存可能覆盖较早的修改。显式离线导入是独立维护操作。
+Oneiron 普通启动优先使用 `PION_USER_DATA_DIR`，否则取绝对 `$XDG_CONFIG_HOME/oneiron`，缺省 `~/.config/oneiron`。在「设置 → 通用 → 迁移旧配置」确认后，完全退出所有实例，再启动一次。启动器复制同级 `pion` 全目录，当前 `oneiron` 留在同级 `oneiron.backup-*`，旧目录保留。请预留一份完整副本的磁盘空间。显式覆盖目录时跳过迁移。Pi 根由本工作树的 SDK 路径助手解析，支持 `PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`。切换前端不搬迁或清理用户数据；正常运行沿原 owner 读取和保存。日常启动忽略旧 `.pion-profile-writer.lock`；同时用多个实例编辑同一份设置，较晚的保存可能覆盖较早的修改。显式离线导入是独立维护操作。
 
 工作树只决定构建来源和应用进程的启动目录；普通启动不传 `--read-only-cwd`。初始项目由业务侧从该 profile 的项目登记选择最近可用目录，缺少可用登记时使用主目录。临时 HOME/XDG/Pi 及 fixture 可执行文件回归覆盖启动器参数；普通业务窗口与真实会话未纳入启动收据。
 
@@ -217,6 +217,20 @@ Pi Durable 的渐进替换提案见 [迁移方案](pi-durable-migration.md)；�
 
 旧 [实施计划](native/migration/gpui-migration-plan.md) 保留 P0–P7 历史；当前入口和未签收范围见 [切换台账](native/gpui-transition-ledger.md)。Linux Wayland 是开发目标；Windows、macOS 与 X11/XWayland 无现行 GPUI 二进制支持声明。
 
+### 桌面平台支持矩阵
+
+| 层级 | Linux Wayland | macOS | Windows |
+| --- | --- | --- | --- |
+| GPUI 窗口与启动探针 | 原生入口；窗口要求可连接的 Wayland socket | 入口明确拒绝 | 入口明确拒绝 |
+| 工作区和图形 | Wayland 平台与同帧 WGPU 合成 | 缺 macOS 窗口和同帧合成接线 | 缺 Win32 窗口和同帧合成接线 |
+| 系统功能 | Wayland 剪贴板、`notify-send`、`xdg-open`、GIO | 需适配剪贴板、通知、打开方式及文件操作 | 同左；另核 ConPTY、路径和子进程管道 |
+| 后端检查 | 常规 CI | 手动候选工作流可选 Node 检查 | 常规 CI 有无窗口后端测试，终端服务已有 `ComSpec` 分支 |
+| 本机安装与智能体 | 提供本机安装脚本；已核对的 PostgreSQL、Hindsight 运行包为 Linux x64 | 缺对应运行包、应用包与签名公证流程 | 缺对应运行包、安装入口与签名流程 |
+
+**核对依据**：[主入口](../native/gpui/src/main.rs)的 `run()` 在 `--probe-only` 分支前检查系统；多个窗口模块仅为 Linux 编译。[桌面依赖](../native/gpui/Cargo.toml)选择 Wayland，[渲染库](../native/raytrace/Cargo.toml)显式选择 Vulkan。移植时需先验证平台窗口、图形设备和 GPUI 绘制是否能共享同一帧，再接 IME、剪贴板、通知、终端与文件操作。更改目标三元组或移除入口判断仍缺这些实现。
+
+[本机安装](../scripts/install-local.mjs)限 Linux。[候选包检查](../scripts/native-package.mjs)可识别 Mach-O 和 PE 格式，[候选工作流](../.github/workflows/native-candidate.yml)可选择三个系统做 Node 检查，Rust 桌面检查仅覆盖 Linux。[常规工作流](../.github/workflows/quality.yml)中的 Windows 测试针对后端。以上为源码范围，macOS 和 Windows 的编译、启动、实机交互和安装均待独立验证。
+
 ## 本机安装（Linux Wayland）
 
 先退出正在运行的 Oneiron。使用与开发入口相同的 Node、已准备好的项目依赖（含 SDK 补丁）和 Rust 离线缓存。Cargo 路径沿用 `native/gpui/dev-runtime.local.json` 或本次环境变量。
@@ -234,7 +248,7 @@ npm run install:local -- --without-creation  # 选装基础版，和上一行二
 
 - 默认位置为 `~/.local/share/pion/versions/<版本>`。绝对 `XDG_DATA_HOME` 可替代 `~/.local/share`。安装完成后，`~/.local/bin/pion` 绑定实际程序目录，应用菜单显示 Oneiron，百合图标来自 `native/gpui/icons/lily.png`。Wayland 按 `dev.pion.native` 匹配窗口。
 - 同版重装直接替换；升级后移除本安装根内原启动器指向的 GPUI 程序，无备份、无自动版本递增。构建失败保留现有入口。历史 Electron 目录、已有独立备份与其他程序目录保持原样。
-- 安装只写程序和桌面入口。启动沿用原 profile 和 Pi 根，外观偏好使用 profile 下的 `ui-preferences.local.json`。安装结束后自行启动。P7 候选维护、许可验收及正式发行仍独立。
+- 安装只写程序和桌面入口。启动使用上述 Oneiron 配置目录和 Pi 根，外观偏好使用 profile 下的 `ui-preferences.local.json`。安装结束后自行启动。P7 候选维护、许可验收及正式发行仍独立。
 
 ## 优化与共享基础设施
 

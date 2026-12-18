@@ -157,6 +157,19 @@ fn path() -> PathBuf {
     fs::DirBuilder::new().mode(0o700).create(&p).unwrap(); p.join("settings.json")
 }
 #[test]
+fn shortcut_bindings_survive_reopen_and_reset() {
+    let p = path();
+    let mut store = Store::open(Some(p.clone()));
+    let keys = [("f12".to_owned(), "ctrl-k".to_owned())].into();
+    store.save_shortcuts(&keys).unwrap();
+    let mut reopened = Store::open(Some(p.clone()));
+    assert_eq!(reopened.shortcuts(), keys);
+    reopened.save_shortcuts(&Default::default()).unwrap();
+    assert!(Store::open(Some(p.clone())).shortcuts().is_empty());
+    fs::remove_dir_all(p.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn opening_restores_independent_clips_and_keeps_other_preferences() {
     use opening::{Clip, Direction};
     let p = path();

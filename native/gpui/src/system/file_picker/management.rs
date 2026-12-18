@@ -94,6 +94,7 @@ impl Browser {
 
     pub(super) fn management_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use Cmd::*;
+        let event = &pion_native_dev::shortcuts::local_event(event);
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let cmd = match (m.control || m.platform, m.shift, key) {

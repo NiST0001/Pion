@@ -80,6 +80,12 @@ impl Store {
         let value = match style { RunStyle::Text => "text", RunStyle::Pixels => "pixels" };
         self.save_editor_setting("run_indicator", json!(value))
     }
+    pub(crate) fn shortcuts(&self) -> pion_native_dev::shortcuts::Bindings {
+        serde_json::from_value(self.document["shortcuts"].clone()).unwrap_or_default()
+    }
+    pub(crate) fn save_shortcuts(&mut self, keys: &pion_native_dev::shortcuts::Bindings) -> Result<(), String> {
+        self.save_editor_setting("shortcuts", json!(keys))
+    }
     pub(crate) fn composer_rows(&self) -> usize {
         self.document.get("composer_rows").and_then(Value::as_u64)
             .filter(|rows| *rows > 0).unwrap_or(20) as usize

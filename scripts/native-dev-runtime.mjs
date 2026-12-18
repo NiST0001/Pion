@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -231,8 +231,7 @@ export function nativeNodeOutputs(buildDir) {
 export function nativePionDirectories(getAgentDir) {
   const override = process.env.PION_USER_DATA_DIR?.trim()
   const config = process.env.XDG_CONFIG_HOME
-  // Preserve the established Linux profile location, separate from XDG_DATA_HOME.
-  const userData = override ? resolve(override) : join(config && isAbsolute(config) ? config : join(homedir(), '.config'), 'pion')
+  const userData = override ? resolve(override) : join(config && isAbsolute(config) ? config : join(homedir(), '.config'), 'oneiron')
   const agentDir = getAgentDir()
   if (!agentDir || agentDir.includes('\0') || !isAbsolute(userData)) throw new Error('Invalid Oneiron workspace directories')
   return { userData, sdkAgentDir: isAbsolute(agentDir) ? agentDir : resolve(agentDir) }
@@ -333,9 +332,42 @@ export function nativeBotRuntimeRoot(root, env = process.env) {
     existsSync(join(base, 'runtime-assets/stage2/postgres/bin/initdb')))
 }
 
-export function nativeWindowEnvironment(launch) {
+// Called only by the default launchers, before either GPUI or its sidecar opens the profile.
+function migrateProfile(profile) {
+  const source = join(profile, '..', 'pion')
+  const request = join(profile, '.migrate-pion.json')
+  if (!existsSync(request)) return existsSync(source) ? 'ready' : 'missing'
+
+  // Consume the explicit request once. Keep the current profile in place during the copy.
+  let stage
+  try {
+    if (JSON.parse(readFileSync(request, 'utf8')).confirmed !== true) return 'failed'
+    unlinkSync(request)
+    if (!statSync(source, { throwIfNoEntry: false })?.isDirectory()) return 'missing'
+    stage = mkdtempSync(profile + '.import-')
+    cpSync(source, stage, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true,
+      filter: path => path !== join(source, '.migrate-pion.json') })
+    const backup = profile + '.backup-' + stage.slice(-6)
+    renameSync(profile, backup)
+    try { renameSync(stage, profile) } catch (error) {
+      renameSync(backup, profile)
+      throw error
+    }
+    return 'done:' + backup
+  } catch (error) {
+    console.error('[Oneiron] 旧配置迁移失败：', error)
+    if (stage) rmSync(stage, { recursive: true, force: true })
+    return 'failed'
+  }
+}
+
+export function nativeWindowEnvironment(launch, directories) {
   if (launch.mode === 'interactive') {
     const env = { ...process.env }
+    delete env.PION_NATIVE_PROFILE_MIGRATION
+    if (directories && !env.PION_USER_DATA_DIR?.trim()) {
+      env.PION_NATIVE_PROFILE_MIGRATION = migrateProfile(directories.userData)
+    }
     const root = nativeBotRuntimeRoot(resolve(import.meta.dirname, '..'), env)
     if (root) env.PION_BOT_RUNTIME_ROOT = root
     return env

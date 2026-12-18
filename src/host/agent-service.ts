@@ -699,6 +699,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   }
   const sdkMetadataVersion = 'unknown'
   const preferencesDomain = createNativePreferencesDomain({ display: nativeDisplay, readOnly,
+        migration: readOnly ? undefined : process.env.PION_NATIVE_PROFILE_MIGRATION,
         setTheme: (themeId, guard) => nativeTheme.set(themeId, guard),
         readSessionName: async context => commandSource.sessionName?.('', context),
         captureExisting: (target, context) => {

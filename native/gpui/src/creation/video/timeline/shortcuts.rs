@@ -90,15 +90,17 @@ impl CreationPanel {
     }
 
     pub(in crate::creation::video) fn program_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
+        let stroke = pion_native_dev::shortcuts::local_key(&event.keystroke);
+        let key = stroke.key.as_str();
         if matches!(key, "space" | "i" | "o" | "left" | "right" | "home" | "end")
-            || (key == "x" && event.keystroke.modifiers.alt) {
+            || (key == "x" && stroke.modifiers.alt) {
             self.timeline_key(event, window, cx);
         }
     }
 
     pub(super) fn timeline_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ready() { return; }
+        let event = &pion_native_dev::shortcuts::local_event(event);
         let Some(key) = self.sequence().and_then(|seq| shortcut(event, seq, &self.video)) else { return };
         if self.settings_composing(window, cx) { return; }
         match key {

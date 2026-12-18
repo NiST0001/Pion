@@ -46,6 +46,8 @@ pub mod p4_git;
 pub mod p4_verification;
 #[path = "settings/usage.rs"]
 pub mod p4_usage;
+#[path = "settings/shortcuts.rs"]
+pub mod shortcuts;
 #[path = "settings/preferences.rs"]
 pub mod p4_preferences;
 #[path = "system/receipts.rs"]

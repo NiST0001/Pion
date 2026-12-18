@@ -25,14 +25,14 @@ mod creation;
 use creation::CreationDock;
 pub(crate) use creation::CreationLink;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Destination { General, Session, Appearance, About, Diagnostics, Models, Providers, Subagents, Capabilities, Security, Questions, Notifications, TaskHistory, Verification, SessionAction, Archive, Clone, Usage, Plugins, Creation }
+pub(crate) enum Destination { General, Session, Appearance, Shortcuts, About, Diagnostics, Models, Providers, Subagents, Capabilities, Security, Questions, Notifications, TaskHistory, Verification, SessionAction, Archive, Clone, Usage, Plugins, Creation }
 
 impl Destination {
     fn pane(self) -> usize {
         match self {
             Self::Models | Self::Providers | Self::Subagents => 0,
             Self::Capabilities | Self::Security | Self::Questions | Self::Notifications => 1,
-            Self::General | Self::Session | Self::Appearance | Self::About | Self::Diagnostics => PREFERENCES,
+            Self::General | Self::Session | Self::Appearance | Self::Shortcuts | Self::About | Self::Diagnostics => PREFERENCES,
             Self::TaskHistory => 2, Self::Verification => 4, Self::Creation => CREATION,
             Self::SessionAction | Self::Archive | Self::Clone => 5, Self::Usage => 6, Self::Plugins => PLUGINS,
         }
@@ -46,7 +46,7 @@ pub(crate) fn global_request(request: &BusinessRequest) -> bool {
         Some("usage" | "plugins" | "notifications" | "bots" | "creation") => true,
         Some("capabilities") => matches!(request.params["operation"].as_str(), Some("question.get" | "question.set"))
             || (matches!(request.params["operation"].as_str(), Some("snapshot" | "update")) && request.params["target"].is_null()),
-        Some("preferences") => matches!(request.params["operation"].as_str(), Some("read" | "theme.set" | "display.set" | "about" | "about.page" | "diagnostics.read")),
+        Some("preferences") => matches!(request.params["operation"].as_str(), Some("read" | "theme.set" | "display.set" | "migration.set" | "about" | "about.page" | "diagnostics.read")),
         _ => false,
     }
 }
@@ -392,10 +392,10 @@ impl BusinessWorkbench {
                     Some(Destination::Notifications) => "notifications", _ => "tools" };
                 self.capabilities.update(cx, |pane, cx| { pane.set_page(page, cx); pane.refresh(cx); });
             }
-            Some(Destination::General | Destination::Session | Destination::Appearance | Destination::About | Destination::Diagnostics) => {
+            Some(Destination::General | Destination::Session | Destination::Appearance | Destination::Shortcuts | Destination::About | Destination::Diagnostics) => {
                 let page = match self.destination { Some(Destination::Session) => PreferencesPage::Session,
                     Some(Destination::Appearance) => PreferencesPage::Appearance, Some(Destination::About) => PreferencesPage::About,
-                    Some(Destination::Diagnostics) => PreferencesPage::Diagnostics, _ => PreferencesPage::General };
+                    Some(Destination::Shortcuts) => PreferencesPage::Shortcuts, Some(Destination::Diagnostics) => PreferencesPage::Diagnostics, _ => PreferencesPage::General };
                 self.preferences.update(cx, |pane, cx| pane.set_page(page, cx));
             }
             Some(Destination::Archive) => {
@@ -446,7 +446,7 @@ impl BusinessWorkbench {
             Some(Destination::Capabilities | Destination::Security | Destination::Questions | Destination::Notifications) => self.capabilities.update(cx, |pane, cx| pane.set_topbar_inset(inset, cx)),
             Some(Destination::Usage) => self.usage.update(cx, |pane, cx| pane.set_topbar_inset(inset, cx)),
             Some(Destination::Plugins) => self.plugins.update(cx, |pane, cx| pane.set_topbar_inset(inset, cx)),
-            Some(Destination::General | Destination::Session | Destination::Appearance | Destination::About | Destination::Diagnostics) =>
+            Some(Destination::General | Destination::Session | Destination::Appearance | Destination::Shortcuts | Destination::About | Destination::Diagnostics) =>
                 self.preferences.update(cx, |pane, cx| pane.set_topbar_inset(inset, cx)),
             // Context pages and Composer's Clone drawer are not Settings destinations.
             Some(Destination::TaskHistory | Destination::Verification | Destination::SessionAction | Destination::Archive | Destination::Clone | Destination::Creation) | None => {}
@@ -539,7 +539,7 @@ impl BusinessWorkbench {
             Some(Destination::Models | Destination::Subagents) => self.models.update(cx, |pane, cx| pane.settings_composing(window, cx)),
             Some(Destination::Providers) => self.models.update(cx, |pane, cx| pane.settings_composing(window, cx))
                 || self.auth.update(cx, |pane, cx| pane.auth_composing(window, cx)),
-            Some(Destination::General | Destination::Session | Destination::Appearance | Destination::About | Destination::Diagnostics) =>
+            Some(Destination::General | Destination::Session | Destination::Appearance | Destination::Shortcuts | Destination::About | Destination::Diagnostics) =>
                 self.preferences.update(cx, |pane, cx| pane.settings_composing(window, cx)),
             Some(Destination::Questions) => self.capabilities.update(cx, |pane, cx| pane.settings_composing(window, cx)),
             Some(Destination::Plugins) => self.plugins.update(cx, |pane, cx| pane.settings_composing(window, cx)),
@@ -719,7 +719,7 @@ impl Render for BusinessWorkbench {
         let pane = match destination {
             Destination::Models | Destination::Providers | Destination::Subagents => self.models.clone().into_any_element(),
             Destination::Capabilities | Destination::Security | Destination::Questions | Destination::Notifications => self.capabilities.clone().into_any_element(),
-            Destination::General | Destination::Session | Destination::Appearance | Destination::About | Destination::Diagnostics => self.preferences.clone().into_any_element(),
+            Destination::General | Destination::Session | Destination::Appearance | Destination::Shortcuts | Destination::About | Destination::Diagnostics => self.preferences.clone().into_any_element(),
             Destination::TaskHistory if self.task_route_current(cx) => self.tasks.clone().into_any_element(),
             Destination::TaskHistory => return root,
             Destination::Verification => self.verification.clone().into_any_element(),

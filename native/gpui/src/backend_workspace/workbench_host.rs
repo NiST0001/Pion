@@ -143,7 +143,7 @@ impl Workspace {
         // Global Settings can remain available from Bot or a non-Chat dock tab.
         // Selection-bound operations still require the exact admitted Chat target.
         let global_settings = self.workbench.dock_bots || self.workbench.dock_usage || matches!(self.workbench.destination, Some(Destination::Models | Destination::Providers | Destination::Subagents
-            | Destination::General | Destination::Session | Destination::Appearance | Destination::About | Destination::Diagnostics
+            | Destination::General | Destination::Session | Destination::Appearance | Destination::Shortcuts | Destination::About | Destination::Diagnostics
             | Destination::Capabilities | Destination::Security | Destination::Questions | Destination::Notifications | Destination::Plugins | Destination::Usage | Destination::Creation));
         let active = presented && (self.active || global_settings) && owner.state() == OwnerState::Ready
             && owner.mode() == AgentMode::Interactive && owner.connection_epoch() == epoch;

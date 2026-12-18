@@ -80,6 +80,48 @@ impl PreferencesPanel {
             cx,
         )
     }
+    fn shortcuts_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        use crate::shortcuts::{self, GROUPS};
+        let p = self.palette;
+        let (bindings, recording) = shortcuts::snapshot();
+        let mut body = div().track_focus(&self.shortcut_focus).flex().flex_col().gap_3()
+            .child(hint("点击按键后按下新组合，Esc 取消。相同按键的用途一起更改。", p));
+        let mut index = 0usize;
+        for &(group, rows) in GROUPS {
+            let mut section = card(group, "", p, cx);
+            for &(key, label) in rows {
+                let active = recording == Some(key);
+                let custom = bindings.get(key);
+                let title = if active { "请按键…".to_owned() } else {
+                    custom.map_or(key, String::as_str).to_uppercase()
+                };
+                let mut line = row(label, "", p).child(self.action(("key-record", index), title,
+                    true, active || custom.is_some(), move |panel, window, cx| {
+                        panel.shortcut_error = None;
+                        window.focus(&panel.shortcut_focus, cx);
+                        if active { shortcuts::cancel(cx.weak_entity()); }
+                        else { shortcuts::record(cx.weak_entity(), key); }
+                        cx.notify();
+                    }, window, cx));
+                if custom.is_some() {
+                    line = line.child(self.action(("key-reset", index), format!("恢复 {}", key.to_uppercase()),
+                        true, false, move |panel, _, cx| {
+                            shortcuts::cancel(cx.weak_entity());
+                            panel.shortcut_error = shortcuts::change(Some(key), None).err().map(|e| (key, e));
+                            cx.notify();
+                        }, window, cx));
+                }
+                section = section.child(line);
+                if let Some((target, error)) = &self.shortcut_error {
+                    if *target == key { section = section.child(hint(error, p).text_color(rgb(p.colors().warm))); }
+                }
+                index += 1;
+            }
+            body = body.child(section);
+        }
+        body
+    }
+
     fn general_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let enabled = self.enabled() && self.display.is_some();
@@ -193,6 +235,37 @@ impl PreferencesPanel {
             .child(metrics)
             .child(history)
             .child(links)
+            .when_some(self.migration.as_deref(), |view, status| {
+                let mut section = card("配置迁移", "", p, cx);
+                if self.migration_confirmation {
+                    section = section
+                        .child(hint("请先关闭其他 Oneiron 窗口。下次启动时将完整复制 pion，包括设置、项目登记、草稿、用量和智能体资料。当前 oneiron 目录会先备份，再整体替换。旧目录保留。", p))
+                        .child(div().flex().flex_wrap().gap_2()
+                            .child(self.action("migration-confirm", "确认备份并替换", enabled, false,
+                                |panel, _, cx| {
+                                    panel.migration_confirmation = false;
+                                    panel.submit("migration.set", json!({"confirmed":true}), cx);
+                                }, window, cx))
+                            .child(self.action("migration-cancel", "取消", enabled, false,
+                                |panel, _, cx| { panel.migration_confirmation = false; cx.notify(); }, window, cx)));
+                } else {
+                    if let Some(path) = status.strip_prefix("done:") {
+                        section = section.child(hint(&format!("迁移完成。原配置备份：{path}"), p));
+                    } else if status == "pending" {
+                        section = section.child(hint("已安排迁移。请完全退出 Oneiron 后重新启动。", p));
+                    } else {
+                        if status == "missing" {
+                            section = section.child(hint("未找到旧配置目录 pion。", p));
+                        } else if status == "failed" {
+                            section = section.child(hint("迁移失败，请检查目录权限和磁盘空间后重试。", p));
+                        }
+                        section = section.child(self.action("migration-start", "迁移旧配置",
+                            enabled && status != "missing", false,
+                            |panel, _, cx| { panel.migration_confirmation = true; cx.notify(); }, window, cx));
+                    }
+                }
+                view.child(section)
+            })
     }
     fn session_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
@@ -417,12 +490,16 @@ impl PreferencesPanel {
                 cx,
             )
             .child(hint("GPUI 原生工作台 · Node 业务服务 · Pi SDK", p))
-            .child(self.action("emoji-license", "Noto Color Emoji · OFL-1.1", self.scope.active,
+            .child(self.action("emoji-license", "第三方声明与字体许可", self.scope.active,
                 self.emoji_license_open, |panel, _, cx| {
                     panel.emoji_license_open = !panel.emoji_license_open;
                     cx.notify();
                 }, window, cx))
-            .when(self.emoji_license_open, |card| card.child(hint(crate::emoji::LICENSE, p))),
+            .when(self.emoji_license_open, |card| card
+                .child(hint("Oneiron · MIT。Pi SDK、GPUI、Naga 及其他依赖分别保留原许可。完整清单见安装目录或源码中的 native/licenses/THIRD_PARTY_NOTICES.md。", p))
+                .child(hint("第三方服务由各提供商独立运营。即梦 CLI 由用户另行安装和登录，服务及商标归原权利人。", p))
+                .child(hint("Noto Color Emoji · OFL-1.1", p))
+                .child(hint(crate::emoji::LICENSE, p))),
         );
         if let Some((version, license)) = &self.preview_about {
             return body.child(card("编译包信息", "本地诊断预览 · 静态构建元数据", p, cx)
@@ -534,6 +611,7 @@ impl Render for PreferencesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_editors(window, cx);
         let (title, detail) = match self.page {
+            PreferencesPage::Shortcuts => ("快捷键", ""),
             PreferencesPage::General => ("通用", "调整显示、列表与日常工作偏好。"),
             PreferencesPage::Session => ("会话", "当前会话的信息、消息行为与工具。"),
             PreferencesPage::Appearance => ("外观", "主题、背景与画面效果。按 F12 快速定位画面参数。"),
@@ -542,14 +620,21 @@ impl Render for PreferencesPanel {
         };
         let refresh = self.action(
             "preferences-refresh",
-            "刷新",
+            if self.page == PreferencesPage::Shortcuts { "全部恢复默认" } else { "刷新" },
             self.scope.active,
             false,
-            |panel, _, cx| panel.refresh(cx),
+            |panel, _, cx| {
+                if panel.page == PreferencesPage::Shortcuts {
+                    crate::shortcuts::cancel(cx.weak_entity());
+                    panel.shortcut_error = crate::shortcuts::change(None, None).err().map(|e| ("f12", e));
+                    cx.notify();
+                } else { panel.refresh(cx); }
+            },
             window,
             cx,
         );
         let content = match self.page {
+            PreferencesPage::Shortcuts => self.shortcuts_view(window, cx),
             PreferencesPage::General => self.general_view(window, cx),
             PreferencesPage::Session => self.session_view(window, cx),
             PreferencesPage::Appearance => self.appearance_view(),

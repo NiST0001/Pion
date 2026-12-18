@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+import { writeAtomicJson } from '../../../main/atomic-json-file'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import type { NativeDisplayResponse } from '../../../shared/native-display-settings'
 import { isThemeId, type ThemeId } from '../../../shared/theme'
@@ -32,9 +34,10 @@ interface PreferencesPorts {
   about: { version: string; sdkVersion: string; nodeVersion: string; profileDir: string; agentDir: string
     releaseNotes: readonly { version: string; date?: string; changes: readonly string[] }[] }
   diagnostics(context: NativeBusinessContext): unknown
+  migration?: string | undefined
   readOnly?: boolean
 }
-const operations = ['read', 'theme.set', 'display.set', 'session.read', 'session.set', 'about', 'about.page', 'diagnostics.read'] as const
+const operations = ['read', 'theme.set', 'display.set', 'migration.set', 'session.read', 'session.set', 'about', 'about.page', 'diagnostics.read'] as const
 const object = (raw: unknown): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid preferences arguments')
   return raw as Record<string, unknown>
@@ -51,6 +54,7 @@ export function parseNativeSessionPreferencesPatch(raw: unknown): NativeSessionP
   return { [key]: value }
 }
 export function createNativePreferencesDomain(ports: PreferencesPorts): NativeBusinessDomain {
+  let migration = ports.migration
   return {
     domain: 'preferences', operations,
     async execute(operation, raw, context) {
@@ -61,6 +65,14 @@ export function createNativePreferencesDomain(ports: PreferencesPorts): NativeBu
       const session = operation === 'session.read' || operation === 'session.set'
       if (session && !context.target) throw new Error('Session target required')
       if (!session && operation !== 'diagnostics.read' && context.target) throw new Error('Global preferences target required')
+      if (operation === 'migration.set') {
+        if (count !== 1 || args.confirmed !== true || (migration !== 'ready' && migration !== 'failed')) {
+          throw new Error('Profile migration requires confirmation and the default profile')
+        }
+        await writeAtomicJson(join(ports.about.profileDir, '.migrate-pion.json'), { confirmed: true }, context.assertCurrent)
+        migration = 'pending'
+        return { migration }
+      }
       if (operation === 'read' || operation === 'theme.set' || operation === 'display.set') {
         if (operation === 'theme.set') {
           if (count !== 1 || !isThemeId(args.themeId)) throw new Error('Invalid theme')
@@ -75,7 +87,7 @@ export function createNativePreferencesDomain(ports: PreferencesPorts): NativeBu
           ? await ports.display.patchPreferences(args.patch, context.assertCurrent)
           : await ports.display.read({}, context.assertCurrent)
         if (operation === 'read') context.assertCurrent()
-        return { display }
+        return { display, ...(operation === 'read' && migration ? { migration } : {}) }
       }
       if (session) {
         if (operation === 'session.set' && (count !== 2 || typeof args.expectedBackendId !== 'string' || !args.expectedBackendId)) throw new Error('Invalid session owner')

@@ -2,8 +2,8 @@
 use super::{section_title, settings_navigation};
 use pion_raytrace_lab::{appearance::visible_targets, panel, panel_layout::{CATEGORIES, sections}};
 
-const ITEMS: [&str; 15] = [
-    "统计显示|显示用时|显示估算费用|新会话位置 · 自动排列到最上面或最下面 置顶 置底|会话预览程度|历史导航条间距|历史导航最大条数",
+const ITEMS: [&str; 16] = [
+    "统计显示|显示用时|显示估算费用|新会话位置 · 自动排列到最上面或最下面 置顶 置底|会话预览程度|历史导航条间距|历史导航最大条数|迁移旧配置 配置迁移 pion oneiron",
     "启动动画 · 百合 聚拢 驻留 消散 方向 速度 持续时间 预览|背景 · 黎明海面 预览|像素动态背景|SVG 背景路径|页面字体 · 界面字体 · 字体名称或文件路径|代码字体 · Maple Mono 字体名称或文件路径|Emoji 字体 · Noto Color Emoji 表情 字体名称或文件路径|输入框 · 自动增高 最大可见行数|输入框 · 状态栏运行提示 动态文字 像素动画|画面参数 F12",
     "编译包信息|项目许可证|OFL-1.1 字体许可|版本与本机路径|Oneiron 配置目录|Pi Agent 根目录|更新日志",
     "主会话模型|模型目录|显示模型|隐藏模型|推理支持",
@@ -18,6 +18,7 @@ const ITEMS: [&str; 15] = [
     "系统通知 · 会话完成通知|权限提醒",
     "会话快照|会话 ID|会话文件|消息数量|当前模型|诊断摘要",
     "安装与启用创作模块 · 实体 图像 视频|最近项目与作品数量",
+    "键盘绑定 · 录入组合键 · 恢复默认",
 ];
 
 pub(super) type Hit = (usize, Option<&'static str>, &'static str);
@@ -38,7 +39,20 @@ pub(super) fn results(business: bool, query: &str) -> Vec<Hit> {
             }
         };
         ITEMS[index].split('|').for_each(&mut add);
-        if index == 1 {
+        if index == 15 {
+            drop(add);
+            let (bindings, _) = pion_native_dev::shortcuts::snapshot();
+            let terms = query.replace('+', "-");
+            for &(group, rows) in pion_native_dev::shortcuts::GROUPS {
+                for &(id, label) in rows {
+                    let current = bindings.get(id).map_or(id, String::as_str);
+                    let key = format!("{title} {group} {label} {id} {current}").to_lowercase();
+                    if terms.split_whitespace().all(|word| key.contains(word)) {
+                        hits.push((index, None, label));
+                    }
+                }
+            }
+        } else if index == 1 {
             crate::dot_background::ui::landscape_names().for_each(&mut add);
             for category in CATEGORIES {
                 add(category.label());
@@ -61,6 +75,7 @@ fn settings_search_respects_navigation_and_indexes_renderer_fields() {
     assert!(results(false, "自动压缩").is_empty());
     assert!(results(false, "创作").is_empty());
     assert_eq!(super::section_destination(results(true, "创作 视频")[0].0), Some(super::Destination::Creation));
+    assert_eq!(results(true, "快捷键 Ctrl+Shift+F9")[0].0, 15);
     assert_eq!(results(true, "新会话 最下")[0].0, 0);
     assert_eq!(results(true, "子代理 并发")[0].0, 9);
     assert_eq!(results(true, "base url")[0].0, 7);

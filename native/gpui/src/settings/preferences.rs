@@ -30,19 +30,20 @@ pub enum PreferencesPage {
     Session,
     Appearance,
     About,
+    Shortcuts,
     Diagnostics,
 }
 impl PreferencesPage {
     fn operation(self) -> &'static str {
         match self {
-            Self::General | Self::Appearance => "read",
+            Self::General | Self::Appearance | Self::Shortcuts => "read",
             Self::Session => "session.read",
             Self::About => "about",
             Self::Diagnostics => "diagnostics.read",
         }
     }
     fn global(self) -> bool {
-        matches!(self, Self::General | Self::Appearance | Self::About)
+        matches!(self, Self::General | Self::Appearance | Self::About | Self::Shortcuts)
     }
 }
 /// The host routes commands through its existing confirmation/permission/fee handling.
@@ -96,6 +97,9 @@ pub struct AppearanceExtras {
 }
 
 pub struct PreferencesPanel {
+    pub(crate) shortcut_focus: FocusHandle,
+    pub(crate) shortcut_error: Option<(&'static str, String)>,
+    _shortcut_blur: Subscription,
     page: PreferencesPage,
     palette: NativePalette,
     topbar_inset: Pixels,
@@ -118,6 +122,8 @@ pub struct PreferencesPanel {
     emoji_license_open: bool,
     expanded_releases: Vec<String>,
     compact_confirmation: bool,
+    migration: Option<String>,
+    migration_confirmation: bool,
     appearance_extra: Option<AppearanceExtras>,
     preview_about: Option<(String, String)>,
 }
@@ -176,7 +182,13 @@ impl PreferencesPanel {
             }
         })
         .collect();
+        let shortcut_focus = cx.focus_handle();
+        let blur = cx.on_blur(&shortcut_focus, window, |_, _, cx| {
+            crate::shortcuts::cancel(cx.weak_entity());
+            cx.notify();
+        });
         Self {
+            shortcut_focus, shortcut_error: None, _shortcut_blur: blur,
             page: PreferencesPage::General,
             palette,
             topbar_inset: px(0.),
@@ -204,6 +216,8 @@ impl PreferencesPanel {
             emoji_license_open: false,
             expanded_releases: Vec::new(),
             compact_confirmation: false,
+            migration: None,
+            migration_confirmation: false,
             appearance_extra: None,
             preview_about: None,
         }
@@ -250,6 +264,7 @@ impl PreferencesPanel {
             || self.scope.target != scope.target
             || self.scope.selection != scope.selection;
         let epoch_changed = self.scope.epoch != scope.epoch;
+        if !scope.active { crate::shortcuts::cancel(cx.weak_entity()); }
         self.scope = scope;
         if changed_target {
             self.session = None;
@@ -257,7 +272,9 @@ impl PreferencesPanel {
             self.editors[0].dirty = false;
             self.editors[0].baseline.clear();
             self.compact_confirmation = false;
+            self.migration_confirmation = false;
             if epoch_changed {
+                self.migration = None;
                 self.display = None;
                 self.about = None;
                 self.navigation_patch.clear();
@@ -278,10 +295,12 @@ impl PreferencesPanel {
     /// Call for a genuinely selected page, including an explicit click on its current category.
     pub fn set_page(&mut self, page: PreferencesPage, cx: &mut Context<Self>) {
         if self.page != page {
+            crate::shortcuts::cancel(cx.weak_entity());
             self.page = page;
             self.stamp = Rc::new(());
             self.picker.retire();
             self.compact_confirmation = false;
+            self.migration_confirmation = false;
             // Retire an in-flight page even when both categories use global scope.
             self.state.set_scope(BusinessScope {
                 active: false,
@@ -299,7 +318,7 @@ impl PreferencesPanel {
         cx.notify();
     }
     fn plan_read(&mut self) {
-        if self.preview_about.is_some() {
+        if self.page == PreferencesPage::Shortcuts || self.preview_about.is_some() {
             self.reads.retire();
             return;
         }
@@ -343,7 +362,7 @@ impl PreferencesPanel {
             && (plan
                 || matches!(
                     reply.operation.as_str(),
-                    "theme.set" | "display.set" | "session.set"
+                    "theme.set" | "display.set" | "session.set" | "migration.set"
                 ))
         {
             if reply.error {
@@ -368,6 +387,10 @@ impl PreferencesPanel {
         cx: &mut Context<Self>,
     ) -> bool {
         match operation {
+            "migration.set" => {
+                self.migration = payload["migration"].as_str().map(str::to_owned);
+                self.migration.is_some()
+            }
             "read" | "theme.set" | "display.set" => {
                 let Ok(metadata) = Metadata::parse(&payload["display"]) else {
                     return false;
@@ -383,6 +406,9 @@ impl PreferencesPanel {
                             }
                         }
                     }
+                }
+                if operation == "read" {
+                    self.migration = payload["migration"].as_str().map(str::to_owned);
                 }
                 self.display = Some(metadata.clone());
                 cx.emit(PreferencesEvent::Display { metadata });

@@ -13,13 +13,14 @@ const temporary: string[] = []
 afterEach(async () => { await Promise.all(temporary.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
 const target = { cwd: '/project', sessionPath: '/session.jsonl', sessionId: 'id', selectionRevision: 1 }
 function fixture(readOnly = false, releaseNotes: readonly { version: string; date?: string; changes: readonly string[] }[] =
-  Array.from({ length: 21 }, (_, index) => ({ version: String(index), changes: [`complete ${index}`] }))) {
+  Array.from({ length: 21 }, (_, index) => ({ version: String(index), changes: [`complete ${index}`] })), migrationProfile?: string) {
   const snapshot = { active: true, backendId: 'existing', autoRetry: false }
   const lease = { backendId: 'existing', assertCurrent: vi.fn(), read: vi.fn(async () => snapshot), set: vi.fn(async () => {}) }
   const display = { read: vi.fn(async () => ({ themeId: 'plain-dark' })), patchPreferences: vi.fn(async () => ({ preferences: { showCost: false } })) }
   const setTheme = vi.fn(async () => {}), captureExisting = vi.fn(() => lease)
   const domain = createNativePreferencesDomain({ display: display as never, setTheme, captureExisting, readOnly,
-    about: { version: 'app', sdkVersion: 'sdk', nodeVersion: 'node', profileDir: '/profile', agentDir: '/agent',
+    migration: migrationProfile ? 'ready' : undefined,
+    about: { version: 'app', sdkVersion: 'sdk', nodeVersion: 'node', profileDir: migrationProfile ?? '/profile', agentDir: '/agent',
       releaseNotes },
     diagnostics: () => [{ title: 'Host', detail: 'safe summary' }] })
   const service = createNativeBusinessService({ domains: [domain], ownerId: 1, assertCurrent() {}, assertTarget() {} })
@@ -30,6 +31,21 @@ function fixture(readOnly = false, releaseNotes: readonly { version: string; dat
 }
 
 describe('native preferences', () => {
+  it('schedules migration only after explicit confirmation in the default interactive profile', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'oneiron-preferences-')); temporary.push(directory)
+    for (const f of [fixture(), fixture(true, [], directory)]) {
+      await expect(f.request('migration.set', { confirmed: true })).rejects.toThrow()
+      await f.service.shutdown()
+    }
+    const f = fixture(false, [], directory)
+    expect((await f.request('read')).payload).toMatchObject({ migration: 'ready' })
+    await expect(f.request('migration.set', {})).rejects.toThrow()
+    expect(await fs.readdir(directory)).toEqual([])
+    expect((await f.request('migration.set', { confirmed: true })).payload).toEqual({ migration: 'pending' })
+    expect(JSON.parse(await readFile(join(directory, '.migrate-pion.json'), 'utf8'))).toEqual({ confirmed: true })
+    expect((await f.request('read')).payload).toMatchObject({ migration: 'pending' })
+    await f.service.shutdown()
+  })
   it('patches only preferences while retaining imported and unknown records, and retries settled read failures', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'pion-preferences-')); temporary.push(directory)
     const file = join(directory, 'display.json')

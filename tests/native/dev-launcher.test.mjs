@@ -318,8 +318,8 @@ linuxTest('local GPUI install replaces only the active program, preserves versio
     assert.deepEqual(await fixture.recorded(), ['--probe-only'])
     await run()
     assert.deepEqual(await fixture.recorded(), ['--interactive', '--read-only-entry', join(service, 'agent-sidecar.mjs'),
-      '--read-only-user-data', join(home, '.config/pion'), '--read-only-sdk-agent-dir', join(home, '.pi/agent'),
-      '--read-only-runtime-entry', join(service, 'agent-runtime.mjs'), '--ui-preferences', join(home, '.config/pion/ui-preferences.local.json')])
+      '--read-only-user-data', join(home, '.config/oneiron'), '--read-only-sdk-agent-dir', join(home, '.pi/agent'),
+      '--read-only-runtime-entry', join(service, 'agent-runtime.mjs'), '--ui-preferences', join(home, '.config/oneiron/ui-preferences.local.json')])
     assert.equal(await readFile(join(home, '.config/pion/settings.json'), 'utf8'), 'keep user settings')
     assert.equal(await readFile(join(data, 'pion/app/package.json'), 'utf8'), 'keep legacy app')
     const menu = await readFile(join(data, 'applications/pion.desktop'), 'utf8')
@@ -373,7 +373,7 @@ linuxTest('default launches warm reuse per checkout, with distinct stages and un
       const root = join(home, checkout)
       const { launch, launchWithCargo, recorded, cargoRecord } = await recordingLauncher(root, home)
       const buildRecord = await stubBundler(root)
-      const profile = join(home, '.config/pion'), sdk = join(home, '.pi/agent')
+      const profile = join(home, '.config/oneiron'), sdk = join(home, '.pi/agent')
       const expected = stage => ['--interactive', ...workspace(
         join(stage, 'main/agent-sidecar.mjs'), profile, sdk, join(stage, 'main/agent-runtime.mjs')
       ), '--ui-preferences', join(root, 'native/gpui/ui-preferences.local.json')]
@@ -909,7 +909,7 @@ linuxTest('default launch uses the regular roots and leaves markers present befo
   try {
     for (const timing of ['before', 'during']) {
       const root = join(await realpath(home), timing)
-      const profile = join(root, '.config/pion'), sdk = join(root, '.pi/agent')
+      const profile = join(root, '.config/oneiron'), sdk = join(root, '.pi/agent')
       const marker = join(profile, '.pion-profile-writer.lock')
       const target = join(root, 'missing')
       const { launchWithCargo, recorded } = await recordingLauncher(root, root, {
@@ -1013,7 +1013,7 @@ linuxTest('branch handoff uses the checked-out native entry without running the 
       const [stage] = await stagedBuilds(target, build)
       // The process runs in the selected worktree; the app gets no project cwd override.
       assert.deepEqual(await app.recorded(), ['--interactive', ...workspace(
-        join(stage, 'main/agent-sidecar.mjs'), join(configHome, 'pion'), sdk,
+        join(stage, 'main/agent-sidecar.mjs'), join(configHome, 'oneiron'), sdk,
         join(stage, 'main/agent-runtime.mjs')
       ), '--ui-preferences', join(target, 'native/gpui/ui-preferences.local.json')])
       const cargoArgs = await readFile(app.cargoRecord, 'utf8')

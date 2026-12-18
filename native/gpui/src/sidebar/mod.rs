@@ -180,19 +180,19 @@ impl FooterLayout {
 use crate::business_workbench::Destination;
 const SECTIONS: [&str; 3] = ["通用", "外观", "关于"];
 // Keep stored/host section indices independent from the visual grouping.
-const BUSINESS_SECTIONS: [(&str, Destination); 12] = [
+const BUSINESS_SECTIONS: [(&str, Destination); 13] = [
     ("模型", Destination::Models), ("工具与能力", Destination::Capabilities),
     ("插件", Destination::Plugins), ("使用总览", Destination::Usage),
     ("提供商", Destination::Providers), ("会话", Destination::Session),
     ("子代理", Destination::Subagents), ("项目安全", Destination::Security),
     ("AI 提问", Destination::Questions), ("通知", Destination::Notifications),
-    ("诊断", Destination::Diagnostics), ("创作", Destination::Creation),
+    ("诊断", Destination::Diagnostics), ("创作", Destination::Creation), ("快捷键", Destination::Shortcuts),
 ];
 const LOCAL_SETTINGS_ORDER: [(usize, Option<&str>); 3] = [
     (0, None), (1, None), (2, None),
 ];
-const BUSINESS_SETTINGS_ORDER: [(usize, Option<&str>); 15] = [
-    (0, Some("基础偏好")), (1, None), (8, None), (14, None),
+const BUSINESS_SETTINGS_ORDER: [(usize, Option<&str>); 16] = [
+    (0, Some("基础偏好")), (1, None), (15, None), (8, None), (14, None),
     (3, Some("模型与代理")), (7, None), (9, None),
     (4, Some("工具与安全")), (10, None), (11, None), (12, None),
     (5, Some("管理与信息")), (6, None), (13, None), (2, None),

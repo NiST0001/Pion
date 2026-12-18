@@ -1,48 +1,116 @@
+<div align="center">
+
+<img src="native/gpui/icons/lily.png" width="76" alt="Oneiron 像素百合">
+
 # Oneiron
 
-[pi coding agent](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 的原生桌面客户端。当前唯一桌面前端为 GPUI，开发目标为 Linux Wayland；候选包和正式发行仍阻断。
+**在同一个窗口里写代码、与智能体协作、剪辑短片。**
 
-## 从源码运行
+基于 [Pi Coding Agent](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 的原生桌面工作区 · Linux / Wayland · Rust / GPUI · [MIT](LICENSE)
 
-需要 Linux Wayland、Node ≥ 22.19（推荐 Node 24）、已准备的 Node 依赖及匹配的 Rust 工具链与离线缓存。详见[开发说明](docs/development.md)。
+[快速开始](#快速开始) · [项目与对话](#项目与对话) · [长期智能体](#长期智能体) · [创作工作台](#创作工作台) · [外观](#外观) · [文档](#文档)
+
+<img src="docs/images/oneiron/harbor.webp" width="100%" alt="Oneiron 首页：废墟圣环背景与最近会话">
+
+</div>
+
+## 快速开始
+
+目前仅支持使用 **Wayland** 的 Linux 桌面。[macOS 和 Windows 版](docs/development.md#桌面平台支持矩阵)暂未推出。
+
+**首次使用**：从应用菜单打开 **Oneiron**，或在终端运行 `pion`。在设置中选择模型，添加项目文件夹，确认信任该项目后新建会话。可以先用「计划」讨论方案，再切到「构建」修改代码。
+
+**从源码运行**：先安装 Node.js 22.19 或更高版本（推荐 24）和 Rust 工具链，按[开发说明](docs/development.md)提前下载离线构建所需的 Rust 依赖。然后在仓库根目录运行：
 
 ```bash
-./dev.sh       # 构建并启动 GPUI 开发版；也可用 npm run dev 或 npm start
-npm run build  # 构建 GPUI release 和 Node 服务，不启动窗口
-npm run install:local  # 将当前版本安装为本机默认的 pion 和 Oneiron 菜单入口
+npm ci     # 安装 Node 依赖并应用 Pi SDK 补丁
+./dev.sh   # 构建并启动开发版
 ```
 
-默认启动仍需要 Node、Pi SDK 和业务 sidecar，沿用本机原有配置与 Pi agent 根。现有会话、设置、凭据和包配置留在原处，无需导入。内置工具使用 `oneiron_*` 名称（如 `oneiron_task`）。旧会话和工具开关可继续使用；数据路径、`PION_*` 环境变量和 `pion` 启动命令保持原样。`--branch` 直接调用所选工作树的 `scripts/dev-native.mjs`；缺原生入口即停止。
+| 构建与安装                             | 命令                                          |
+| -------------------------------------- | --------------------------------------------- |
+| 仅构建                                 | `npm run build`                               |
+| 为当前用户安装 Oneiron，包含创作工作台 | `npm run install:local`                       |
+| 安装基础版，不含创作工作台             | `npm run install:local -- --without-creation` |
 
-本机安装前请先退出 Oneiron。也可运行 `bash scripts/install-local.sh`。安装沿用 `package.json` 版本号，同版可重装；升级直接替换旧版，**不留程序备份**。运行 `~/.local/bin/pion --version` 查看版本。详见[本机安装](docs/development.md#本机安装linux-wayland)。
+> 两个版本都支持[长期智能体](#长期智能体)。如果要从源码安装并使用这项功能，请先按[安装说明](docs/bots.md#运行条件)将数据库和记忆服务放到指定目录。安装脚本会复制这些文件，跳过下载。
 
-## 使用
+<details>
+<summary><strong>从旧版迁移配置与备份数据</strong></summary>
 
-- 在侧栏选择项目和会话；提供商与模型在「设置」配置。会话状态栏也可打开模型与思考等级选择器。
-- 要保留会话关联，请在侧栏右键项目或分支，核对新路径后确认改名。项目改名移动真实目录，保留分支名；分支改名同时修改本地 Git 分支和工作树目录，主工作树的分支改名会移动项目根目录。远端保持原样。在文件管理器中改名，旧会话仍归原路径。
-- 顶栏「创作」可建独立工程、整理实体和图片、剪辑多轨音视频。默认含创作，可在「设置 → 创作」关闭或[选装基础版](docs/native/creation-build.md)。跟着[三镜六帧示例](docs/native/creation-quickstart.md)用自己的图片做一部 15 秒短片，本地剪辑和导出无需生成服务。
-- 顶栏「智能体」可创建普通或心智智能体，右键展开「记忆」。首次使用请先准备 [PostgreSQL 和记忆运行包](docs/bots.md#运行条件)。
-- 新会话首轮正常结束后，Oneiron 会用当前模型额外请求一次，生成并保存标题，可能产生费用。手动命名优先；生成失败时保留首条消息预览。
-- **Enter** 发送（运行中沿原引导语义），**Tab** 排队，**Shift+Enter** 换行。支持图片、文件和 `@` 引用；历史跳转条用于定位，回底按钮用于恢复跟随。
-- 添加附件、项目目录和创作素材时，可切换**列表、网格、分栏、详情**（文件区按 **Ctrl+1/2/3/4**）。列表和网格双击进入文件夹，分栏单击文件夹向右展开，点左栏其他目录可切换分支。选中图片后点「预览」或按 **F3** 放大，**Esc** 返回。
-- 文件选择器侧栏可选**图文、图标、文字**，仅图标时点 **»** 展开。点「收藏当前」或在文件区按 **Ctrl+D** 收藏当前目录，也可以右键文件夹选择「收藏文件夹」。每项可自定义分组、名称、颜色、图标，或显示完整路径。拖动收藏调整顺序，右键编辑或取消收藏。侧栏还可打开最近位置、目录树、回收站、常用目录和设备。
-- 文件选择器中按 **Ctrl+L** 输入路径并实时预览。用 **↑↓** 切换候选，**Tab** 补全，**Enter** 进入目录或定位文件。编辑路径时按 **Esc** 恢复原列表，再按一次取消。**Ctrl+F** 搜索当前目录，**Ctrl+H** 切换隐藏项。点面包屑返回上级，点「筛选」开启子目录搜索，按扩展名、大小、修改日期筛选、排序和分组。Ctrl+滚轮缩放，Ctrl+0 复位。附件和素材可用 Ctrl 点选多项、Shift 连选或拖动空白处框选。
-- 右键或点「管理」操作本机文件。**Ctrl+N / Ctrl+Shift+N** 新建文件 / 文件夹，**F2** 改名，**Ctrl+C/X/V** 复制、剪切、粘贴，**Ctrl+I** 看属性。内部拖到目录默认移动，按 Ctrl 复制。**Delete** 送到回收站，**Shift+Delete** 列出目标并确认后永久删除。**Ctrl+Z / Ctrl+Shift+Z** 撤销 / 重做可逆操作。**文件操作即时生效，取消选择只关闭选择器。**
-- 选中后按**空格**快速预览，方向键换项，Esc 返回。图片、目录和文本可直接查看；PDF 可翻页，音视频可看波形或取帧，压缩包可浏览清单，OBJ/STL 可转动线框。可选系统工具及范围见[文件核心](native/files/README.md)。
-- 输入 `/` 查看命令。普通子代理、任务历史和 `/verify` 保留；独立 `/agents` 工作流已退役，旧数据原地保留。
-- 内置 [Noto Color Emoji](native/gpui/fonts/OFL.txt)（OFL-1.1）。在「设置 → 外观 → 页面字体 → Emoji 字体」填写字体名或本机文件绝对路径，留空应用恢复内置字体。
-- 开场时点击或按 Esc 即可跳过。在「设置 → 外观 → 启动动画」分别选择聚拢、驻留、消散的方向和速度，点「组合预览」查看全程，再点「保存开场」。也可关闭「启动时播放」。
-- 在「设置 → 外观 → 背景」点击预览卡片即可切换并保存。默认是黎明海面，另有[四款像素动态背景](native/raytrace/src/landscape/)和本机 SVG。首次使用 SVG 时，填写本机文件绝对路径并按回车。
-- 「统计」显示本轮和已保留运行的累计用时。AI 消息左侧默认橙色光条，用户消息右侧默认淡蓝色。按 F12，在「调整对象」选择对应光条，在「渲染」中调色和亮度，亮度设为 0 可单独关闭。
-- 切到「终端」即可输入命令。每个项目或工作树复用自己的 Shell。Linux 使用 Oneiron 的 Bash 提示符和代码字体，跳过系统与个人启动脚本，命令历史只留在本次 Shell。**Ctrl+C** 中断命令，拖选后按 **Ctrl+Shift+C** 复制，**Ctrl+Shift+V** 粘贴文本。切换页签保留进程。终端依赖与运行时 Node 匹配的 `node-pty`。
-- 主题、场景、玻璃与渲染选项位于「设置 → 外观」，F12 可直达画面参数。
+Oneiron 默认将项目列表、设置和草稿保存在 `~/.config/oneiron`。如果 `XDG_CONFIG_HOME` 指向绝对路径，则使用 `$XDG_CONFIG_HOME/oneiron`。
+
+点击「设置 → 通用 → 迁移旧配置」并确认，关闭所有 Oneiron 窗口后重新启动。程序会先将当前配置备份到同级的 `oneiron.backup-*`，再完整复制旧 `pion` 目录，**替换当前配置**。旧目录保留，两份配置不会合并。用 `PION_USER_DATA_DIR` 自定义配置目录时，程序会跳过迁移。
+
+Pi 会话与认证默认保存在 `~/.pi/agent`，可用 `PI_CODING_AGENT_DIR` 指定。备份时请另存此目录、外部智能体目录和创作工程。
+
+</details>
+
+## 项目与对话
+
+按项目、Git 工作树和文件夹整理会话。长按顶栏页签 **0.4 秒**，拖到边缘即可分栏，让对话、代码审查和终端并排显示。
+
+![对话中的 TypeScript 代码块与复制按钮](docs/images/oneiron/beacon.webp)
+
+![写作对话中的简短回复](docs/images/oneiron/night.webp)
+
+- **回看对话**：用左侧跳转条定位到某轮，输入 `/keyword 关键词` 搜索正文，也可从一条消息分叉，尝试另一种方案。
+- **跟进任务**：在输入框上方查看思考、工具和消息队列；在「任务」页管理步骤、依赖和进度。临时分工可开启子代理，默认关闭。
+- **核对改动**：对话内回看当轮修改，「审查」查看当前工作树的差异与冲突，「提交树」追溯提交历史。
+- **查看用量**：「统计」显示当前会话的上下文、Token 和运行时间；「使用总览」按日期、项目和模型汇总用量与估算费用。
+
+<details>
+<summary><strong>常用快捷键</strong></summary>
+
+| 位置       | 按键                                       | 操作                               |
+| ---------- | ------------------------------------------ | ---------------------------------- |
+| 输入框     | `Enter` / `Shift+Enter` / `Tab`            | 发送或引导当前回复 / 换行 / 排队   |
+| 输入框     | `↑` `↓` / `@` / `/`                        | 回顾用户消息 / 引用附件 / 查看命令 |
+| 正文搜索   | `n` / `Shift+N` / `Esc`                    | 下一处 / 上一处 / 退出             |
+| 文件选择器 | `Ctrl+1` 至 `Ctrl+4`                       | 列表、网格、分栏、详情             |
+| 文件选择器 | `Ctrl+L` / `Ctrl+F` / `Ctrl+D`             | 输入路径 / 搜索 / 收藏目录         |
+| 文件选择器 | `空格` / `F3`                              | 快速预览 / 放大图片                |
+| 终端       | `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+Shift+V` | 中断 / 复制选区 / 粘贴文本         |
+
+[文件选择器](native/files/README.md)中的改名、移动和删除即时生效，取消选择只会关闭窗口。项目或分支改名请从侧栏右键进入，以保留会话关联。
+
+</details>
+
+## 长期智能体
+
+> [!WARNING]
+> **长期智能体是实验性功能，建议先用非关键任务试用。**
+>
+> **心智模式通常比普通模式消耗更多 Token，按量计费时费用可能显著增加。**
+
+每个智能体都有独立的会话、数据目录和本地数据库。右键顶栏「智能体」可展开「记忆」与「状态」。
+
+- **普通模式**：用提取模型整理对话中的事实，用嵌入模型查找相关记忆。
+- **心智模式**：可为理解、决策和行动分别选择模型与思考等级，直接用 pgvector 检索记忆。
+
+如果安装时已包含智能体组件，就无需另装数据库或 Python。这些组件包括 PostgreSQL 数据库、用于搜索相似内容的 pgvector 扩展，以及自带 Python 的 Hindsight 记忆服务。模型需自行选择，可使用本地或云端服务。
+
+## 创作工作台
+
+在独立工程中管理素材、角色和场景，对照图片版本，用节点串联生成结果，再到多轨时间线剪辑、调色、混音和添加字幕。
+
+**剪辑与导出**：请先[安装 FFmpeg](docs/native/creation-build.md#媒体与服务)，确保系统中有 `ffmpeg` 和 `ffprobe` 两个命令。Oneiron 用它们读取媒体信息、生成预览和导出视频。已安装的用户可以直接用三张图片，跟着[教程](docs/native/creation-quickstart.md)剪出一部 15 秒短片，无需开通 AI 生成服务。
+
+**AI 生成（可选）**：即梦和 EvoLink 支持生成图片和视频，Codex 支持生成图片。使用即梦前，请单独安装[官方命令行工具 `jimeng-novel`](https://jimeng.jianying.com/tutorials/drama-cli)，登录自己的账号并查阅[服务协议](https://lf9-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/vco/17620dba-f821-4a18-85f9-b8b11f73304a.html)。Oneiron 是独立项目，未捆绑该工具。
+
+## 外观
+
+![设置中的外观页：五种内置背景和本机 SVG 入口](docs/images/oneiron/appearance.webp)
+
+在「设置 → 外观」切换五种动态背景或加载本机 SVG，调整开场动画、字体和输入框。按 `F12` 可调玻璃的磨砂、透射、反光和消息光条。
+
+## 权限与费用
+
+- 终端以当前系统用户身份运行，切换页签后进程继续运行。执行前请核对项目路径、工具权限和命令内容。
+- 云端服务可能接收提示词、上下文和参考文件。未命名的新会话首轮正常结束后，会额外请求一次模型生成标题。图像页点击「生成」可能立即扣费，视频剪辑台可先预览请求。
 
 ## 文档
 
-- [GPUI 切换台账](docs/native/gpui-transition-ledger.md)：旧功能映射、有意退役与待验收项。
-- [开发与构建](docs/development.md) · [源码导航](docs/development.md#当前目录入口) · [功能约束](docs/feature-contracts.md) · [开发约定](AGENTS.md)
-- [文档索引](docs/README.md) · [原生文档与历史收据](docs/native/README.md)
+[文档索引](docs/README.md) · [功能说明](docs/feature-contracts.md) · [创作手册](docs/native/creation.md) · [开发与构建](docs/development.md) · [原生架构](native/README.md) · [贡献约定](AGENTS.md)
 
-切换前 Electron 界面留档：[深色](docs/images/screenshot-dark.png) · [浅色](docs/images/screenshot-light.png)。
-
-[MIT License](LICENSE) · [原生第三方许可与通知](native/licenses/README.md)
+Oneiron 自有代码采用 [MIT](LICENSE)，内置 Noto Color Emoji 采用 [OFL-1.1](native/gpui/fonts/OFL.txt)。依赖清单与许可见[第三方声明](native/licenses/THIRD_PARTY_NOTICES.md)，正式发行前的待核事项见[分发核对记录](docs/native/licenses/oneiron-distribution-review.md)。
