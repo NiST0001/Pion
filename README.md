@@ -92,6 +92,9 @@ Pi 会话与认证默认保存在 `~/.pi/agent`，可用 `PI_CODING_AGENT_DIR` �
 
 ## 创作工作台
 
+> [!WARNING]
+> **创作工作台是实验性功能。** 建议先用素材副本试用，定期备份工程和原始素材。
+
 在独立工程中管理素材、角色和场景，对照图片版本，用节点串联生成结果，再到多轨时间线剪辑、调色、混音和添加字幕。
 
 **剪辑与导出**：请先[安装 FFmpeg](docs/native/creation-build.md#媒体与服务)，确保系统中有 `ffmpeg` 和 `ffprobe` 两个命令。Oneiron 用它们读取媒体信息、生成预览和导出视频。已安装的用户可以直接用三张图片，跟着[教程](docs/native/creation-quickstart.md)剪出一部 15 秒短片，无需开通 AI 生成服务。
