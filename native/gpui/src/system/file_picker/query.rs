@@ -1,4 +1,5 @@
 //! Filter drafts stay in the sheet until Apply. Sort header clicks act immediately.
+use pion_native_dev::scroll::SmoothViewport;
 use super::{browser::Browser, directory::{Group, Query, Sort, Visit}, management::{Cmd, Sheet}, panel::name};
 use crate::{controls::primary_activation, glass_window::project_picker::popup_button};
 use chrono::{DateTime, Local, NaiveDate};
@@ -117,8 +118,14 @@ impl Browser {
     }
 
     pub(super) fn crumbs(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let mut row = div().id("file-crumbs").flex().flex_1().min_w_0().gap_1().items_center()
-            .overflow_x_scroll().track_scroll(&self.views.crumbs);
+        let mut row = div().id("file-crumbs").flex().flex_1().min_w_0().h(px(36.)).gap_1().items_center()
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                if event.button == gpui::MouseButton::Left && event.click_count == 2 {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.edit_address(window, cx);
+                }
+            }));
         let mut paths = self.dir.path.ancestors().collect::<Vec<_>>();
         paths.reverse();
         for (i, path) in paths.into_iter().enumerate() {
@@ -127,12 +134,12 @@ impl Browser {
                 .h(px(30.)).text_size(px(15.)).flex_none().max_w(px(185.)).overflow_hidden()
                 .when(path == self.dir.path, |b| b.text_color(rgb(self.palette.selection_ink())))
                 .on_click(cx.listener(move |this, event, window, cx| {
-                    if primary_activation(event) { this.command(Cmd::Visit(target.clone()), window, cx); }
+                    if primary_activation(event) && target != this.dir.path { this.command(Cmd::Visit(target.clone()), window, cx); }
                 }));
             if i > 0 { row = row.child("›"); }
             row = row.child(self.drop_target(button, path.to_owned(), cx));
         }
-        row
+        row.smooth_x(window, cx, Some(&self.views.crumbs))
     }
 }
 

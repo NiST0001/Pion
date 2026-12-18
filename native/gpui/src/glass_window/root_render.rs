@@ -202,7 +202,7 @@ impl Render for RootView {
         let backend_visible = self.backend_visible(window, cx);
         let owner_visible = self.backend_owner_visible(window, cx);
         if let Some(backend) = &mut self.backend {
-            backend.set_active(owner_visible, cx);
+            if window.is_visible() { backend.set_active(owner_visible, cx); }
             if leave_child || footer_selecting { backend.children.select(None); }
             if let Some(jump) = pending_jump.filter(|jump| backend_visible && backend.admits_pending_jump(jump, cx)) {
                 backend.set_footer_jump(None);

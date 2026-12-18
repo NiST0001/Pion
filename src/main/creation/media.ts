@@ -4,7 +4,7 @@ import { basename, dirname, extname, resolve } from 'node:path'
 import type { Asset, Clip, MediaKind, OpenProject, Sequence } from '../../shared/creation'
 import { writeAtomicJson } from '../atomic-json-file'
 import { CommandRunner } from '../command-runner'
-import { activeLutId } from './assets'
+import { activeLutId, mediaBatch, type ItemProgress } from './assets'
 import { previewFile, projectView, readPreviews } from './library'
 import { localFrames } from './lanes'
 import { compose, trackClips } from './compositions'
@@ -266,15 +266,16 @@ export async function describeMedia(root: string, relativePath: string): Promise
 }
 
 // Packages omit derived media. Repair only requested gaps; keep the document and its history untouched.
-export async function rebuildPreviews(open: OpenProject, ids?: string[]): Promise<OpenProject> {
+export async function rebuildPreviews(open: OpenProject, ids?: string[], progress?: ItemProgress): Promise<OpenProject> {
   const root = dirname(open.entry.file)
   const selected = ids && new Set(ids)
   const previews = readPreviews(open.entry)
   let changed = false
-  for (const asset of open.project.assets) {
-    if (selected && !selected.has(asset.id)) continue
+  const items = selected ? open.project.assets.filter(asset => selected.has(asset.id)) : open.project.assets
+  for (const asset of mediaBatch(items, progress)) {
     const source = resolve(root, asset.path)
-    const cached = previews[asset.path]
+    const key = asset.previewKey ?? asset.path
+    const cached = previews[key]
     const thumbnail = resolve(root, cached?.thumbnail || asset.thumbnail || asset.path)
     const picture = asset.kind !== 'audio' && (thumbnail === source || !(await stat(thumbnail).catch(() => undefined))?.size)
     const count = asset.audioStreams ?? (cached?.waveforms?.length || asset.waveforms?.length || 1)
@@ -288,7 +289,7 @@ export async function rebuildPreviews(open: OpenProject, ids?: string[]): Promis
     if (!(await stat(source).catch(() => undefined))?.isFile()) continue
     if (picture) {
       const file = await frame(root, asset.path, asset)
-      previews[asset.path] = { ...cached, thumbnail: file }
+      previews[key] = { ...cached, thumbnail: file }
       changed = true
     }
     if (sound) {
@@ -303,7 +304,7 @@ export async function rebuildPreviews(open: OpenProject, ids?: string[]): Promis
         if (!peaks) throw new Error(`请检查本机 FFmpeg 和音频流：${asset.name} · ${index + 1}`)
         waveforms[index] = peaks
       }
-      previews[asset.path] = { ...previews[asset.path], waveforms, waveform: waveforms[0] ?? undefined }
+      previews[key] = { ...previews[key], waveforms, waveform: waveforms[0] ?? undefined }
       changed = true
     }
   }

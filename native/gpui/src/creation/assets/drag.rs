@@ -41,7 +41,7 @@ impl CreationPanel {
             from: self.asset_folder().filter(|id| in_folder(asset, id)), ids: OnceCell::new(), token: Rc::new(()) };
         let owner = cx.entity();
         let id = studio::id(asset).to_owned();
-        let name = label(&asset["name"]).to_owned();
+        let name = file_name(asset).to_owned();
         element.on_drag(drag, move |drag, _, window, cx| {
             cx.set_global(Active(window.window_handle().window_id(), Rc::downgrade(&drag.token)));
             let view = owner.read(cx);

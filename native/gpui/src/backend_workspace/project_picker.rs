@@ -25,7 +25,7 @@ pub(crate) struct ProjectPicker {
     pub(super) layout_move: Option<BTreeMap<String, String>>,
     flight: Option<Flight>,
     // Only the tab and its captions travel. Rows, search input and actions belong to the destination.
-    pub(super) handoff: Option<(u64, Option<crate::backend_models::ModelSearchKind>, String, String)>,
+    pub(super) handoff: Option<(u64, crate::backend_models::ModelSearchKind)>,
 }
 
 struct Flight { ticket: u64, method: Method, op: Operation }
@@ -216,7 +216,6 @@ impl Workspace {
 
     pub(super) fn adopt_project_selection(&mut self, source: &Selection, next: Selection, create: Option<CreateKind>,
         cx: &mut App) -> Result<(), &'static str> {
-        let captions = self.status_captions(source);
         let tab = self.models.search().map(|s| s.kind);
         let revision = next.revision;
         self.finish_workbench_selection(source, next, cx)?;
@@ -229,7 +228,7 @@ impl Workspace {
             self.project_picker.created = Some(CreateIntent { cwd: self.chat.cwd().to_owned(), kind });
         } else {
             self.project_picker.committed = true;
-            self.project_picker.handoff = Some((revision, tab, captions.0, captions.1));
+            self.project_picker.handoff = tab.map(|kind| (revision, kind));
         }
         self.refresh_project_catalog();
         Ok(())

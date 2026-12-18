@@ -1,4 +1,5 @@
 //! Image editor and the module generation inbox. Video reviews reuse the receipt display.
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use crate::controls::StatusHint;
 use pion_native_dev::row_band::RowBand;
@@ -178,7 +179,14 @@ impl CreationPanel {
     fn image_references(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let image = &self.form["image"];
         let project = &self.data["project"];
-        let ids = rows(&image["assetIds"]);
+        let prompt = self.value("image.prompt", cx);
+        let mut references = rows(&image["assetIds"]).to_vec();
+        if prompt.contains("@【") {
+            for a in rows(&project["assets"]) {
+                if mentions::referenced(&prompt, &a["id"]) && !references.contains(&a["id"]) { references.push(a["id"].clone()); }
+            }
+        }
+        let ids = references.as_slice();
         let entities = rows(&image["entities"]);
         let mut controls = style::actions();
         for (key, title, count) in [("pickImages", "参考图", ids.len()), ("pickLooks", "引用实体", entities.len())] {
@@ -196,7 +204,7 @@ impl CreationPanel {
             let items = rows(&project["assets"]).iter().enumerate().filter_map(|(i, a)|
                 (a["kind"] == "image" && (ids.contains(&a["id"])
                     || image["pickImages"] == true && assets::in_folder(a, assets::IMAGE_FOLDER))).then_some(i)).collect();
-            body = body.child(div().id("image-references").w_full().max_h(px(258.)).overflow_y_scroll()
+            body = body.child(div().id("image-references").w_full().max_h(px(258.)).smooth_y(window, cx, None)
                 .flex().flex_col().child(self.image_grid(items, None, cx)));
             for id in ids.iter().filter(|id| !rows(&project["assets"]).iter().any(|a| a["id"] == **id && a["kind"] == "image")) {
                 let id = id.clone();
@@ -205,10 +213,10 @@ impl CreationPanel {
             }
             body = body.child(style::actions()
                 .child(self.action("image-assets", "打开素材库", window, cx, |this, cx| this.show(CreationPage::Assets, cx)))
-                .child(studio::caption("默认引用实体图片，手选后仅用所选图。", self.palette)));
+                .child(studio::caption(if prompt.contains("@【") { "删除描述里的 @ 素材标记可取消对应引用。" } else { "默认引用实体图片，手选后仅用所选图。" }, self.palette)));
         }
         if image["pickLooks"] == true || !entities.is_empty() {
-            body = body.child(div().id("image-looks").max_h(px(258.)).overflow_y_scroll().flex().flex_col()
+            body = body.child(div().id("image-looks").max_h(px(258.)).smooth_y(window, cx, None).flex().flex_col()
                 .child(self.look_picker(None, false, image["pickLooks"] == true, "", window, cx).flex_none()))
                 .child(self.action("image-entities", "管理实体", window, cx, |this, cx| this.show(CreationPage::Entities, cx)));
         }
@@ -292,6 +300,9 @@ impl CreationPanel {
                         pinned || label(&asset["id"]) == current
                     } else if let Some(n) = rows(&view.form["image"]["assetIds"]).iter().position(|id| id == &asset["id"]) {
                         title = format!("{} · {title}", n + 1);
+                        true
+                    } else if mentions::referenced(&view.value("image.prompt", cx), &asset["id"]) {
+                        title = format!("@ · {title}");
                         true
                     } else { false };
                     view.image_tile(asset, current.as_deref(), &title, selected, grid.bounds(i).size.width.as_f32(), window, cx)
@@ -384,7 +395,7 @@ pub(super) fn preview_cost(plan: &Value, service: &str) -> String {
     confirmation::cost(plan).unwrap_or_else(|| format!("确认后将向 {service} 提交，可能立即计费。"))
 }
 
-fn job_page(job: &Value) -> CreationPage {
+pub(super) fn job_page(job: &Value) -> CreationPage {
     if job["nodeId"].is_string() || job["canvasId"].is_string() { CreationPage::Nodes }
     else if job["input"]["sequenceId"].is_string() || job["input"]["kind"] != "image" { CreationPage::Video }
     else { CreationPage::Images }
@@ -464,16 +475,33 @@ impl CreationPanel {
         }).collect()
     }
 
-    pub(super) fn preview_details(&self, plan: &Value) -> Div {
+    pub(super) fn preview_details(&self, plan: &Value, layer: Option<&studio::Surface>,
+        window: &mut Window, cx: &mut Context<Self>) -> Div {
         let project = &self.data["project"];
-        let assets = rows(&project["assets"]).iter().map(|a| (label(&a["id"]), a)).collect();
-        div().w_full().min_w_0().flex_none().flex().flex_col().gap_2()
-            .child(studio::caption(&requested(plan), self.palette))
-            .when(plan["input"]["kind"] == "image", |body| body.child(studio::caption(
-                &confirmation::summary(stage(plan), &[plan]), self.palette)))
-            .child(studio::heading("提交描述").text_size(px(16.)))
-            .child(div().w_full().whitespace_normal().child(plan["submissionPrompt"].as_str().unwrap_or_else(|| label(&plan["input"]["prompt"])).to_owned()))
-            .child(self.job_references(plan, &assets, &looks(project)))
+        let input = &plan["input"];
+        let prompt = plan["submissionPrompt"].as_str().unwrap_or_else(|| label(&input["prompt"]));
+        let description = div().whitespace_normal().child(prompt.to_owned());
+        let mut body = div().w_full().min_w_0().flex_none().flex().flex_col().gap_2()
+            .child(self.section_on(layer, "review-text", "提交描述", true, description, window, cx))
+            .child(self.section_on(layer, "review-params", "生成参数", false,
+                div().whitespace_normal().child(requested(plan)), window, cx));
+        if !rows(&input["assetIds"]).is_empty() || !rows(&input["entities"]).is_empty() {
+            let assets = rows(&project["assets"]).iter().map(|a| (label(&a["id"]), a)).collect();
+            body = body.child(self.section_on(layer, "review-files", "引用实体与原件", false,
+                self.job_references(plan, &assets, &looks(project)), window, cx));
+        }
+        body
+    }
+
+    pub(super) fn upload_summary(plan: &Value) -> String {
+        let input = &plan["input"];
+        let files = rows(&input["assetIds"]).len();
+        let mut text = if files == 0 { "无需上传原件".to_owned() }
+            else { format!("上传 {files} 份原件（含元数据）") };
+        if input["mode"] == "animatic" { text.push_str(" · 含无声分镜视频"); }
+        let count = confirmation::image_count(input);
+        if input["kind"] == "image" && count > 1 { text.push_str(&format!(" · 预计 {count} 张，可能按张计费")); }
+        text
     }
 
     fn job_references(&self, job: &Value, assets: &BTreeMap<&str, &Value>, entities: &[Look<'_>]) -> Div {
@@ -553,8 +581,21 @@ impl CreationPanel {
         ] {
             let mut group: Vec<_> = jobs.iter().copied().filter(|j| stage(j) == step).collect();
             if group.is_empty() { continue; }
+            let heading = format!("{title} · {}", group.len());
+            let failed = group.iter().filter(|job| job["status"] == "failed").count();
+            let title = if failed > 0 { format!("{heading} · {failed} 失败") } else { heading };
+            let (section, open) = if focus.is_some() {
+                (div().flex().flex_col().child(studio::heading(&title)), true)
+            } else {
+                self.section_header(None, step, &title, !matches!(step, "history" | "legacy"), window, cx)
+            };
+            if !open {
+                inbox = inbox.child(section.children(motion::drawer(step, None, p, window, cx)));
+                continue;
+            }
             group.sort_by_key(|j| std::cmp::Reverse(j["createdAt"].as_u64()));
-            let mut card = style::settings_card(&format!("{title} · {}", group.len()), detail, p, cx).gap_3();
+            let mut card = style::settings_surface(p, cx).gap_3()
+                .when(!detail.is_empty(), |d| d.child(studio::caption(detail, p)));
             let batch = !matches!(step, "history" | "legacy") && group.len() > 1;
             let picks = rows(&self.form["jobBatch"][step]);
             let chosen = if batch { confirmation::selection(&group, picks) } else { Vec::new() };
@@ -587,14 +628,15 @@ impl CreationPanel {
                 }
                 let prompt = label(&input["prompt"]).trim();
                 let service = providers::title(label(&input["provider"]));
-                let progress = job["remote"]["progress"].as_str().map(|n| format!(" · {n}%")).unwrap_or_default();
+                let running = progress::running(job);
                 let ink = p.colors();
                 let color = if job["status"] == "done" && job["error"].is_null() { ink.muted } else { ink.accent };
                 header = header.child(div().flex_1().min_w_0().flex().flex_col().gap_1()
                     .child(div().text_size(px(19.)).truncate().child(if prompt.is_empty() { kind } else { prompt }.to_owned()))
                     .child(style::actions()
-                        .child(studio::caption(&format!("{state}{progress}"), p).text_color(rgb(color)))
+                        .when(!running, |d| d.child(studio::caption(state, p).text_color(rgb(color))))
                         .child(studio::caption(&format!("{service} · {kind}"), p)))
+                    .when(running, |d| d.child(progress::job_bar(job, p, window, cx)))
                     .when(!expanded, |d| d.children(job["error"].as_str().map(|err| studio::caption(err, p).truncate()))));
                 if !required {
                     let key = id.clone();
@@ -629,13 +671,19 @@ impl CreationPanel {
                     item = item.child(format!("{name} / {lane}"));
                     if input["kind"] == "video" { item = item.child(style::settings_hint("每个片段提交一项；切镜与关键帧时刻仅作文字引导。", p)); }
                 }
-                if step == "submit" { item = item.child(format!("保存到：assets/{}.png", label(&id))); }
+                if step == "submit" {
+                    let folder = job["canvasId"].as_str().map(|id| format!("canvas:{id}"))
+                        .or_else(|| input["sequenceId"].as_str().map(|id| format!("video:{id}")))
+                        .unwrap_or_else(|| "image".into());
+                    let dir = self.data["assetDirectories"][&folder].as_str().unwrap_or("assets");
+                    item = item.child(format!("保存到：{} › {} › {}.png",
+                        assets::project_directory(&self.data), dir.replace('/', " › "), label(&id)));
+                }
                 item = item.child(self.job_references(job, &assets, &entities));
                 if let Some(cost) = confirmation::cost(job) { item = item.child(cost); }
                 let remote = &job["remote"];
                 if let Some(task) = remote["taskId"].as_str() {
-                    let progress = remote["progress"].as_str().map(|n| format!(" · {n}%")).unwrap_or_default();
-                    item = item.child(format!("任务：{task}{progress}"));
+                    item = item.child(format!("任务：{task}"));
                 } else if let (Some(thread), Some(run)) = (remote["threadId"].as_str(), remote["runId"].as_str()) {
                     item = item.child(format!("任务：{thread} / {run}"));
                 }
@@ -692,7 +740,7 @@ impl CreationPanel {
                 if batch { card = card.child(confirmation::summary(step, chosen)); }
                 card = card.child(self.job_actions(step, chosen, window, cx));
             }
-            inbox = inbox.child(card);
+            inbox = inbox.child(section.children(motion::drawer(step, Some((0, card)), p, window, cx)));
         }
         inbox.child(self.provider_controls(window, cx))
     }

@@ -295,7 +295,6 @@ pub(in crate::chat_view) struct HistoryPreload {
     window_size: gpui::Size<Pixels>,
     clearance: Pixels,
     top_inset: Pixels,
-    copy_code: bool,
 }
 
 impl HistoryPreload {
@@ -365,7 +364,6 @@ impl BackendHistoryRows {
             || preload.gesture.scope != state.gesture.scope || preload.window_size != window.viewport_size()
             || preload.clearance != clearance || preload.top_inset != self.top_inset || measurements.scale != window.scale_factor()
             || measurements.forced != self.forced || measurements.oneiron != self.oneiron
-            || preload.copy_code != self.code_copy_available()
         { return None; }
         if !self.can_preload(&state) || !preload.owns_position(&state)
             || preload.viewport != handle.bounds() || preload.offset != handle.offset() || preload.max_y != handle.max_offset().y
@@ -655,7 +653,7 @@ impl BackendHistoryRows {
                         .is_some_and(|i| elements.binary_search_by_key(&i, |(i, _)| *i).is_ok()));
                     preload = Some((HistoryPreload { heights: Vec::new(), merge: None, generation: self.generation,
                         gesture, selection: state.selection, following, viewport, clip: reading_clip, offset, max_y, window_size: window.viewport_size(),
-                        clearance, top_inset: self.top_inset, copy_code: self.code_copy_available() },
+                        clearance, top_inset: self.top_inset },
                         anchor, rows_at.visible_range(clip), layouts.width));
                 }
                 state.measured = Some(HistoryGeometry {
@@ -931,13 +929,26 @@ impl BackendHistoryRows {
         let compensate = free && merge.is_none() && !tail;
         // A refreshed row above the tail can grow by several screens without
         // a resize. Keep the last message in the layout and align it this frame.
-        let follow_tail = state.following && tail;
-        let mut reflow = if (resized || follow_tail || merge_anchor.is_some()) && free && can_measure && self.ready && !self.rows.is_empty() {
-            if follow_tail {
-                Some(ReflowAnchor::Tail)
-            } else if let Some((i, y)) = merge_anchor {
+        let align_tail = tail && !seek && target.is_none() && state.generation == self.generation && !self.blocked
+            && (matches!(placement, Some(HistoryPlacement::Bottom | HistoryPlacement::FollowBottom))
+                || matches!(placement, Some(HistoryPlacement::Restore(restore)) if restore.anchor.is_none())
+                || (placement.is_none() && (first || state.following)));
+        let mut reflow = if !can_measure || !self.ready || self.rows.is_empty() { None }
+        else if align_tail {
+            // A cold code block can span several screens. Measure from the
+            // actual last row and align this paint, before the parent catches up.
+            Some(ReflowAnchor::Tail)
+        } else if free {
+            if let Some((i, y)) = merge_anchor {
                 Some(ReflowAnchor::Row(i, y))
-            } else if previous_measured && compensate {
+            } else if compensate && !previous_measured && state.direction == Some(HistoryEdge::Top) {
+                // Entering an unmeasured row from below: keep the already
+                // visible successor in place, revealing the bottom of the row.
+                (previous_start + 1..self.rows.len())
+                    .take_while(|&i| measurements.tops[i] < current_top + viewport.size.height)
+                    .find(|&i| measurements.exact[i])
+                    .map(|i| ReflowAnchor::Row(i, origin.y + measurements.tops[i] + delta.y - reference))
+            } else if resized && previous_measured && compensate {
                 // A gap belongs to the next visible message, not the hidden
                 // predecessor whose wrapping can change by several screens.
                 let mut i = previous_start;

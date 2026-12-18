@@ -1,5 +1,6 @@
 //! The dock panes share controls and the host's business transport. Bot
 //! conversation selection goes back to Root, never to a second chat client.
+use pion_native_dev::scroll::SmoothViewport;
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 use gpui::{ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, ScrollHandle, Window, div, prelude::*, px};
 use gpui_base::{Button, input::{InputState, Textarea, TextareaState}};
@@ -37,6 +38,8 @@ pub(crate) struct BotPanel {
     focus: BTreeMap<&'static str, FocusHandle>,
     error: Option<String>,
     status_read: Option<std::time::Instant>,
+    agent_folds: BTreeMap<String, pion_ui::animation::Disclosure>,
+    fold_frame: Option<std::time::Instant>,
     refresh: bool,
 }
 impl EventEmitter<BusinessRequest> for BotPanel {}
@@ -52,7 +55,7 @@ impl BotPanel {
             scroll: ScrollHandle::new(), page: Page::List, bots: Rc::from([]), models: models::ModelDirectory::new(tickets), plugins: vec![], projects: vec![],
             saved_projects: Value::Null, template: Value::Null, default_directory: String::new(), create_directory: None,
             selected: Value::Null, form: Value::Null, facts: Value::Null, fields: Default::default(),
-            picker: Default::default(), focus: Default::default(), error: None, status_read: None, refresh: false }
+            picker: Default::default(), focus: Default::default(), error: None, status_read: None, agent_folds: BTreeMap::new(), fold_frame: None, refresh: false }
     }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) { self.palette = palette; cx.notify(); }
     pub fn set_input_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -67,6 +70,8 @@ impl BotPanel {
         self.selected = bot.map_or(Value::Null, |b| json!({"botId":b.id,"name":b.name}));
         self.facts = Value::Null;
         self.status_read = None;
+        self.agent_folds.clear();
+        self.fold_frame = None;
         self.show(bot.and(self.follow_page).unwrap_or(Page::List), Value::Null);
         self.set_scope(scope, cx);
         cx.notify();
@@ -207,7 +212,7 @@ impl BotPanel {
         let v = self.form.pointer(path).unwrap_or(&Value::Null);
         let initial = if v.is_number() { v.to_string() } else { label(v).to_owned() };
         let field = self.fields.entry(path).or_insert_with(|| if body {
-            Field::Body(cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).submit_on_enter(false).default_value(initial)))
+            Field::Body(cx.new(|cx| pion_native_dev::scroll::textarea(window, cx).auto_grow(2, 8).submit_on_enter(false).default_value(initial)))
         } else { Field::Line(cx.new(|cx| InputState::new(window, cx).default_value(initial))) });
         let input = match field {
             Field::Line(state) => style::input(state, self.palette, cx),
@@ -342,6 +347,6 @@ impl Render for BotPanel {
         if self.page == Page::List { return body.into_any_element(); }
         if let Some(error) = &self.error { body = body.child(error.clone()); }
         div().id(match self.page { Page::Status => "bot-status-scroll", Page::Memories | Page::Fact => "bot-memory-scroll", _ => "bot-profiles-scroll" }).size_full().flex().flex_col()
-            .overflow_y_scroll().track_scroll(&self.scroll).child(style::scroll_body(px(0.), body)).into_any_element()
+            .smooth_y(window, cx, Some(&self.scroll)).child(style::scroll_body(px(0.), body)).into_any_element()
     }
 }

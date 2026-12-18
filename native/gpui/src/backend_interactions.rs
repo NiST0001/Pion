@@ -138,7 +138,7 @@ impl ButtonFrame<'_> {
                 button.relative().child(SurfaceLevel::RequestRaised.button(radius, lift))
             } else {
                 // Queue actions sit above the Composer, outside its replayed body.
-                button.relative().child(crate::controls::content_glass::floating(radius, lift, queue))
+                button.relative().child(crate::controls::content_glass::selection_card(radius, lift, queue))
             }
         };
         if disabled || !self.active { return surface(button, 0.); }
@@ -1448,7 +1448,7 @@ impl InteractionPanel {
             if editable && card.input.is_none() {
                 let prefill = field(v, "prefill").to_string();
                 let placeholder = if card.custom { "输入自定义回答…" } else { field(v, "placeholder") }.to_string();
-                card.input = Some(cx.new(|cx| TextareaState::new(window, cx).default_value(prefill).placeholder(placeholder).auto_grow(2, 6).submit_on_enter(false)));
+                card.input = Some(cx.new(|cx| pion_native_dev::scroll::textarea(window, cx).default_value(prefill).placeholder(placeholder).auto_grow(2, 6).submit_on_enter(false)));
             }
             let (mut title, body) = match key.kind {
                 InteractionKind::Permissions => permission::copy(v),

@@ -14,6 +14,13 @@ export type Result = {
   remote?: GenerationJob['remote']; error?: string; file?: string; files?: string[]
 }
 
+// A new receipt supersedes the last reading, including a missing percentage.
+export function reportPercent(remote: Record<string, string>, value: unknown) {
+  const n = typeof value === 'string' && /^\d+(?:\.\d+)?%?$/.test(value) ? parseFloat(value) : value
+  if (typeof n === 'number' && n >= 0 && n <= 100) remote.progress = String(n)
+  else delete remote.progress
+}
+
 // Bind only declared fields. A reference stays paired with its original and its position
 // until the CLI emits a repeatable flag or the API groups uploaded URLs by media type.
 export function mapRequest(mapping: Mapping, input: GenerationInput, assets: Asset[], root: string) {

@@ -1,5 +1,6 @@
 //! P4 capabilities/policy projection. Constructors and scope changes perform no IO.
 //! Hidden panels retain transport pending; only actual replies/rejection/owner close drain it.
+use crate::scroll::SmoothViewport;
 use std::{cell::Cell, rc::Rc};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, EntityInputHandler, EventEmitter, Pixels, Window};
 use gpui_base::input::{InputEvent, InputState};
@@ -376,7 +377,7 @@ impl CapabilitiesPanel {
 impl Render for CapabilitiesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.palette.colors();
-        let scroller = div().id("p4-capabilities").size_full().min_h_0().flex().flex_col().overflow_y_scroll()
+        let scroller = div().id("p4-capabilities").size_full().min_h_0().flex().flex_col().smooth_y(window, cx, None)
             .text_color(rgb(c.text)).text_size(px(14.));
         let (title, detail) = match self.page {
             CapabilitiesPage::Tools => ("工具与能力", "管理工具、技能和扩展的可用范围。"),

@@ -17,9 +17,11 @@ fn look_uses(entity: &Value, look: &Value, fields: &[Value], id: &Value) -> Vec<
     }, |cover| cover == id);
     if cover { uses.push("封面".into()); }
     if listed { uses.push("参考素材".into()); }
+    if mentions::referenced(label(look.get("description").unwrap_or(&entity["description"])), id) { uses.push("描述".into()); }
     for field in fields {
-        if !matches!(label(&field["kind"]), "image" | "video" | "audio") { continue; }
         let name = label(&field["name"]);
+        if field["kind"] == "longText" && mentions::referenced(label(look["values"].get(name).unwrap_or(&entity["values"][name])), id) { uses.push(name.to_owned()); }
+        if !matches!(label(&field["kind"]), "image" | "video" | "audio") { continue; }
         if look["values"].get(name).unwrap_or(&entity["values"][name]) == id { uses.push(name.to_owned()); }
     }
     uses
@@ -27,14 +29,17 @@ fn look_uses(entity: &Value, look: &Value, fields: &[Value], id: &Value) -> Vec<
 
 fn track_uses(track: &Value, id: &Value) -> Vec<String> {
     let mut uses = Vec::new();
-    if rows(&track["director"]["assetIds"]).contains(id) { uses.push("片段参考".into()); }
+    let inline = |item: &Value| mentions::referenced(label(&item["prompt"]), id) || mentions::referenced(label(&item["text"]), id)
+        || item["fields"].as_object().is_some_and(|fields| fields.values().any(|v| mentions::referenced(label(v), id)));
+    if inline(&track["director"]) || rows(&track["director"]["assetIds"]).contains(id) { uses.push("片段参考".into()); }
     if rows(&track["director"]["animaticAssetIds"]).contains(id) { uses.push("预演视频附加原件".into()); }
     for (owner, key, title) in [(track, "clips", "片段"), (track, "shots", "镜头"), (track, "frames", "关键帧"),
+        (track, "cues", "音频提示"), (&track["headTrim"], "cues", "已裁音频提示"),
         (&track["headTrim"], "shots", "已裁镜头"), (&track["headTrim"], "frames", "已裁关键帧")] {
         for (i, item) in rows(&owner[key]).iter().enumerate() {
             if item["assetId"] == *id { uses.push(format!("{title} {}", i + 1)); }
             if item["grade"]["lutId"] == *id { uses.push(format!("{title} {} 调色表", i + 1)); }
-            if rows(&item["assetIds"]).contains(id) { uses.push(format!("{title} {} 参考", i + 1)); }
+            if inline(item) || rows(&item["assetIds"]).contains(id) { uses.push(format!("{title} {} 参考", i + 1)); }
         }
     }
     let active = track["selectedId"] == *id;
@@ -73,14 +78,15 @@ fn references<'a>(project: &'a Value, asset: &Value) -> Vec<Reference<'a>> {
                 title: format!("视频 · {}", label(&sequence["name"])), detail: places.join("；") });
         }
     }
-    for node in rows(&project["nodes"]).iter().filter(|n| n["assetId"] == *id) {
+    for node in rows(&project["nodes"]).iter().filter(|n| n["assetId"] == *id || mentions::referenced(label(&n["prompt"]), id)) {
         result.push(Reference { page: CreationPage::Nodes, object: label(&node["id"]),
-            title: format!("节点 · {}输出", images::media_title(label(&node["kind"]))), detail: label(&node["prompt"]).to_owned() });
+            title: format!("节点 · {}{}", images::media_title(label(&node["kind"])), if node["assetId"] == *id { "输出" } else { "引用" }), detail: label(&node["prompt"]).to_owned() });
     }
     for job in rows(&project["jobs"]) {
         let input = &job["input"];
         let source = rows(&input["assetIds"]).contains(id) || rows(&job["references"]).iter().any(|a| a["id"] == *id);
-        let output = job["outputId"] == *id || asset["jobId"] == job["id"];
+        let output = job["outputId"] == *id || rows(&job["outputIds"]).contains(id)
+            || asset["jobId"].is_string() && asset["jobId"] == job["id"];
         let role = match (source, output) {
             (true, true) => "输入和结果", (true, false) => "输入", (false, true) => "结果", _ => continue,
         };
@@ -97,10 +103,22 @@ fn references<'a>(project: &'a Value, asset: &Value) -> Vec<Reference<'a>> {
 }
 
 impl CreationPanel {
+    pub(in crate::creation) fn update_missing_media(&mut self) {
+        let project = &self.data["project"];
+        let missing = rows(&project["deletedAssets"]).iter().filter_map(|asset| {
+            if studio::find(&project["assets"], studio::id(asset)).is_some() { return None; }
+            let uses = references(project, asset);
+            let first = uses.first()?;
+            Some(format!("{}（{}）", file_name(asset), first.title))
+        }).collect::<Vec<_>>();
+        self.data["missingMedia"] = if missing.is_empty() { Value::Null }
+            else { json!(format!("素材缺失：{}", missing.join("、"))) };
+    }
+
     pub(super) fn asset_references(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let project = &self.data["project"];
         let Some(asset) = rows(&project["assets"]).iter().find(|a| a["id"] == id) else { return div(); };
-        let mut card = style::settings_card(&format!("{} · 引用位置", label(&asset["name"])), "", self.palette, cx);
+        let mut card = style::settings_card(&format!("{} · 引用位置", file_name(asset)), "", self.palette, cx);
         let usages = references(project, asset);
         if usages.is_empty() { return card.child(style::settings_hint("当前工程暂无引用。", self.palette)); }
         for (i, usage) in usages.into_iter().enumerate() {

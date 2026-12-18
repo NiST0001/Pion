@@ -332,7 +332,7 @@ export async function renderSound(open: OpenProject, clips: Clip[], length: numb
 
 const previews = new Map<string, Promise<string>>()
 
-async function cachedPreview(plan: ReturnType<typeof filePlan>, key: string, extension: 'png' | 'mp4'): Promise<string> {
+async function cachedPreview(plan: ReturnType<typeof filePlan>, key: string, extension: 'png' | 'mp4', progress?: RenderProgress): Promise<string> {
   const cache = resolve(plan.cwd, 'Cache', 'Monitor')
   await mkdir(cache, { recursive: true })
   const pattern = new RegExp(`^\\d+-[a-f0-9]{64}\\.${extension}$`)
@@ -342,17 +342,17 @@ async function cachedPreview(plan: ReturnType<typeof filePlan>, key: string, ext
   if (hit) return resolve(cache, hit)
 
   const file = resolve(cache, `${Date.now()}${suffix}`)
-  await publishPreview(plan, file)
+  await publishPreview(plan, file, progress)
   // Keep the eight most recent stills and two playback proxies independently.
   await Promise.allSettled(files.slice(0, extension === 'png' ? -7 : -1).map(name => rm(resolve(cache, name))))
   return file
 }
 
 // Publish only after FFmpeg and its pipes close. Paths are immutable for GPUI's image cache.
-async function publishPreview(plan: ReturnType<typeof filePlan>, file: string) {
+async function publishPreview(plan: ReturnType<typeof filePlan>, file: string, progress?: RenderProgress) {
   const temporary = resolve(dirname(file), `${randomUUID()}.tmp`)
   try {
-    await render(plan, temporary, '预览')
+    await render(plan, temporary, '预览', progress)
     await rename(temporary, file)
   } catch (error) {
     await rm(temporary, { force: true })
@@ -379,7 +379,7 @@ export async function renderPoster(open: OpenProject, cut: Sequence, frame: numb
   return publishPreview(plan, file)
 }
 
-async function monitor(open: OpenProject, sequenceId: string, target: MonitorTarget) {
+async function monitor(open: OpenProject, sequenceId: string, target: MonitorTarget, progress?: RenderProgress) {
   const plan = filePlan(open, localSequence(open, sequenceId), target)
   const stamps = await sourceStamps(plan)
   const key = createHash('sha256').update(JSON.stringify([
@@ -387,7 +387,7 @@ async function monitor(open: OpenProject, sequenceId: string, target: MonitorTar
   ])).digest('hex')
   let task = previews.get(key)
   if (!task) {
-    task = cachedPreview(plan, key, target === 'playback' ? 'mp4' : 'png').finally(() => previews.delete(key))
+    task = cachedPreview(plan, key, target === 'playback' ? 'mp4' : 'png', progress).finally(() => previews.delete(key))
     previews.set(key, task)
   }
   return { file: await task, hasAudio: plan.hasAudio }
@@ -397,8 +397,8 @@ export async function renderPreview(open: OpenProject, sequenceId: string, frame
   return (await monitor(open, sequenceId, frame)).file
 }
 
-export async function renderPlayback(open: OpenProject, sequenceId: string): Promise<{ file: string; hasAudio: boolean }> {
-  return monitor(open, sequenceId, 'playback')
+export async function renderPlayback(open: OpenProject, sequenceId: string, progress?: RenderProgress): Promise<{ file: string; hasAudio: boolean }> {
+  return monitor(open, sequenceId, 'playback', progress)
 }
 
 export async function renderAnimatic(open: OpenProject, sequenceId: string, trackId: string): Promise<string> {

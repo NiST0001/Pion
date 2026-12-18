@@ -121,14 +121,17 @@ fn over_capacity_fallback_keeps_parents_and_large_visible_layers_in_order() {
 }
 
 #[test]
-fn menu_hover_keeps_the_untinted_blur_above_the_popup() {
+fn compact_buttons_use_strong_frost_and_menu_hover_keeps_its_popup_material() {
     struct Menu(Frame);
     impl Render for Menu {
-        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            collect(div().relative().w(px(192.)).h(px(40.)).child(menu_item(12., 1.)), self.0.clone(), true)
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let row = div().relative().w(px(192.)).h(px(40.)).child(menu_item(12., 1.));
+            let button = crate::p4_models::panel_style::floating(div().w(px(96.)).h(px(34.)), 17., 0., cx);
+            collect(div().flex().flex_col().child(row).child(button), self.0.clone(), true)
         }
     }
     gpui_platform::headless().run(|cx| {
+        install(cx);
         let frame = Frame::default();
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(0.), px(0.)), size(px(420.), px(640.)),
@@ -138,7 +141,9 @@ fn menu_hover_keeps_the_untinted_blur_above_the_popup() {
             window.draw(cx).clear(cx);
             let f = frame.borrow();
             let (face, pose) = f.poses[0];
-            assert_eq!(f.surfaces, [(face, SurfaceLevel::PopupRaised)]);
+            let (button, frost) = f.poses[1];
+            assert_eq!(f.surfaces, [(face, SurfaceLevel::PopupRaised), (button, SurfaceLevel::Raised)]);
+            assert_eq!(frost, GlassPose::default().selection_card());
             assert!(pose.lifted());
             assert_eq!(pose, pose.context_menu());
         }).unwrap();
@@ -347,7 +352,9 @@ fn shared_picker_keeps_a_fixed_plate_and_mounts_only_visible_deferred_options() 
                 assert!((2..=12).contains(&rows.len()), "{rows:?}");
                 assert_eq!(plate.size.height, px(12.) + px(40.) * rows.len(), "one glass face per visible row");
                 assert!(rows.iter().all(|(row, _)| plate.contains(&face_bounds(*row).center())));
-                assert!(f.poses.iter().all(|(_, p)| *p == GlassPose::default().picker()));
+                assert!(rows.iter().all(|(row, _)| f.poses.contains(&(*row, GlassPose::default().picker()))));
+                assert_eq!(f.poses.iter().filter(|(_, p)| *p == GlassPose::default().selection_card()).count(), 1,
+                    "the fixed trigger uses strong button Frost");
                 face_bounds(rows[0].0).center()
             };
             click(first, window, cx);

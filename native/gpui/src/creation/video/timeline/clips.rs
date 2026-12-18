@@ -89,17 +89,30 @@ pub(super) fn edit(op: &str, ids: &[String], delta: Option<i64>, track: Option<&
     json!({"op":op, "args":args})
 }
 
+// One group delta preserves relative offsets and linked sound. Only an AI block sets the grid.
+pub(super) fn aligned_delta(seq: &Value, ids: &[String], delta: i64, first: i64, nudge: bool) -> i64 {
+    let Some(at) = members(seq, ids).filter(|(_, block)| ai(block)).map(|(_, block)| start(block)).min()
+        else { return delta };
+    if delta == 0 { return 0; }
+    let target = if nudge {
+        seconds_to_frames(seq, ((at as f64 / fps(seq)).round() + delta as f64).max(0.))
+    } else { second_at(seq, at + delta) };
+    (target - at).max(-first)
+}
+
 fn command_at(action: Action, seq: &Value, ids: &[String], playhead: i64, track: &str) -> Option<Value> {
     let op = match action {
         Action::Remove | Action::RippleRemove => return Some(edit("clips.remove", ids, None, None)),
-        Action::Nudge(delta) => return Some(edit("clips.move", ids, Some(delta), None)),
+        Action::Nudge(_) => "clips.move",
         Action::MoveHere => return Some(edit("clips.move", ids, None, Some(track))),
         Action::Paste | Action::PasteHere => "clips.copy",
         Action::Move => "clips.move",
         Action::Copy => return None,
     };
     let first = members(seq, ids).map(|(_, c)| start(c)).min()?;
-    Some(edit(op, ids, Some(playhead - first), (action == Action::PasteHere).then_some(track)))
+    let delta = if let Action::Nudge(step) = action { step } else { playhead - first };
+    let delta = aligned_delta(seq, ids, delta, first, matches!(action, Action::Nudge(_)));
+    Some(edit(op, ids, Some(delta), (action == Action::PasteHere).then_some(track)))
 }
 
 impl CreationPanel {
@@ -190,6 +203,28 @@ fn group_gestures_share_one_offset_and_change_lanes_only_on_explicit_target() {
     assert_eq!(cursor, 30);
     assert_eq!(preview["tracks"][0]["clips"][1]["start"], 30);
     for track in rows(&preview["tracks"]) { assert_eq!(start(&track["clips"][0]), 0); }
+}
+
+#[cfg(test)]
+#[test]
+fn generation_edits_share_whole_seconds_on_both_lanes() {
+    for kind in ["aiVideo", "aiAudio"] {
+        let mut seq = json!({"fps":30000,"fpsDen":1001,"tracks":[]});
+        let key = insert_generation(&mut seq, "", new_track(kind, 44, 90));
+        let ids = vec![key.clone()];
+        let ui = VideoState { track: key.clone(), ..Default::default() };
+        assert_eq!(start(subject(&seq, &key).unwrap()), 30);
+        let drag = Drag { ids: ids.clone(), snap: false, ..edge_drag(None, Edge::Body, 47) };
+        let (preview, commands, _) = drag.project(&seq, &ui).unwrap();
+        assert_eq!(start(subject(&preview, &key).unwrap()), 90);
+        assert_eq!(commands[0]["args"]["delta"], 60);
+        assert_eq!(command_at(Action::Nudge(1), &seq, &ids, 0, "").unwrap()["args"]["delta"], 30);
+        assert_eq!(command_at(Action::Paste, &seq, &ids, 301, "").unwrap()["args"]["delta"], 270);
+        let trim = Drag { snap: false, ..edge_drag(None, Edge::Tail, 20) };
+        let (preview, commands, _) = trim.project(&seq, &ui).unwrap();
+        assert_eq!(duration(subject(&preview, &key).unwrap()), 120);
+        assert_eq!(commands[0]["args"]["duration"], 120);
+    }
 }
 
 #[cfg(test)]

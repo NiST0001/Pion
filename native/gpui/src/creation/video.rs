@@ -1,4 +1,5 @@
 //! Native video desk. The monitor and timeline use the same sequence frame.
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use std::time::Instant;
 
@@ -52,6 +53,8 @@ pub(super) struct VideoState {
     inspector_bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     catalog: Option<catalog::Catalog>,
     timeline: ScrollHandle,
+    pan_wheel: pion_native_dev::scroll::WheelAxis,
+    track_wheel: pion_native_dev::scroll::WheelAxis,
     lanes: Option<timeline::LaneViewport>,
     originals: BTreeMap<String, String>,
     save: inspector::Autosave,
@@ -69,6 +72,8 @@ impl VideoState {
         self.playing = None;
         self.playback.stop();
         self.scrub = None;
+        self.pan_wheel.cancel();
+        self.track_wheel.cancel();
         self.desk.cancel();
         self.drag = None;
         self.preview_revision = None;
@@ -100,8 +105,8 @@ fn pane(p: NativePalette, cx: &App) -> Div {
     style::settings_surface(p, cx).gap(px(6.)).p(px(9.))
 }
 
-pub(super) fn pane_scroll(id: impl Into<ElementId>) -> gpui::Stateful<Div> {
-    div().id(id).flex().flex_col().flex_1().min_h_0().overflow_y_scroll()
+pub(super) fn pane_scroll(id: impl Into<ElementId>, window: &mut Window, cx: &mut gpui::App, handle: Option<&ScrollHandle>) -> gpui::Stateful<Div> {
+    div().id(id).flex().flex_col().flex_1().min_h_0().smooth_y(window, cx, handle)
         .on_scroll(|_, _, cx| cx.stop_propagation())
 }
 
@@ -213,7 +218,7 @@ impl CreationPanel {
         let owner = cx.weak_entity();
         let items: Vec<_> = self.page_assets().map(|(i, _)| i).collect();
         let count = items.len();
-        let library = pane_scroll("video-library").track_scroll(&self.video.desk.library)
+        let library = pane_scroll("video-library", window, cx, Some(&self.video.desk.library))
             .child(crate::controls::RowBand::new(count, 62., 4., move |visible, _, window, cx| {
                 owner.update(cx, |view, cx| {
                     let assets = rows(&view.data["project"]["assets"]);

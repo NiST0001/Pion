@@ -176,6 +176,15 @@ export function resolveEntity(project: CreationProject, ref: EntityRef): EntityL
   return resolveLook(project, ref, assetsById(project)).look
 }
 
+// The title is for the editor. Resolve the ID even after a rename.
+export function assetMentions(project: CreationProject, text: string, render: (item: Asset, title: string) => string): string {
+  return text.replace(/@【([^【】\n]*)#([^#【】\s]+)】/gu, (_, title: string, key: string) => {
+    const items = project.assets.filter(a => a.id.startsWith(key))
+    if (items.length !== 1) throw new Error(`请重新选择素材「${title}」`)
+    return render(items[0], title)
+  })
+}
+
 // Match the longest known label so a Chinese verb can immediately follow a mention.
 export function mentions(project: CreationProject,
   input: Pick<GenerationInput, 'prompt' | 'entities' | 'mode' | 'trackId'> & { parents?: (EntityRef[] | undefined)[]; materialTags?: boolean },
@@ -227,9 +236,17 @@ export function resolveGenerationInput(project: CreationProject, input: Generati
   const refs = new Map<string, EntityRef>()
   const add = (ref: EntityRef) => refs.set(JSON.stringify([ref.entityId, ref.variantId]), { ...ref })
   input.entities?.forEach(add)
-  const prompt = mentions(project, { ...input, materialTags: input.provider === 'evolink' && input.kind === 'video' }, add)
   const descriptions: string[] = []
   const chosen = new Set(input.assetIds.map(id => asset(assets, id, input.kind === 'image' ? 'image' : undefined).id))
+  const materialTags = input.provider === 'evolink' && input.kind === 'video'
+  const material = (item: Asset) => {
+    asset(assets, item.id, input.kind === 'image' ? 'image' : undefined)
+    chosen.add(item.id)
+    if (input.mode === 'tts') return ''
+    const index = [...chosen].filter(id => assets.get(id)?.kind === item.kind).indexOf(item.id) + 1
+    return materialTags ? `@${item.kind}${index}` : `${item.kind === 'image' ? '参考图' : item.kind === 'audio' ? '参考音频' : '参考视频'} ${index}`
+  }
+  const prompt = mentions(project, { ...input, prompt: assetMentions(project, input.prompt, material), materialTags }, add)
   // A manual list is authoritative. Automatic references are images only, never voice or video samples.
   const automatic = !chosen.size && input.kind !== 'audio'
   const voices = new Set<string>()
@@ -249,7 +266,7 @@ export function resolveGenerationInput(project: CreationProject, input: Generati
         if (automatic && kind === 'image') chosen.add(String(value))
       } else parts.push(`${name}：${value}`)
     }
-    if (parts.length && input.mode !== 'tts') descriptions.push(`${look.name}：${parts.join('；')}`)
+    if (parts.length && input.mode !== 'tts') descriptions.push(`${look.name}：${assetMentions(project, parts.join('；'), item => automatic && item.kind === 'image' ? material(item) : item.name)}`)
   }
   // A local-only frame can also be an entity's cover. Only another explicit selection may submit it.
   if (automatic && input.mode === 'references' && input.trackId) {

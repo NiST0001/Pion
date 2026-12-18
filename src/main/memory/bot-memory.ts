@@ -70,18 +70,23 @@ export class BotMemory {
     const { binding, dimensions, encoded } = await vector(this.agentDir, bot, text, true)
     return this.repo.pg.use('pion_cognition', async db => (await db.query(`WITH nearest AS (
       SELECT ${fields}, embedding OPERATOR(pion_vector.<=>) $6::pion_vector.vector AS distance
-      FROM ${table} WHERE ${scope} AND model_binding=$4 AND dimensions=$5 ORDER BY distance,id LIMIT 24
+      FROM ${table} WHERE ${scope} AND model_binding=$4 AND dimensions=$5 AND weight>0 ORDER BY distance,id LIMIT 24
     ) SELECT * FROM nearest ORDER BY distance-weight/1000.0::double precision,distance,id LIMIT 8`,
     [...params(bot), binding, dimensions, encoded])).rows)
   }
 
-  private async change(bot: Bot, changes: MemoryChange[]) {
+  private async change(bot: Bot, changes: MemoryChange[], sources: Pick<Fact, 'id' | 'revision'>[] = []) {
     const prepared = await Promise.all(changes.map(async change => {
       if (change.operation === 'forget') return { change }
       const { binding, dimensions, encoded } = await vector(this.agentDir, bot, change.content)
       return { change, binding, dimensions, encoded }
     }))
     await this.repo.pg.use('pion_cognition', db => transaction(db, async () => {
+      for (const { id, revision } of sources) {
+        const current = await db.query(`SELECT id FROM ${table} WHERE ${scope} AND id=$4 AND revision=$5 FOR UPDATE`,
+          [...params(bot), id, revision])
+        if (!current.rowCount) throw new Error('反思期间原记忆已更新，本轮精简已跳过')
+      }
       for (const { change, binding, dimensions, encoded } of prepared) {
         const id = change.operation === 'remember' ? randomUUID() : change.id
         const values = [...params(bot), id, change.content, change.weight, change.confidence, encoded, binding, dimensions]
@@ -106,7 +111,7 @@ export class BotMemory {
     return this.request(async () => {
       switch (operation.action) {
         case 'recall': return this.recall(bot, operation.query)
-        case 'commit': return this.change(bot, operation.changes)
+        case 'commit': return this.change(bot, operation.changes, operation.sources)
         case 'reflect': {
           const { binding } = embeddingOptions(bot.embedding!)
           return this.repo.pg.use('pion_cognition', async db => (await db.query(`WITH seed AS MATERIALIZED (

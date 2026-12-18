@@ -13,7 +13,7 @@ fn pump(w: &mut Workspace, done: impl Fn(&Workspace) -> bool) {
         let events = w.owner.borrow_mut().poll();
         for event in events {
             assert!(!matches!(event, OwnerEvent::Fault { .. } | OwnerEvent::Rejected { .. }), "{event:?}");
-            w.model_owner_event(&event, true);
+            w.model_owner_event(&event);
             if let Some(BackendEvent::SendFinished { route, receipt, outcome, allocated_backend, .. }) = w.chat.handle_event(event) {
                 assert!(matches!(outcome, SendOutcome::Accepted(Some(_))));
                 assert_eq!(allocated_backend.as_deref(), Some("backend-a"));

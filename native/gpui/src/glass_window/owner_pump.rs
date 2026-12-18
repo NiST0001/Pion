@@ -64,7 +64,8 @@ pub(super) fn start(
                         || !this.content.update(cx, |view, cx| view.navigation_blocked(window, cx, false)));
                 let Some(backend) = &mut this.backend else { return false; };
                 if !menu_exposed { backend.retire_session_menu(); }
-                let visibility_changed = backend.set_active(owner_visible, cx);
+                // Hiding the window suspends presentation; keep the current SDK selection.
+                let visibility_changed = window.is_visible() && backend.set_active(owner_visible, cx);
                 this.sync_workbench(window, cx);
                 let workbench_presented = this.workbench_presented(window, cx) || (this.clone_drawer_allowed(window, cx)
                     && this.backend.as_ref().is_some_and(|backend| backend.clone_drawer_current(cx)));

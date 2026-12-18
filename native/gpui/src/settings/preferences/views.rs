@@ -1,3 +1,4 @@
+use crate::scroll::SmoothViewport;
 use super::*;
 use gpui::{AnyElement, Div, ElementId, Render, rgb};
 use gpui_base::Button;
@@ -566,11 +567,10 @@ impl Render for PreferencesPanel {
         }
         body = body.child(content);
         div()
-            .id("preferences-scroll")
-            .when_some(self.appearance_extra.as_ref().filter(|_| self.page == PreferencesPage::Appearance),
-                |view, editors| view.track_scroll(&editors.scroll))
+            .id(("preferences-scroll", self.page as usize))
             .size_full()
-            .overflow_y_scroll()
+            .smooth_y(window, cx, self.appearance_extra.as_ref().filter(|_| self.page == PreferencesPage::Appearance)
+                .map(|editors| &editors.scroll))
             .child(panel_style::scroll_body(self.topbar_inset, body))
     }
 }

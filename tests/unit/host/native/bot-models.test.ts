@@ -4,10 +4,26 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { createBotsDomain } from '../../../../src/host/native/business/bots'
 import { modelPairUnion } from '../../../../src/host/native/business/models'
+import { trackRun } from '../../../../src/main/bots/runtime'
+import { emptyUsage } from '../../../../src/main/agent/subagents'
+import type { BotRun } from '../../../../src/shared/bots'
 import { BotCollection } from '../../../../src/main/bots/collection'
 import { localModels, localProvider } from '../../../../src/main/bots/local-models'
 import { ProviderVisibilityStore } from '../../../../src/main/provider-visibility'
 import { botSettings, botThinkingLevel } from '../../../../src/shared/bots'
+
+it('keeps tool steps and usage with the matching worker result', () => {
+  const events: BotRun[] = []
+  const worker = trackRun(async op => { if (op.action === 'activity') events.push(op.run) },
+    { role: 'worker', session: 'w', task: '检查文件', model: null })
+  worker.progress('正在调用 read')
+  worker.done('completed', [{ ...emptyUsage(), input: 5, cacheRead: 2, totalTokens: 7 },
+    { ...emptyUsage(), output: 4, totalTokens: 4 }], undefined, '完成')
+  expect(events[0]).not.toHaveProperty('tools')
+  expect(events[1]).toMatchObject({ status: 'running', tools: [{ label: '正在调用 read' }] })
+  expect(events[2]).toMatchObject({ session: 'w', status: 'completed', output: '完成', tokens: 11,
+    usage: { input: 5, output: 4, cacheRead: 2, cacheWrite: 0 } })
+})
 
 it('inherits main thinking only for roles using the main model without their own override', () => {
   for (const mode of ['direct', 'cognition'] as const) {

@@ -291,7 +291,7 @@ impl ChatView {
                     &local
                 };
                 let wheel = view.scroll_for_page(page).clone();
-                wheel.set_animation_enabled(page_enabled && !immediate && !forced && page != DrawerPage::Thinking);
+                wheel.set_animation_enabled(page_enabled && !immediate && !forced);
                 presentation.viewport(page, &wheel, body, page_enabled, |old| match old {
                     DrawerPage::Model | DrawerPage::Thinking => panel?.picker_copy(old, viewport_height),
                     DrawerPage::Activity => Some((view.detail.offset().y, activity())),

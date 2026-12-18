@@ -92,6 +92,10 @@ it('直出图像保留多行描述、档位和参考图顺序，提交一次，�
   const current = { ...job, ...submitted }
   const running = await runJimeng(open, current, 'status', guard, async () => reply({ completed: false }, 'running'))
   expect(running.remote?.ready).toBeUndefined()
+  const sample = (progress: unknown) => runJimeng(open, current, 'status', guard, async () => reply({ completed: false, progress }, 'running'))
+  expect((await sample('43%')).remote?.progress).toBe('43')
+  expect((await sample(0)).remote?.progress).toBe('0')
+  expect((await sample(101)).remote?.progress).toBeUndefined()
   const ready = await runJimeng(open, current, 'status', guard, run)
   const query = ['query-result', '--no-canvas', '--thread-id', 'th', '--run-id', 'r', '--team-id', '0']
   expect(run.mock.calls[1][0]).toEqual([...query, '--json', '--full'])

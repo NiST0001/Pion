@@ -1,5 +1,6 @@
 //! Retained P4 model settings. Auth belongs to an independently mounted global
 //! owner/panel; this session-scoped panel never renders or retains auth secrets.
+use crate::scroll::SmoothViewport;
 use std::{cell::{Cell, OnceCell}, collections::HashSet, rc::Rc};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Pixels, Role, Subscription, Window};
 use gpui_base::input::{InputAccessibility, InputEvent, InputState};
@@ -447,7 +448,7 @@ impl Render for ModelsPanel {
         let stamp = self.stamp.clone();
         let active = self.state.scope().active && !self.state.busy();
         let editable = active && self.fresh;
-        let scroller = div().id("p4-models-panel").size_full().flex().flex_col().overflow_y_scroll().text_color(rgb(c.text));
+        let scroller = div().id("p4-models-panel").size_full().flex().flex_col().smooth_y(window, cx, None).text_color(rgb(c.text));
         let topbar_inset = self.topbar_inset;
         let finish = |body| scroller.child(panel_style::scroll_body(topbar_inset, body));
         let title = match self.page { ModelsPage::Models => "模型", ModelsPage::Providers => "提供商", ModelsPage::Subagents => "子代理" };

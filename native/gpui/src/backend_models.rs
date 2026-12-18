@@ -544,6 +544,7 @@ impl ModelRuntimeStatus {
 
 struct Runtime {
     selection: Selection,
+    model_chosen: bool,
     // Optional, independently observed backend identity from Chat.
     observed: Option<String>,
     // Backend identity and values returned by the Models service.
@@ -663,6 +664,11 @@ impl BackendModels {
         observed.is_none_or(|id| id == backend).then_some(status)
     }
 
+    pub(crate) fn show_model(&self, selection: &Selection) -> bool {
+        selection.target.session_path.is_some()
+            || self.runtime.as_ref().is_some_and(|r| &r.selection == selection && r.model_chosen)
+    }
+
     pub(crate) fn choice_backend(&self, selection: &Selection) -> Option<&str> {
         self.display.as_ref().filter(|d| !d.folded && &d.selection == selection)?.shown.as_ref()?.backend.as_deref()
     }
@@ -672,7 +678,7 @@ impl BackendModels {
     pub(crate) fn observe_runtime(&mut self, current: Option<&Selection>, backend: Option<&str>) -> bool {
         let changed = self.observe_selection(current);
         let Some(selection) = current else { return changed; };
-        let runtime = self.runtime.get_or_insert_with(|| Runtime { selection: selection.clone(), observed: None, status: None });
+        let runtime = self.runtime.get_or_insert_with(|| Runtime { selection: selection.clone(), model_chosen: false, observed: None, status: None });
         if runtime.observed.as_deref() == backend { return changed; }
         runtime.observed = backend.map(str::to_owned);
         if backend.is_some() && (runtime.status.as_ref().is_some_and(|(id, _)| Some(id.as_str()) == backend)
@@ -681,6 +687,7 @@ impl BackendModels {
         }
         self.flight_handoff = None;
         runtime.status = None;
+        runtime.model_chosen = false;
         if self.display.as_ref().is_some_and(|d| d.folded) { self.retire_display(); }
         if let Some(display) = self.display.as_mut() {
             display.snapshot_requested = true;
@@ -910,8 +917,17 @@ impl BackendModels {
             self.close_picker();
             return Ok(());
         }
-        if matches!(action, ModelAction::Current(_)) {
+        // A fresh draft's SDK default has no current marker. Selecting that
+        // card confirms the existing value without issuing a redundant setter.
+        let confirm_default = matches!(action, ModelAction::Choose(index) if !self.show_model(selection)
+            && !self.apply_pending() && self.display.as_ref().is_some_and(|d| d.queued.is_none()
+                && matches!(d.navigation, CommandNavigation::Model { .. })
+                && d.choice(index, false).zip(d.shown.as_ref()).is_some_and(|(a, p)| a.confirmed_by(p))));
+        if confirm_default || matches!(action, ModelAction::Current(_)) {
             let display = self.display.as_mut().ok_or(STALE)?;
+            if matches!(display.navigation, CommandNavigation::Model { .. }) && let Some(runtime) = &mut self.runtime {
+                runtime.model_chosen = true;
+            }
             display.exact_parameter_consumed = true;
             if matches!(display.exact_parameter, Some(ExactParameter::Action(expected)) if expected == action) {
                 display.exact_parameter = Some(ExactParameter::Applied);
@@ -1045,7 +1061,7 @@ impl BackendModels {
                     })));
                     for (index, model) in page.models.iter().enumerate() {
                         let Some(&model) = visible.get(model) else { continue; };
-                        let action = if !can_replace && shown.selected.as_ref() == Some(model) { ModelAction::Current(index) }
+                        let action = if !can_replace && self.show_model(&display.selection) && shown.selected.as_ref() == Some(model) { ModelAction::Current(index) }
                             else { ModelAction::Choose(index) };
                         add(action, shown.model_label(model));
                     }
@@ -1120,7 +1136,7 @@ impl BackendModels {
                 if folded { self.retire_display(); }
                 let Some(display) = self.display.as_mut().or(parked.as_mut()) else { return; };
                 let runtime = self.runtime.get_or_insert_with(|| Runtime {
-                    selection: display.selection.clone(), observed: None, status: None,
+                    selection: display.selection.clone(), model_chosen: false, observed: None, status: None,
                 });
                 let observed = runtime.observed.as_deref();
                 // A cold page may carry directory rows, never a runtime confirmation.
@@ -1141,6 +1157,9 @@ impl BackendModels {
                         apply.read_values(&reply.payload, latest)
                     }).flatten().filter(backend_matches);
                     if let Some(result) = page.as_ref().or(partial.as_ref()) {
+                        if matches!(apply.choice, Choice::Model(_)) && apply.confirmed_by(result) {
+                            runtime.model_chosen = true;
+                        }
                         runtime.status = result.backend.as_ref().map(|id| (id.clone(), ModelRuntimeStatus::from_page(result)));
                         if folded { return; }
                         if matches!(apply.choice, Choice::Thinking(_)) && apply.has_read_value(&reply.payload) {

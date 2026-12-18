@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import { CREATION_BATCH_OPERATIONS } from '../../shared/capabilities'
 import type { CreationActor, CreationCommand, CreationGuard, GenerationJob, OpenProject, ProjectEntry } from '../../shared/creation'
 import { writeAtomicJson } from '../atomic-json-file'
-import { applyAssetEdit, importAssets, transferAssets } from './assets'
+import { applyAssetEdit, deleteAssets, importRendered, transferAssets, type AssetRename, type ItemProgress } from './assets'
 import { trackSelection } from './assets-track'
-import { assetFolders, createAssetFolder, defaultCanvas, videoFolder } from './folders'
+import { assetDirectories, assetFolders, createAssetFolder, defaultCanvas, videoFolder } from './folders'
 import { applyEntityEdit } from './entities'
 import { lanes, owner, subject } from './lanes'
 import { hoverPreview, libraryHome, projectView, sequencePoster } from './library'
@@ -27,7 +27,7 @@ function resolveEntry(entries: ProjectEntry[], key: unknown) {
   return named[0]
 }
 
-async function edit(draft: OpenProject, { op, args }: CreationCommand) {
+async function edit(draft: OpenProject, { op, args }: CreationCommand, moves: AssetRename[], progress?: ItemProgress) {
   switch (op) {
     case 'rename': draft.project.name = String(args.name ?? ''); return
     case 'types.save': case 'entities.save': case 'entities.remove': return applyEntityEdit(draft.project, op, args)
@@ -42,12 +42,12 @@ async function edit(draft: OpenProject, { op, args }: CreationCommand) {
       sequences[saved] = lanes(sequences[saved])
       return
     }
-    case 'assets.import': case 'assets.relink': case 'assets.update': return applyAssetEdit(draft, op, args)
+    case 'assets.import': case 'assets.relink': case 'assets.update': return applyAssetEdit(draft, op, args, progress, moves)
     case 'batch': {
       if (!Array.isArray(args.edits) || !args.edits.length) throw new Error('请指定一组编辑')
       for (const command of args.edits) {
         if (!localEdits.includes(command.op)) throw new Error(`此操作需单独执行：${command.op}`)
-        await edit(draft, command)
+        await edit(draft, command, moves)
       }
       return
     }
@@ -77,7 +77,7 @@ export class CreationWorkspace {
     }
   }
 
-  async run(command: CreationCommand, guard: CreationGuard, actor?: CreationActor, progress?: (frame: number, total: number) => void) {
+  async run(command: CreationCommand, guard: CreationGuard, actor?: CreationActor, progress?: ItemProgress) {
     const { op, args } = command
     const projects = this.projects
     if (op === 'home' && !actor) return libraryHome(projects)
@@ -102,7 +102,7 @@ export class CreationWorkspace {
       })
       // GPUI merges partial replies. Explicitly clear the other project's editor credit on a fresh project.
       const folders = [...assetFolders(project)].map(([id, name]) => ({ id, name }))
-      return { ...projectView({ ...open, project }), assetFolders: folders, nodeOutputs: nodeOutputs(project), videoPosition, entries: await projects.list(), grants: grants[id] ?? [],
+      return { ...projectView({ ...open, project }), assetFolders: folders, assetDirectories: Object.fromEntries(assetDirectories(project)), nodeOutputs: nodeOutputs(project), videoPosition, entries: await projects.list(), grants: grants[id] ?? [],
         ...history, lastEdit: history.lastEdit ?? null, notice }
     }
     guard()
@@ -111,7 +111,7 @@ export class CreationWorkspace {
       case 'relocate': case 'import': return present(await projects.register(String(args.file), op === 'relocate' ? String(args.projectId) : undefined))
       case 'unpack': {
         const { unpackProject } = await import('./archive')
-        const file = await unpackProject(String(args.file), String(args.directory))
+        const file = await unpackProject(String(args.file), String(args.directory), progress)
         return present(await projects.register(file))
       }
       case 'forgetRecent':
@@ -137,7 +137,7 @@ export class CreationWorkspace {
       return { poster: await sequencePoster(projects, entry, revision, String(args.sequenceId)) }
     }
     if ((op === 'assets.copy' || op === 'assets.move') && !actor) {
-      return present(await projects.edit(id, revision, origin, project => applyAssetEdit({ entry, project }, op, args), guard))
+      return present(await projects.edit(id, revision, origin, project => applyAssetEdit({ entry, project }, op, args, progress), guard))
     }
     if (op === 'assets.createFolder' && !actor) {
       return present(await projects.edit(id, revision, origin, project => createAssetFolder(project, String(args.name ?? '')), guard))
@@ -148,7 +148,7 @@ export class CreationWorkspace {
     if (op === 'undo' || op === 'redo') return present(await projects[op](id, revision, guard))
     const merge = localEdits.includes(op) || op === 'batch'
     if (merge || op === 'rename' || op === 'assets.import' || op === 'assets.relink') {
-      const open = await projects.edit(id, revision, origin, project => edit({ entry, project }, command), guard, merge)
+      const open = await projects.edit(id, revision, origin, (project, moves) => edit({ entry, project }, command, moves, progress), guard, merge)
       return present(open)
     }
     if (op === 'nodes.audio' && !actor) {
@@ -161,13 +161,18 @@ export class CreationWorkspace {
     if (open.project.revision !== revision) throw new Error('工程版本已更新，请刷新后再操作')
     guard()
     switch (op) {
+      case 'assets.delete': {
+        if (actor) throw new Error('请在创作窗口删除素材')
+        const notice = await deleteAssets(open, args.ids)
+        return present(await projects.checkpoint(open), notice)
+      }
       case 'save':
         await writeAtomicJson(entry.file, open.project, guard)
         return present(open, `已保存「${open.project.name}」· 修订 ${revision}`)
       case 'copy': return present(await projects.copy(id, String(args.directory ?? ''), String(args.name ?? '')))
       case 'pack': {
         const { packProject } = await import('./archive')
-        await packProject(open, String(args.file))
+        await packProject(open, String(args.file), progress)
         return present(open, `已打包到 ${args.file}`)
       }
       case 'transfer': {
@@ -177,7 +182,7 @@ export class CreationWorkspace {
         const source = args.trackId === undefined ? open : trackSelection(open, args)
         const selection = args.trackId === undefined ? args : { sequenceIds: [source.project.sequences[0].id] }
         const transferred = await projects.edit(target.id, dest.project.revision, origin,
-          project => transferAssets(source, { entry: target, project }, selection), guard)
+          project => transferAssets(source, { entry: target, project }, selection, progress), guard)
         return present(actor ? transferred : open, `已复制到「${target.name}」`)
       }
       case 'exchange.import': case 'exchange.export': {
@@ -191,9 +196,9 @@ export class CreationWorkspace {
       }
       case 'proxies.list': case 'proxies.build': case 'proxies.clear': case 'proxies.relink': {
         const { proxyAction } = await import('./proxies')
-        if (op !== 'proxies.relink') return { proxies: await proxyAction(open, op, args) }
+        if (op !== 'proxies.relink') return { proxies: await proxyAction(open, op, args, progress) }
         const updated = await projects.edit(id, revision, origin, async project => {
-          await proxyAction({ entry, project }, op, args)
+          await proxyAction({ entry, project }, op, args, progress)
         }, guard)
         return { ...await present(updated, '已重连素材'), proxies: await proxyAction(updated, 'proxies.list', {}) }
       }
@@ -222,7 +227,7 @@ export class CreationWorkspace {
       }
       case 'previews.rebuild': {
         const { rebuildPreviews } = await import('./media')
-        await rebuildPreviews(open, args.ids as string[] | undefined)
+        await rebuildPreviews(open, args.ids as string[] | undefined, progress)
         return present(open, '已补齐可用素材的预览')
       }
       case 'recording.take': {
@@ -240,7 +245,7 @@ export class CreationWorkspace {
       }
       case 'frames.analyze': {
         const { analyzeFrames } = await import('./analysis')
-        return { analysisFrames: await analyzeFrames(open, args) }
+        return { analysisFrames: await analyzeFrames(open, args, progress) }
       }
       case 'frames.capture': {
         const { renderPreview } = await import('./render')
@@ -256,8 +261,7 @@ export class CreationWorkspace {
         const file = await renderPreview(open, sequenceId, frame)
         guard()
         const next = await projects.edit(id, revision, origin, async project => {
-          const [still] = await importAssets({ entry, project }, [file], videoFolder(sequenceId))
-          still.name = `${sequence.name} · 第 ${frame} 帧.png`
+          const still = await importRendered({ entry, project }, file, videoFolder(sequenceId), `${sequence.name} · 第 ${frame} 帧`)
           if (track) {
             applyTimelineEdit(project, 'timeline.edit', { sequenceId, edits: [{ op: 'frame.set',
               args: { trackId: track.id, at: frame - track.start, assetId: still.id } }] })
@@ -286,7 +290,7 @@ export class CreationWorkspace {
             const live = livePlan(source, sequenceId, compositionId, Number(args.start ?? 0))
             return { playback: { ...owner, compositionId, live, hasAudio: !!live.audio } }
           }
-          return { playback: { ...owner, ...await renderPlayback(source, sequenceId) } }
+          return { playback: { ...owner, ...await renderPlayback(source, sequenceId, progress) } }
         }
         if (op === 'preview') {
           const frame = Number(args.frame)

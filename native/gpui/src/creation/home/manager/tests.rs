@@ -28,7 +28,7 @@ fn floating_cards_keep_home_in_place_and_route_open_and_manage_separately() {
         cx.set_global(Capture::default());
         cx.set_global(style::PanelGlass {
             regular: |_, _| face(|f, b| f.actions.push(b)),
-            selection: |_, _| face(|f, b| f.home.push(b)),
+            selection: |r, _| if r == 15. { face(|f, b| f.home.push(b)) } else { face(|f, b| f.actions.push(b)) },
             picker: |_, _, _| Some(style::PickerGlass {
                 plate: face(|f, b| f.plate = Some(b)),
                 option: Rc::new(|_, _| face(|f, b| f.options.push(b))),

@@ -183,7 +183,9 @@ impl CreationPanel {
                 owner.update(cx, |this, cx| range.map(|i| this.history_row(i, &layer, window, cx)).collect()).unwrap_or_default()
             }).track_scroll(&history.list).flex_none().when_else(wide, |d| d.w(px(258.)).h_full(),
                 |d| d.w_full().h(px(148.).min(height * 0.25)));
-            let mut details = video::pane_scroll("node-take-detail").track_scroll(&history.details).min_w_0().gap_2();
+            let wheel = pion_native_dev::scroll::SmoothScrollHandle::retained("node-take-list",
+                Some(&history.list.0.borrow().base_handle), false, window, cx);
+            let mut details = video::pane_scroll("node-take-detail", window, cx, Some(&history.details)).min_w_0().gap_2();
             let project = &self.data["project"];
             let asset = &project["assets"][take.asset];
             let path = self.original_path(asset);
@@ -235,7 +237,8 @@ impl CreationPanel {
                     this.node_edit(Some(json!({"op":"set","id":this.selected,"assetId":target})), cx);
                 }));
             }
-            body = body.child(div().flex().flex_1().min_h_0().gap_3().when(!wide, |d| d.flex_col()).child(details).child(list))
+            body = body.child(div().flex().flex_1().min_h_0().gap_3().when(!wide, |d| d.flex_col())
+                .child(details).child(list).child(wheel.wheel_listener(false, |_| None)))
                 .child(actions.justify_end());
         } else {
             body = body.child(studio::caption("这个节点还没有生成结果。", p));

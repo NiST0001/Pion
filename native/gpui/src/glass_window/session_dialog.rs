@@ -1,4 +1,5 @@
 //! Sidebar edits use the project picker's popup layer. The workspace stays mounted.
+use pion_native_dev::scroll::SmoothViewport;
 use super::{App, BusinessScope, Context, Entity, FocusHandle, KeyDownEvent, RootView, Window,
     project_picker::popup_button};
 use crate::{controls::{content_glass::SurfaceLevel, primary_activation}, p4_models::panel_style,
@@ -308,7 +309,7 @@ impl RootView {
             }))
             .child(div().flex_none().flex().items_center().justify_between()
                 .child(div().id("session-dialog-title").role(Role::Heading).text_size(px(22.)).child(modal.title)).child(close))
-            .child(if review { body } else { div().id("session-dialog-scroll").min_h_0().overflow_y_scroll().child(body).into_any_element() }));
+            .child(if review { body } else { div().id("session-dialog-scroll").min_h_0().smooth_y(window, cx, None).child(body).into_any_element() }));
         let scrim = div().id("session-dialog-scrim").size_full().occlude().bg(rgba(0x00000048))
             .on_scroll(|_, window, cx| { window.prevent_default(); cx.stop_propagation(); })
             .on_click(cx.listener(move |this, click, window, cx| {

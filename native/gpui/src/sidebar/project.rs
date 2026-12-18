@@ -232,9 +232,9 @@ impl SidebarView {
         Button::new(id.clone()).h(px(ROW)).min_w(px(0.)).rounded(px(5.))
             .px(px(6.)).text_size(px(14.)).justify_start().items_center()
             .when(warm, |b| b.text_size(px(14.)).rounded(px(8.)).px(px(8.)).border_0()
-                .relative().child(crate::controls::content_glass::floating(8., shown, false)))
+                .relative().child(crate::controls::content_glass::selection_card(8., shown, false)))
             .text_color(color)
-            .when(!oneiron && shown > 0., |b| b.relative().child(crate::controls::content_glass::floating(5., shown, false)))
+            .when(!oneiron && shown > 0., |b| b.relative().child(crate::controls::content_glass::selection_card(5., shown, false)))
             .when_some(media_feedback, |b, (visible, animating)| {
                 // A clipped Button skips prepaint. Visible fades refresh the
                 // existing host clock, with no frame demand once settled.

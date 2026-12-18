@@ -56,15 +56,66 @@ fn face(option: bool) -> gpui::AnyElement {
 }
 
 #[test]
-fn local_instances_join_all_profile_choices_without_blocking_or_overwriting_the_editor() {
+fn status_agent_headers_toggle_independently_during_refresh() {
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
         cx.set_global(Faces::default());
         cx.set_global(style::PanelGlass {
+            regular: |r, _| face(r == 16.), selection: |_, _| face(false),
+            picker: |_, _, _| None, menu: |_, _, _| None, menu_item: |_, _| unreachable!(),
+        });
+        let panel = cx.new(|_| BotPanel::status_panel(Default::default()));
+        panel.update(cx, |p, cx| {
+            p.set_scope(BusinessScope { epoch: 1, target: None, selection: 1, active: true }, cx);
+            p.follow_bot(Some(&BotOpen { id: "a".into(), name: "A".into(),
+                target: ConversationTarget { cwd: "a".into(), session_id: None, session_path: None } }), cx);
+            p.facts = json!({"agents":[{"role":"decision","run":{"status":"completed","output":"结果"}}],
+                "workers":[{"session":"w","run":{"status":"running","task":"检查文件"}}]});
+        });
+        let win = cx.open_window(WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(880.), px(800.))))),
+            ..Default::default()
+        }, |window, cx| cx.new(|cx| gpui_base::Root::new(panel.clone(), window, cx))).unwrap();
+        let win = AnyWindowHandle::from(win);
+        let click = |index: usize, cx: &mut App| win.update(cx, |_, window, cx| {
+            cx.global::<Faces>().0.borrow_mut().clear();
+            window.refresh(); window.draw(cx).clear(cx);
+            let (_, b, _) = cx.global::<Faces>().0.take().into_iter().filter(|(card, ..)| *card).nth(index).unwrap();
+            let position = point(b.center().x, b.top() + px(35.));
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
+        }).unwrap();
+        click(0, cx);
+        click(1, cx);
+        panel.update(cx, |p, cx| {
+            assert!(p.agent_folds["decision"].open && p.agent_folds["w"].open);
+            let snapshot = p.facts.clone();
+            p.receive(&Response { connection_epoch: 1, ticket: 1, id: 1, method: AgentMethod::BusinessRequest,
+                result: Ok(json!({"payload":snapshot})) }, cx);
+            p.fold_frame = Some(cx.background_executor().now() - std::time::Duration::from_secs(1));
+        });
+        click(0, cx);
+        panel.update(cx, |p, cx| {
+            assert!(!p.agent_folds["decision"].open && p.agent_folds["w"].open);
+            p.follow_bot(None, cx);
+            assert!(p.agent_folds.is_empty());
+        });
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}
+
+#[test]
+fn local_instances_join_all_profile_choices_without_blocking_or_overwriting_the_editor() {
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.set_global(Faces::default());
+        let trigger = |r: f32, _| if r == 10. { face(false) } else { div().absolute().inset_0().into_any_element() };
+        cx.set_global(style::PanelGlass {
             picker: |_, _, _| Some(style::PickerGlass { plate: div().absolute().inset_0().into_any_element(),
                 option: Rc::new(|_, _| face(true)) }),
-            regular: |r, _| if r == 10. { face(false) } else { div().absolute().inset_0().into_any_element() },
-            selection: |_, _| face(false), menu: |_, _, _| None, menu_item: |_, _| unreachable!(),
+            regular: trigger, selection: trigger, menu: |_, _, _| None, menu_item: |_, _| unreachable!(),
         });
         let tickets = Rc::new(Cell::new(0));
         let panel = cx.new(|_| BotPanel::new(tickets.clone(), false));

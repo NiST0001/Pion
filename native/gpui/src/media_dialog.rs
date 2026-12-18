@@ -1,5 +1,6 @@
 //! Root-mounted draft media overlay. Emits only UI intents; Root owns the live
 //! draft, exact selection check, and any actual pending operation.
+use pion_native_dev::scroll::SmoothViewport;
 use std::{
     cell::Cell, collections::BTreeMap, rc::Rc,
     sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Instant,
@@ -392,7 +393,7 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
         let lift = hover.fade.sample(now);
         if hover.fade.active(now) { window.request_animation_frame(); }
         let observed = hover.observed.clone();
-        button.when(lift > 0., |b| b.relative().child(crate::controls::content_glass::floating(8., lift, false)))
+        button.when(lift > 0., |b| b.relative().child(crate::controls::content_glass::selection_card(8., lift, false)))
             .on_hover(cx.listener(move |_, over: &bool, _, cx| {
             if observed.replace(*over) != *over { cx.notify(); }
         })).map(crate::p4_models::panel_style::Projected)
@@ -426,7 +427,7 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
         let title = reading.as_ref().map_or_else(|| SharedString::from("附件预览"), |r| r.0.clone());
         let close = self.button(Control::Close, "关闭", format!("关闭{title}").into(), window, cx);
         let mut body = div().id("media-dialog-body").min_h(px(0.)).flex().flex_col().gap_2()
-            .overflow_y_scroll().track_scroll(&scroll);
+            .smooth_y(window, cx, Some(&scroll));
         if let Some((_, text, truncated)) = reading {
             body = body.child(div().flex_none().min_w_0().whitespace_normal().text_size(px(13.)).child(text));
             if truncated { body = body.child(div().flex_none().child("仅显示正文开头（达到显示上限）。")); }

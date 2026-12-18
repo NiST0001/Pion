@@ -145,16 +145,17 @@ impl CreationPanel {
         let title = if self.page == CreationPage::Nodes { "节点生成预览" } else { "视频生成预览" };
         let head = style::actions().justify_between().flex_none().child(studio::heading(title))
             .child(studio::caption(service, p));
-        let mut content = pane_scroll("generation-preview-body").gap_3().text_size(px(16.)).line_height(px(23.));
+        let mut content = pane_scroll("generation-preview-body", window, cx, None).gap_3().text_size(px(16.)).line_height(px(23.));
         if let Some(issue) = plan["issue"].as_str() {
             content = content.child(div().flex_none().text_color(rgb(p.selection_ink())).child(issue.to_owned()));
         }
-        if plan["input"].is_object() { content = content.child(self.preview_details(plan)); }
+        if plan["input"].is_object() { content = content.child(self.preview_details(plan, option.as_ref(), window, cx)); }
         let footer = style::actions().justify_end().flex_none()
             .child(button("video-review-back", "返回编辑", true, false, window, cx))
             .child(button("video-review-submit", "确认生成", ready, true, window, cx));
         let outside = review.focus.clone();
         let body = panel.w(w).h(h).track_focus(&review.focus).child(head).child(content)
+            .when(plan["input"].is_object(), |d| d.child(studio::caption(&Self::upload_summary(plan), p).flex_none()))
             .child(studio::caption(&images::preview_cost(plan, service), p).flex_none()).child(footer)
             .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 if side.is_some() && (this.picker.is_open("video-model")

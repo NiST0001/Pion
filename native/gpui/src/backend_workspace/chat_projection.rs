@@ -371,10 +371,10 @@ impl Workspace {
 
     pub(super) fn status_captions(&self, selection: &super::Selection) -> (String, String) {
         let status = self.model_runtime_status(selection);
-        let model = status.and_then(|s| s.model.as_deref()).or_else(|| self.chat.status_model());
+        let model = if !self.models.show_model(selection) { None }
+            else if let Some(status) = status { status.model.as_deref() }
+            else { self.chat.status_model() };
         let level = status.and_then(|s| s.thinking.as_deref()).or_else(|| self.chat.status_thinking());
-        if model.is_none() && let Some((revision, _, model, level)) = &self.project_picker.handoff
-            && *revision == selection.revision { return (model.clone(), level.clone()); }
         (model.unwrap_or_default().into(), level.unwrap_or_default().into())
     }
 
@@ -397,12 +397,13 @@ impl Workspace {
         }
         self.recheck_auth_text(cx);
         if !std::mem::take(&mut self.dirty) { return None; }
-        if let Some((revision, tab, ..)) = &mut self.project_picker.handoff {
-            if *revision != self.chat.selection_revision() {
+        if let Some((revision, kind)) = self.project_picker.handoff {
+            if revision != self.chat.selection_revision() {
                 self.project_picker.handoff = None;
             } else if self.active && self.chat.route() == Some(route) && self.chat.draft_selection_ready()
                 && content.read(cx).active_backend_media_route(cx) == Some(route)
-                && let Some(kind) = tab.take() {
+            {
+                self.project_picker.handoff = None;
                 use crate::{backend_models::ModelSearchKind, backend_commands::CommandNavigation};
                 let navigation = match kind {
                     ModelSearchKind::Model => CommandNavigation::Model { provider_id: None },
@@ -632,10 +633,6 @@ impl Workspace {
         // Window/composer visibility is checked at activation; the projected
         // freeze state is stable across layout and settings transitions.
         let (can_mode, can_model, can_think, can_yolo) = self.status_control_admission(route);
-        if let Some(scope) = selection && self.project_picker.handoff.as_ref().is_some_and(|(_, tab, ..)| tab.is_none())
-            && (self.chat.status_model().is_some() || self.model_runtime_status(scope).is_some_and(|s| s.model.is_some())) {
-            self.project_picker.handoff = None;
-        }
         let (model, thinking) = selection.map(|s| self.status_captions(s)).unwrap_or_default();
         let levels = if let Some(s) = selection {
             self.models.runtime_status(s, self.observed_model_backend(s))

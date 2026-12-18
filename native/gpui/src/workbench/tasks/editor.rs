@@ -46,7 +46,7 @@ impl RustTasksPanel {
                 let subject = task.map(|t| t.title.clone()).unwrap_or_default();
                 let description = task.and_then(|t| t.description.clone()).unwrap_or_default();
                 let subject = cx.new(|cx| InputState::new(window, cx).placeholder("任务标题").default_value(subject));
-                let description = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(false).placeholder("任务说明（可选）").default_value(description));
+                let description = cx.new(|cx| crate::scroll::textarea(window, cx).auto_grow(1, 6).submit_on_enter(false).placeholder("任务说明（可选）").default_value(description));
                 subject.read(cx).focus_handle(cx).focus(window, cx);
                 self.form = Some(Form { id, subject, description });
                 self.tree_scroll = Default::default();

@@ -1,4 +1,5 @@
 //! Shared video and node canvas browser. Only visible video cards request timeline posters.
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use crate::controls::{RowBand, StatusHint, primary_activation};
 use gpui::{AnyElement, EntityId, FocusHandle, Focusable, FontWeight, KeyDownEvent, point};
@@ -242,7 +243,7 @@ impl CreationPanel {
                 if canvas { window.prevent_default(); cx.stop_propagation(); }
             }))
             .capture_key_down(cx.listener(Self::catalog_key));
-        let grid = div().id("video-catalog-list").w_full().h(px(height)).flex().flex_col().overflow_y_scroll().track_scroll(&scroll);
+        let grid = div().id("video-catalog-list").w_full().h(px(height)).flex().flex_col().smooth_y(window, cx, Some(&scroll));
         if count == 0 {
             body = body.child(grid.items_center().justify_center().child(studio::caption(&format!("没有匹配的{kind}"), p)));
         } else {

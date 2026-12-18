@@ -1,3 +1,4 @@
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use crate::controls::{StatusHint, primary_activation};
 use gpui::FontWeight;
@@ -129,7 +130,7 @@ impl CreationPanel {
             if recent.has_recent {
                 shelf = shelf.child(div().w(px(PROJECT_WIDTH / 2.)).max_w(px(PROJECT_WIDTH)).min_w_0().flex_grow(1.).flex().flex_col().gap_2()
                     .child(style::settings_row("最近项目", "", p).min_h(px(HEADER_HEIGHT)))
-                    .child(self.recent_rows(recent.indices, projects.clone(), cx)));
+                    .child(self.recent_rows(recent.indices, projects.clone(), window, cx)));
             }
             page = page.child(shelf);
         }
@@ -141,7 +142,7 @@ impl CreationPanel {
     }
 
     fn recent_rows(&self, indices: Vec<usize>, projects: Rc<BTreeMap<String, ProjectLabel>>,
-        cx: &Context<Self>) -> gpui::Stateful<Div> {
+        window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let p = self.palette;
         let owner = cx.weak_entity();
         let height = indices.len() as f32 * (PROJECT_ROW + ROW_GAP) - ROW_GAP;
@@ -171,7 +172,7 @@ impl CreationPanel {
         });
         // Set both limits: otherwise the aspect ratio also narrows a short list to its content height.
         div().id("home-recent").w_full().min_w_0().aspect_ratio(FILM_RATIO / 2.)
-            .max_w_full().max_h(px(height)).overflow_y_scroll().child(band)
+            .max_w_full().max_h(px(height)).smooth_y(window, cx, None).child(band)
     }
 
     fn open_card(&self, project: &str, page: CreationPage, object: &str, title: String,
@@ -285,9 +286,11 @@ impl CreationPanel {
                 }).collect()
             }).unwrap_or_default()
         };
-        div().w_full().flex().flex_col().gap_2().child(header).child(if film {
-            RowBand::aspect(FILM_RATIO, build)
-        } else { RowBand::squares(count, 184., 12., build) })
+        let gallery = div().w_full().flex().flex_col().gap_2();
+        if film { return gallery.child(header).child(RowBand::aspect(FILM_RATIO, build)); }
+        let images = page == CreationPage::Images;
+        self.section(if images { "home-images" } else { "home-entities" }, &format!("{title} · {count}"),
+            images, gallery.child(RowBand::squares(count, 184., 12., build)), window, cx)
     }
 }
 

@@ -1,4 +1,5 @@
 //! The active editor owns the list. Preview opens a dialog; removal edits the current draft.
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use crate::{controls::StatusHint, media_dialog::MediaDialogAction as Action, p4_models::panel_style, theme::NativePalette};
 use gpui::{ClickEvent, MouseDownEvent};
@@ -137,7 +138,7 @@ impl MainView {
         let forced = self.forced_colors;
         let palette = if forced { NativePalette::Contrast } else { NativePalette::DivisionDark };
         let mut strip = div().id("composer-files").w_full().min_w_0().h(px(HEIGHT)).flex_none()
-            .flex().items_center().gap(px(10.)).px(px(22.)).overflow_x_scroll();
+            .flex().items_center().gap(px(10.)).px(px(22.)).smooth_x(window, cx, None);
         for (i, item) in media.attachments.iter().chain(&media.references).enumerate() {
             let label = if i < media.attachments.len() { format!("图像 {} · {}", i + 1, item.name) } else { item.name.clone() };
             let image = self.thumbnails.get(&item.id).and_then(|image| image.clone());

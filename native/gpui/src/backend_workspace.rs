@@ -745,13 +745,13 @@ impl Workspace {
         }
     }
 
-    fn model_owner_event(&mut self, event: &OwnerEvent, visible: bool) {
+    fn model_owner_event(&mut self, event: &OwnerEvent) {
         self.reconcile_draft_authority_renewal();
-        let parked = visible && self.parked_model_selection().is_some();
-        if !parked { self.observe_models(visible); }
+        let parked = self.parked_model_selection().is_some();
+        if !parked { self.observe_models(); }
         let current = match &self.draft_authority_renewal {
             Some(DraftAuthorityRenewal::Registering { bound, .. }) if parked => Some(bound),
-            _ => self.chat.selection().filter(|_| self.active && visible && self.chat.draft_selection_ready()),
+            _ => self.chat.selection().filter(|_| self.active && self.chat.draft_selection_ready()),
         };
         self.models.owner_event(event, current);
     }
@@ -776,7 +776,7 @@ impl Workspace {
             && content.read(cx).active_backend_media_route(cx) == Some(route))
             .cloned().ok_or("当前暂不可打开此面板，草稿已保留。")?;
         self.model_command = None;
-        self.observe_models(true);
+        self.observe_models();
         let result = self.models.open(&selection, navigation);
         if result.is_ok() && self.models.search().is_some() {
             // Adopt each admitted opening, including reopening the same picker after a fold.
@@ -936,7 +936,7 @@ impl Workspace {
                 self.open_picker(CommandNavigation::Model { provider_id: None }, &route, content, cx).map(|_| 0)
             }
             WorkspaceAction::Model(token, action) => {
-                if self.parked_model_selection().is_none() { self.observe_models(true); }
+                if self.parked_model_selection().is_none() { self.observe_models(); }
                 let allowed = match action {
                     ModelAction::Close => self.model_selection().or_else(|| self.parked_model_selection()),
                     ModelAction::Refresh => self.model_selection().filter(|_| !self.models.pending()),

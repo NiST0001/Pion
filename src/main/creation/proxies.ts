@@ -3,7 +3,7 @@ import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import type { Asset, OpenProject } from '../../shared/creation'
 import { CommandRunner } from '../command-runner'
-import { applyAssetEdit } from './assets'
+import { applyAssetEdit, mediaBatch, type ItemProgress } from './assets'
 import { alphaTagged, colorProbeFields, decoderArgs, videoDecoder, type ColorStream } from './color'
 
 const runner = new CommandRunner()
@@ -102,7 +102,7 @@ export async function withProxies(open: OpenProject): Promise<OpenProject> {
 }
 
 export async function proxyAction(open: OpenProject, op: 'proxies.list' | 'proxies.build' | 'proxies.clear' | 'proxies.relink',
-  args: Record<string, unknown>): Promise<unknown> {
+  args: Record<string, unknown>, progress?: ItemProgress): Promise<unknown> {
   const { project } = open
   const root = dirname(open.entry.file)
   if (op === 'proxies.relink') {
@@ -110,7 +110,7 @@ export async function proxyAction(open: OpenProject, op: 'proxies.list' | 'proxi
     // The caller publishes this draft as one edit. Discard copies staged before a later failed link.
     const draft = { ...structuredClone(project), assets: project.assets.slice() }
     try {
-      for (const link of args.links) await applyAssetEdit({ ...open, project: draft }, 'assets.relink', link)
+      for (const link of mediaBatch(args.links, progress)) await applyAssetEdit({ ...open, project: draft }, 'assets.relink', link)
     } catch (error) {
       await Promise.allSettled(draft.assets.filter((asset, i) => asset !== project.assets[i]).map(asset => rm(resolve(root, asset.path))))
       throw error
@@ -121,14 +121,12 @@ export async function proxyAction(open: OpenProject, op: 'proxies.list' | 'proxi
   const ids = Array.isArray(args.ids) ? new Set(args.ids) : undefined
   if (op === 'proxies.clear') {
     const selected = ids && new Set(project.assets.filter(asset => ids.has(asset.id)).map(keyFor))
-    for (const file of await cacheFiles(root)) {
-      if (!selected || selected.has(file.key)) await rm(resolve(root, file.path))
-    }
+    const pending = (await cacheFiles(root)).filter(file => !selected || selected.has(file.key))
+    for (const file of mediaBatch(pending, progress)) await rm(resolve(root, file.path))
   } else if (op === 'proxies.build') {
     if (!ids?.size) throw new Error('请选择视频素材')
-    for (const { asset, target, proxy } of (await inspect(open)).items) {
-      if (target && !proxy && ids.has(asset.id)) await build(root, asset, target)
-    }
+    const pending = (await inspect(open)).items.filter(item => item.target && !item.proxy && ids.has(item.asset.id))
+    for (const { asset, target } of mediaBatch(pending, progress)) await build(root, asset, target!)
   }
   const { items, bytes } = await inspect(open)
   return { projectId: project.id, revision: project.revision, bytes,

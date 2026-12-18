@@ -194,7 +194,7 @@ impl Presentation {
             self.retire_scroll();
         }
         if let Some(scroll) = &self.scroll {
-            scroll.set_animation_enabled(scroll_admitted && page == DrawerPage::Model && !immediate);
+            scroll.set_animation_enabled(scroll_admitted && matches!(page, DrawerPage::Model | DrawerPage::Thinking) && !immediate);
         }
         let (changed, moving) = self.motion.advance(page, now, immediate);
         if !moving { self.ghost = None; }

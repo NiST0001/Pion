@@ -56,7 +56,7 @@ impl CreationPanel {
 
     pub(super) fn image_parameters(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let mut params = div().min_w_0().flex().flex_col().gap_3().child(studio::heading("生成参数"))
+        let mut params = div().min_w_0().flex().flex_col().gap_3().child(studio::heading("平台与模型"))
             .child(parameter("平台", self.directory_kinds("provider", providers::IMAGE, window, cx)));
         if self.form["provider"] == "codex" {
             let size = self.form["image"]["size"].as_str().unwrap_or("auto").to_owned();
@@ -71,8 +71,10 @@ impl CreationPanel {
             let size = style::actions().child(div().min_w_0().w(px(112.)).flex_grow(1.)
                 .child(self.line_input("image.size", &size, window, cx)))
                 .child(studio::caption("auto 或 宽x高", p));
-            params = params.child(parameter("模型", model)).child(parameter("质量", quality)).child(parameter("尺寸", size))
+            let output = div().flex().flex_col().gap_2().child(parameter("质量", quality)).child(parameter("尺寸", size))
                 .child(studio::caption("模型、尺寸和质量为请求值，实际模型版本未知。", p));
+            params = params.child(parameter("模型", model))
+                .child(self.section("image-output", "质量与尺寸", false, output, window, cx));
         } else {
             let provider = if self.form["provider"] == providers::EVO { providers::EVO } else { providers::JIMENG };
             if provider == providers::JIMENG && !self.form["image"][provider]["model"].is_string()
@@ -97,7 +99,8 @@ impl CreationPanel {
                 .or_else(|| self.form["catalogRead"]["error"].as_str()) {
                 params = params.child(studio::caption(error, p));
             }
-            if provider == providers::EVO { params = params.children(self.family_bar(window, cx)); }
+            let mut catalog = div().flex().flex_col().gap_2();
+            if provider == providers::EVO { catalog = catalog.children(self.family_bar(window, cx)); }
             if let Some(models) = self.family_catalog(provider) {
                 let mut choices = style::actions();
                 let mut any = false;
@@ -110,11 +113,11 @@ impl CreationPanel {
                         move |this, _| this.choose_image_model(provider, &choice));
                     choices = choices.child(studio::active(button, current == model, p, window, cx));
                 }
-                params = if any { params.child(choices) } else { params.child(studio::caption("当前目录暂无图像模型。", p)) };
+                catalog = if any { catalog.child(choices) } else { catalog.child(studio::caption("当前目录暂无图像模型。", p)) };
             }
-            if provider == providers::EVO && !current.is_empty() {
-                params = params.child(studio::caption(&format!("已选 {current}"), p));
-            }
+            let key = if provider == providers::EVO { "image-evo-models" } else { "image-jimeng-models" };
+            params = params.child(self.section(key, "选择模型", current.is_empty(), catalog, window, cx));
+            if !current.is_empty() { params = params.child(studio::caption(&format!("已选 {current}"), p)); }
             let spec = &options["spec"];
             if spec.is_object() {
                 params = params.child(self.model_options(spec, &options, "", None, window, cx));
@@ -135,7 +138,8 @@ impl CreationPanel {
             }
             if spec["seedRange"].is_array() {
                 let seed = options["seed"].as_i64().map(|v| v.to_string()).unwrap_or_default();
-                params = params.child(parameter("随机种子", self.line_input("image.evolink.seed", &seed, window, cx)));
+                let input = self.line_input("image.evolink.seed", &seed, window, cx);
+                params = params.child(self.section("image-seed", "随机种子", !seed.is_empty(), input, window, cx));
             }
         }
         self.sync_image_models(window, cx);

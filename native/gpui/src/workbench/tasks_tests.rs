@@ -84,7 +84,7 @@ fn dock_cards_wrap_and_expand_in_place_without_changing_the_snapshot() {
         cx.set_global(panel_style::PanelGlass {
             picker: |_, _, _| None,
             regular: |_, _| div().absolute().into_any_element(),
-            selection: |_, _| unreachable!(),
+            selection: |_, _| div().absolute().into_any_element(),
             menu: |_, _, radius| {
                 assert_eq!(radius, 16.);
                 Some(gpui::canvas(|bounds, _, cx| cx.global::<MenuFace>().0.set(Some(bounds)), |_, _, _, _| {})

@@ -1,4 +1,5 @@
 //! The project library and its editor share one floating surface above the home galleries.
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use gpui::{AnyElement, FocusHandle, Focusable, KeyDownEvent, MouseDownEvent};
 use studio::Surface;
@@ -122,7 +123,7 @@ impl CreationPanel {
             body = body.child(studio::caption(message, p).w_full().whitespace_normal());
         }
         let target = if editing {
-            body = body.child(div().id("home-editor-scroll").w_full().min_h_0().overflow_y_scroll()
+            body = body.child(div().id("home-editor-scroll").w_full().min_h_0().smooth_y(window, cx, None)
                 .child(self.project_editor(&option, manager.read(cx).previous.clone(), window, cx)));
             ["homeName", "homeFile", "homeDir"].iter().find_map(|&k| self.fields.get(k).map(|f| f.focus_handle(cx))).unwrap_or(focus)
         } else {
@@ -167,7 +168,7 @@ impl CreationPanel {
             bar = bar.child(studio::active(button.selected(all == value), all == value, p, window, cx));
         }
         let mut grid = div().id("home-project-grid").w(size.width).h(size.height).min_h_0().self_center()
-            .flex().flex_col().overflow_y_scroll().track_scroll(&scroll);
+            .flex().flex_col().smooth_y(window, cx, Some(&scroll));
         if indices.is_empty() {
             grid = grid.child(studio::caption("没有匹配的工程。", p).py_4());
         } else {

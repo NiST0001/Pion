@@ -29,6 +29,7 @@ pub(super) struct Board {
     opening: Option<String>,
     rect: Rc<Cell<Bounds<Pixels>>>,
     camera: board::Camera,
+    wheel: pion_native_dev::scroll::WheelAxis,
     drag: Option<board::Drag>,
     menu: Option<menu::Menu>,
     history: Option<history::History>,
@@ -52,6 +53,7 @@ impl Board {
     }
 
     pub(super) fn cancel(&mut self) {
+        self.wheel.cancel();
         self.drag = None;
         self.menu = None;
         self.history = None;

@@ -1,3 +1,4 @@
+use pion_native_dev::scroll::SmoothViewport;
 use super::{App, Context, RootView, SidebarView, Window};
 use crate::{chat_view::overlay_glass_layer, controls::primary_activation, system::file_picker::PickerOutcome,
     theme::NativePalette, topbar::TabId, workbench_controls};
@@ -125,7 +126,7 @@ impl RootView {
         let muted = rgb(if forced { 0xffffff } else { 0xcccccc });
         let close = modal_button("close-project-picker", "关闭", false, modal, palette, window, cx, |this, window, cx| this.close_project_picker(window, cx))
             .track_focus(&modal.close);
-        let mut body = div().id("project-picker-rows").min_h_0().overflow_y_scroll().flex().flex_col().gap(px(8.));
+        let mut body = div().id("project-picker-rows").min_h_0().smooth_y(window, cx, None).flex().flex_col().gap(px(8.));
         if let Some(cwd) = &modal.confirm {
             let cwd = cwd.clone();
             if migrating {

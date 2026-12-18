@@ -233,11 +233,11 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     progress(value) {
       if (!owner.isCurrent || nativeDocumentClosed) return
       try { publish(IPC_EVENTS.CreationRenderProgress, value) }
-      catch { /* Completion still belongs to the export request. */ }
+      catch { /* Completion still belongs to the original request. */ }
     },
-    committed({ projectId, revision }: CreationProjectChange) {
+    committed(change: CreationProjectChange) {
       if (!owner.isCurrent || nativeDocumentClosed) return
-      try { publish(IPC_EVENTS.CreationProjectChanged, { projectId, revision }) }
+      try { publish(IPC_EVENTS.CreationProjectChanged, change) }
       catch { /* A display hint cannot change the committed edit's outcome. */ }
     },
     ...createCreationPeople({ bots, destinations: () => destinations.list(assertCurrent),

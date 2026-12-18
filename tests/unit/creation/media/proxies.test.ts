@@ -53,7 +53,7 @@ local('视频代理保留帧数和多声流，只替换播放副本，原件离�
   await packProject(open, pack)
   const unpacked = await unpackProject(pack, root)
   expect(await readdir(dirname(unpacked))).not.toContain('Cache')
-  expect(await readFile(join(dirname(unpacked), 'assets', 'a.mov'))).toEqual(original)
+  expect(await readFile(join(dirname(unpacked), 'assets/文件夹/开场/长镜头 ; 01.mov'))).toEqual(original)
   expect(await proxyAction(open, 'proxies.build', { ids: ['a'] })).toEqual(result)
   expect((await stat(file)).mtimeMs).toBe(mtimeMs)
   await rename(source, join(root, 'moved.mov'))
@@ -82,14 +82,14 @@ local('按 ID 重连离线图像和声音，同批失败撤去副本，成功沿
   await media('-f', 'lavfi', '-i', 'color=size=80x60', '-frames:v', '1', image)
   await media('-f', 'lavfi', '-i', 'sine=duration=0.1', sound)
   const open = await projects.edit(entry.id, 1, 'window', draft => {
-    draft.assets.push(asset('a', 'image', 'assets/lost.png'), asset('b', 'audio', 'assets/lost.wav'))
+    draft.assets.push(asset('a', 'image', 'assets/文件夹/开场/lost.png'), asset('b', 'audio', 'assets/文件夹/开场/lost.wav'))
   })
   const relink = (open: OpenProject, path: string) => proxyAction(open, 'proxies.relink', {
     links: [{ id: 'a', path: image }, { id: 'b', path }]
   })
   const before = structuredClone(open)
   await expect(relink(open, image)).rejects.toThrow('类型')
-  expect(await readdir(join(dirname(entry.file), 'assets'))).toEqual([])
+  expect(await readdir(join(dirname(entry.file), 'assets/文件夹/开场'))).toEqual([])
   expect(open).toEqual(before)
   expect(await proxyAction(open, 'proxies.list', {})).toMatchObject({ items: [{ offline: true }, { offline: true }] })
   const updated = await projects.edit(entry.id, 2, 'window', async project => { await relink({ entry, project }, sound) })

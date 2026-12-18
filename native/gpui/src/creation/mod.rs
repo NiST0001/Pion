@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 mod panel;
 mod dock;
+#[cfg(feature = "creation")] mod progress;
 #[cfg(feature = "creation")] mod studio;
+#[cfg(feature = "creation")] mod mentions;
 #[cfg(feature = "creation")] mod motion;
 #[cfg(feature = "creation")] mod home;
 #[cfg(feature = "creation")] mod picker;
@@ -52,6 +54,7 @@ pub(crate) struct CreationPanel {
     notice: Option<String>,
     refresh: bool,
     opening: Option<(CreationPage, String)>,
+    #[cfg(feature = "creation")] mention: Option<mentions::Picker>,
     #[cfg(feature = "creation")] picker: style::PanelPicker<&'static str>,
     #[cfg(feature = "creation")] import: Option<AssetImport>,
     #[cfg(feature = "creation")] asset_menu: Option<assets::Menu>,
@@ -61,6 +64,7 @@ pub(crate) struct CreationPanel {
     #[cfg(feature = "creation")] image_desk: images::Desk,
     #[cfg(feature = "creation")] image_editor: Option<ImageEditor>,
     #[cfg(feature = "creation")] hover: hover::Hover,
+    #[cfg(feature = "creation")] pub(crate) activity: progress::Shared,
 }
 impl EventEmitter<BusinessRequest> for CreationPanel {}
 #[cfg(feature = "creation")]
@@ -105,7 +109,7 @@ impl CreationPanel {
         let node = key.starts_with("node:");
         let field = self.bodies.entry(key.to_owned()).or_insert_with(|| {
             let input = cx.new(|cx| {
-                let mut state = TextareaState::new(window, cx).submit_on_enter(false).default_value(initial.to_owned());
+                let mut state = pion_native_dev::scroll::textarea(window, cx).submit_on_enter(false).default_value(initial.to_owned());
                 if !node && key != "image.prompt" { return state.auto_grow(2, 8); }
                 state.set_editor_style(gpui_base::input::InputEditorStyle {
                     foreground: rgb(colors.text).into(), muted_foreground: rgb(colors.muted).into(),
@@ -118,6 +122,7 @@ impl CreationPanel {
                 } else { state.auto_grow(5, 8).placeholder("描述主体、环境、光线与构图…") }
             });
             Self::watch_property(key, &input, window, cx);
+            Self::watch_mentions(key, &input, window, cx);
             input
         });
         let body = div().w_full().px_2().py_1().flex_none();
@@ -135,6 +140,7 @@ impl CreationPanel {
     fn clear_form(&mut self) {
         #[cfg(feature = "creation")] {
             self.picker.retire();
+            self.mention = None;
             self.import = None;
             self.asset_menu = None;
             self.board.clear_selection();
@@ -155,7 +161,8 @@ impl CreationPanel {
             args["position"] = position;
         }
         if let Some(request) = self.wire.request(operation, args) {
-            if operation == "render" { self.data["renderProgress"] = json!({"ticket":request.ticket}); }
+            #[cfg(feature = "creation")]
+            self.start_activity(&request, cx);
             self.error = None;
             self.notice = None;
             cx.emit(request);

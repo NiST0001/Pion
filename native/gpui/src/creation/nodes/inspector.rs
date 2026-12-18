@@ -219,7 +219,7 @@ impl CreationPanel {
         let inset = area.height - edge - room.max(limit) + px(6. * offset.abs());
 
         // A dropdown or the generation preview gets the shared foreground glass while open.
-        let nested = !self.enabled || reviewing || [ASSET, SOURCE, SERVICE, MODEL].into_iter().any(|id| self.picker.is_open(id));
+        let nested = !self.enabled || reviewing || self.mention.is_some() || [ASSET, SOURCE, SERVICE, MODEL].into_iter().any(|id| self.picker.is_open(id));
         let (pane, option) = if nested { studio::floating_shell("node-editor", p, None) }
             else { studio::floating("node-editor", p, window, cx) };
         let layer = option.as_ref();
@@ -235,7 +235,7 @@ impl CreationPanel {
             }));
         let audio = kind(node) == "audio";
         let pinned = node["assetId"].is_string();
-        let mut form = video::pane_scroll("node-properties").flex_initial().track_scroll(&self.board.editor_scroll).gap_1();
+        let mut form = video::pane_scroll("node-properties", window, cx, Some(&self.board.editor_scroll)).flex_initial().gap_1();
         if !pinned && (!audio || rows(&node["inputs"]).is_empty()) {
             let key = format!("node:{}", id(node));
             let text = self.board.drafts.get(id(node)).map_or_else(|| label(&node["prompt"]), String::as_str).to_owned();
@@ -247,7 +247,9 @@ impl CreationPanel {
         } else if !audio && !pinned {
             form = form.child(self.node_model(node, layer, window, cx));
         }
-        form = form.child(self.node_connections(node, layer, window, cx));
+        let connections = self.node_connections(node, layer, window, cx);
+        let title = format!("连接与输出 · {} 路输入", rows(&node["inputs"]).len());
+        form = form.child(self.section_on(layer, "node-links", &title, pinned, connections, window, cx));
         let mut results = style::actions().flex_none().child(self.project_button("node-history-open", "节点历史", &option,
             window, cx, Self::open_node_history).h(px(32.)).px_3().text_size(px(16.)));
         if let Some(job) = rows(&self.data["project"]["jobs"]).iter().rev().find(|j| j["nodeId"] == node["id"]) {

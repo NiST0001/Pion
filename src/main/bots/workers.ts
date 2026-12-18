@@ -19,7 +19,7 @@ interface Run { controller: AbortController; work: Promise<SubagentResult> }
 
 export function managedSessions(paths: BotPaths, profile: () => Bot, models: () => ModelRuntime,
   run: ReturnType<typeof createSubagentRunner>, preparePlugins: () => Promise<string>,
-  start: (details: Omit<BotRun, 'started' | 'status'>) => (status: BotRun['status'], tokens?: number, error?: string) => void) {
+  start: (details: Omit<BotRun, 'started' | 'status'>) => ReturnType<typeof import('./runtime').trackRun>) {
   const file = join(paths.runtime, 'work-sessions.json')
   const active = new Map<string, Run>()
   const results: { session: string; status: string; text: string }[] = []
@@ -84,7 +84,7 @@ export function managedSessions(paths: BotPaths, profile: () => Bot, models: () 
       if (!message) throw new Error('请提供工作内容')
       const controller = new AbortController()
       worker.runId = randomUUID()
-      const done = start({ role: 'worker', session: id, runId: worker.runId, model: worker.model, thinkingLevel: worker.thinkingLevel })
+      const { done, progress } = start({ role: 'worker', task: message, session: id, runId: worker.runId, model: worker.model, thinkingLevel: worker.thinkingLevel })
       const work = (async () => {
         const dir = join(paths.sessions, 'work', id)
         await mkdir(dir, { recursive: true })
@@ -96,7 +96,7 @@ export function managedSessions(paths: BotPaths, profile: () => Bot, models: () 
         const reply = await run({ name: id, task: message, model: worker.model, workerSession: manager,
           workerPrompt: `Bot coding workspace: ${bot.cwd}. Personal toolbox: ${join(paths.files, 'tools')}. Linked projects: ${JSON.stringify(bot.projects)}. Follow the assigned task and report the result.`,
           workerPlugins: await preparePlugins() }, controller.signal,
-          () => {}, { ...settings, defaultThinkingLevel: worker.thinkingLevel })
+          progress, { ...settings, defaultThinkingLevel: worker.thinkingLevel })
         if (reply.usage && worker.model) onUsage({ provider: worker.model.provider, model: worker.model.id, usage: reply.usage })
         if (manager.getBranch().some(entry => entry.type === 'message')) worker.path = manager.getSessionFile()
         await save()
@@ -104,7 +104,8 @@ export function managedSessions(paths: BotPaths, profile: () => Bot, models: () 
       })().catch((error): SubagentResult => ({ name: id, status: 'failed', text: String(error) }))
       active.set(id, { controller, work })
       void work.then(reply => {
-        done(reply.status, reply.usage?.totalTokens, reply.status === 'failed' ? reply.text : undefined)
+        done(reply.status, reply.usage ? [reply.usage] : [], reply.status === 'failed' ? reply.text : undefined,
+          reply.status === 'completed' ? reply.text : undefined)
         active.delete(id)
         latest.set(id, reply)
         results.push({ session: id, status: reply.status, text: reply.text })

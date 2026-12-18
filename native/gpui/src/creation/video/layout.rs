@@ -330,7 +330,7 @@ impl CreationPanel {
             Export => self.export_controls(seq, window, cx),
         };
         Some(div().min_w_0().min_h_0().flex().flex_col()
-            .child(pane_scroll(("video-tool-scroll", current as usize)).w_full()
+            .child(pane_scroll(("video-tool-scroll", current as usize), window, cx, None).w_full()
                 .child(panel.flex_shrink_0().flex_grow(1.))))
     }
 }

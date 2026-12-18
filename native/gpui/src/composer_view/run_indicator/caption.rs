@@ -60,7 +60,7 @@ fn phrase(phase: &RunPhase, variant: usize) -> SharedString {
     options[variant % options.len()].into()
 }
 
-pub(super) fn render(text: SharedString, height: f32, seconds: f64, gain: f32, immediate: bool, forced: bool) -> Div {
+pub(crate) fn render(text: SharedString, height: f32, seconds: f64, gain: f32, immediate: bool, forced: bool) -> Div {
     let size = (height - 2.).clamp(11., MESSAGE_TEXT_SIZE);
     let label = div().min_w_0().max_w_full().truncate().text_center().text_size(px(size))
         .font_weight(FontWeight::SEMIBOLD).line_height(px(height));

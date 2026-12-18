@@ -1059,6 +1059,14 @@ fn explicit_draft_start_retires_old_read_and_preserves_the_wire_target() {
         assert!(status.can_choose_thinking);
         assert_eq!(status.model.as_deref(), Some("p/family/one · api-a"));
         assert_eq!(status.thinking.as_deref(), if thinking { None } else { Some("off") });
+        assert!(!picker.show_model(&selection));
+        if !thinking {
+            let (_, actions) = picker.controls().unwrap();
+            assert!(actions.iter().any(|(_, action, _)| *action == ModelAction::Choose(0)));
+            assert!(!actions.iter().any(|(_, action, _)| matches!(action, ModelAction::Current(_))));
+            picker.act(&selection, picker.token, ModelAction::Choose(0)).unwrap();
+            assert!(picker.show_model(&selection) && !picker.pending());
+        }
         let apply = picker.stage_action(ModelAction::Choose(1)).unwrap();
         let wanted = if thinking {
             page["thinking"] = json!("high");

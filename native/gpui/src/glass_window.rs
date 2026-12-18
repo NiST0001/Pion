@@ -867,6 +867,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
         cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(pion_native_dev::emoji::FONT)])
             .expect("register embedded Noto Color Emoji");
         gpui_base::init(cx); init_workspace_keys(cx); cx.set_reduce_motion(preferences.reduced_motion);
+        if preferences.forced_colors { cx.set_global(pion_native_dev::scroll::ForcedScrollColors); }
         content_glass::install(cx);
         // Use the pre-close decision and one explicit quit after positive receipts.
         // GPUI clears windows before awaiting on_app_quit (200 ms; no quit veto there).

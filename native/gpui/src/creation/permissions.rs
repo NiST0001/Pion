@@ -58,8 +58,13 @@ impl CreationPanel {
                     && (query.is_empty() || label(&actor["name"]).to_lowercase().contains(&query)
                         || key.1.to_lowercase().contains(&query))).then_some(i)
             }).collect();
-            let mut card = style::settings_card(&format!("{title} · {}", indices.len()), "", p, cx);
-            if !indices.is_empty() {
+            let heading = format!("{title} · {}", indices.len());
+            if indices.is_empty() {
+                page = page.child(studio::caption(&heading, p));
+                continue;
+            }
+            let mut card = style::settings_surface(p, cx);
+            {
                 let owner = cx.weak_entity();
                 card = card.child(RowBand::new(indices.len(), 60., 8., move |visible, _, window, cx| {
                     owner.update(cx, |view, cx| {
@@ -68,7 +73,8 @@ impl CreationPanel {
                     }).unwrap_or_default()
                 }));
             }
-            page = page.child(card);
+            page = page.child(self.section(if revoke { "granted-people" } else { "available-people" },
+                &heading, !revoke || !query.is_empty(), card, window, cx));
         }
         page
     }

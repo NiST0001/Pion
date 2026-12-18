@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 import type { Asset, CreationGuard, GenerationInput, GenerationJob, OpenProject, Track } from '../../shared/creation'
@@ -6,7 +7,7 @@ import { resolveCodexImageRequestModel, resolveCodexImageRequestQuality, resolve
   validateImageReferencePaths } from '../../shared/image-generation'
 import { inspectGeneratedPng, validateImagePrompt } from '../agent/codex-image-transport'
 import { importAssets, original } from './assets'
-import { defaultCanvas, resultFolder, videoFolder } from './folders'
+import { assetFolders, codexPath, defaultCanvas, resultFolder, videoFolder } from './folders'
 import { prepareVisual, runVisual } from './providers'
 import { evoRequest } from './providers/evolink/request'
 import { resolveGenerationInput } from './entities'
@@ -142,7 +143,7 @@ function requestView(open: OpenProject, job: Job): OpenProject {
 // after an interruption between publishing the file and checkpointing the result.
 async function indexCodex(open: OpenProject, job: Job): Promise<Asset> {
   const root = dirname(open.entry.file)
-  const path = `assets/${job.id}.png`
+  const path = job.pendingPng ?? codexPath(open.project, job)
   const { describeMedia } = await import('./media')
   const media = await describeMedia(root, path).catch(() => undefined)
   const dimensions = media?.width && media.height ? media : inspectGeneratedPng(await readFile(join(root, path)))
@@ -185,7 +186,20 @@ function finish(open: OpenProject, job: Job, assets: Asset[]) {
 }
 
 async function importResult(open: OpenProject, job: Job, files: string[]) {
-  const assets = await importAssets(open, files)
+  if (job.input.kind === 'image' && files.length > 1) {
+    // Different download paths can carry the same original. Keep the first in delivery order.
+    const originals = new Map<string, string>()
+    for (const file of files) {
+      const hash = createHash('sha256')
+      for await (const chunk of createReadStream(file)) hash.update(chunk)
+      const key = hash.digest('hex')
+      if (!originals.has(key)) originals.set(key, file)
+    }
+    files = [...originals.values()]
+    if (job.remote?.count) job.remote.count = String(files.length)
+  }
+  const folder = resultFolder(open.project, job)
+  const assets = await importAssets(open, files, folder && assetFolders(open.project).has(folder) ? folder : undefined)
   if (assets.some(asset => asset.kind !== job.input.kind)) {
     open.project.assets.splice(-assets.length)
     for (const asset of assets) await unlink(join(dirname(open.entry.file), asset.path))
@@ -201,10 +215,13 @@ async function execute(open: OpenProject, job: Job, action: 'confirm' | 'status'
       const { runCodex } = await import('./providers/codex')
       await runCodex(view, job, agentDir, guard)
     }
-    try { finish(open, job, [await indexCodex(open, job)]) }
+    try {
+      finish(open, job, [await indexCodex(open, job)])
+      delete job.pendingPng
+    }
     catch {
       job.status = 'unknown'
-      job.error = `请核对 assets/${job.id}.png，Codex 未提供远端进度查询；生成可能已消耗额度。`
+      job.error = `请核对 ${job.pendingPng ?? codexPath(open.project, job)}，Codex 未提供远端进度查询；生成可能已消耗额度。`
     }
     return
   }
@@ -335,6 +352,7 @@ export async function runGeneration(projects: CreationProjects, open: OpenProjec
     guard()
     // A lost submit receipt must not turn the next click into a second paid request.
     if (submit) {
+      if (codex) job.pendingPng = codexPath(open.project, job)
       open.project.jobs[index] = { ...job, status: 'unknown', error: '提交结果待核对，请查询原任务' }
       open = await projects.checkpoint(open)
       try { guard() }

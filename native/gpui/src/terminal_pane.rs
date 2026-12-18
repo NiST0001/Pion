@@ -24,13 +24,14 @@ pub(crate) struct TerminalPane {
     clipboard_read: Option<Task<()>>,
     marked: String,
     wheel: f32,
+    travel: pion_native_dev::scroll::WheelAxis,
 }
 
 impl TerminalPane {
     pub(crate) fn new(epoch: u64, interactive: bool, cx: &mut Context<Self>) -> Self {
         Self { model: TerminalModel::new(epoch, interactive), focus: cx.focus_handle().tab_stop(true),
             scope: None, exposed: false, enabled: false, forced: false,
-            viewport: Default::default(), selecting: false, clipboard_read: None, marked: String::new(), wheel: 0. }
+            viewport: Default::default(), selecting: false, clipboard_read: None, marked: String::new(), wheel: 0., travel: Default::default() }
     }
 
     pub(crate) fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -61,6 +62,7 @@ impl TerminalPane {
         self.clipboard_read = None;
         self.marked.clear();
         self.wheel = 0.;
+        self.travel.cancel();
     }
     fn cwd(&self) -> Option<&str> { self.scope.as_ref().map(|(_, cwd)| cwd.as_str()) }
     pub(crate) fn poll(&mut self, owner: &mut ReadOnlyOwner, tickets: &Cell<u64>, cx: &mut Context<Self>) {
@@ -95,6 +97,7 @@ impl TerminalPane {
     fn input(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
         if !self.can_input(window) { return; }
         let cwd = self.cwd().unwrap().to_owned();
+        self.travel.cancel();
         self.model.input(&cwd, text);
         cx.notify();
     }
@@ -138,6 +141,12 @@ impl TerminalPane {
 
 impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.enabled && let Some((_, cwd)) = &self.scope && let Some(s) = self.model.current_mut(cwd) {
+            let (offset, _) = s.vt.scroll_range();
+            if let Some(next) = self.travel.advance(offset, true, window) {
+                s.vt.scroll((next - offset) as i32);
+            }
+        }
         let cwd = self.cwd();
         let session = cwd.and_then(|cwd| self.model.current(cwd));
         let failed = self.model.open_error.as_deref().is_some_and(|path| Some(path) == cwd);
@@ -228,14 +237,19 @@ impl Render for TerminalPane {
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
-                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                         if !this.enabled { return; }
                         let Some(cwd) = this.cwd().map(str::to_owned) else { return; };
                         let Some(s) = this.model.current_mut(&cwd) else { return; };
                         this.wheel += f32::from(event.delta.pixel_delta(paint::LINE_HEIGHT).y / paint::LINE_HEIGHT);
                         let lines = this.wheel.trunc().clamp(-100., 100.) as i32;
                         this.wheel = this.wheel.fract();
-                        if lines != 0 { s.vt.scroll(lines); cx.notify(); }
+                        let immediate = this.forced || cx.reduce_motion() || crate::controls::precise_scroll(event);
+                        let (offset, max) = s.vt.scroll_range();
+                        let next = this.travel.wheel(offset, lines as f32, (0., max), immediate);
+                        if next != offset { s.vt.scroll((next - offset) as i32); }
+                        if lines != 0 { cx.notify(); }
+                        window.prevent_default();
                         cx.stop_propagation();
                     })))
                 .child(surface))

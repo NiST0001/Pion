@@ -20,12 +20,14 @@ pub fn precise_scroll(event: &ScrollEvent) -> bool {
 
 enum Target {
     Div(ScrollHandle),
+    Horizontal(ScrollHandle),
     Editor(Option<EditorScrollbarContext>),
 }
 impl Target {
     fn viewport(&self) -> Option<(Bounds<Pixels>, Point<Pixels>, Point<Pixels>)> {
         match self {
             Self::Div(handle) => Some((handle.bounds(), handle.max_offset(), handle.offset())),
+            Self::Horizontal(handle) => Some((handle.bounds(), swap(handle.max_offset()), swap(handle.offset()))),
             Self::Editor(Some(context)) => {
                 let bounds = context.viewport_bounds();
                 Some((
@@ -41,6 +43,7 @@ impl Target {
     fn write(&self, offset: Point<Pixels>) {
         match self {
             Self::Div(handle) => handle.set_offset(offset),
+            Self::Horizontal(handle) => handle.set_offset(swap(offset)),
             // This writes the retained ScrollHandle immediately, as Base's
             // stock scrollbar does. TextareaState::set_scroll_offset defers
             // an override of the next caret/layout pass; don't use it here.
@@ -118,9 +121,6 @@ impl Motion {
         editor: bool,
         now: Instant,
     ) -> bool {
-        let Some(geometry) = self.geometry else {
-            return false;
-        };
         let delta = event.delta.pixel_delta(line_height);
         if precise_scroll(event) || (editor && delta.x != px(0.)) {
             // Base applies both components of mixed packets, even when Y
@@ -128,7 +128,11 @@ impl Motion {
             self.cancel();
             return false;
         }
-        let dy = vertical_delta(delta, editor);
+        self.push(vertical_delta(delta, editor), now)
+    }
+
+    fn push(&mut self, dy: Pixels, now: Instant) -> bool {
+        let Some(geometry) = self.geometry else { return false; };
         if geometry.range.y <= px(0.) || !dy.as_f32().is_finite() || dy == px(0.) {
             return false;
         }
@@ -213,8 +217,19 @@ struct State {
     pending: bool,
     host_focus: Option<Option<gpui::FocusHandle>>,
     editor_hitbox: Option<(WindowId, HitboxId)>,
+    both_axes: bool,
 }
 impl State {
+    fn discrete(&mut self, event: &ScrollEvent, line_height: Pixels, now: Instant) -> bool {
+        if matches!(self.target, Target::Horizontal(_)) {
+            if precise_scroll(event) { self.motion.cancel(); return false; }
+            let delta = swap(event.delta.pixel_delta(line_height));
+            self.motion.push(vertical_delta(delta, false), now)
+        } else {
+            self.motion.wheel(event, line_height, matches!(self.target, Target::Editor(_)), now)
+        }
+    }
+
     fn sync(&mut self, frame: Frame) {
         if let Some((bounds, range, offset)) = self.target.viewport() {
             self.motion.sync(
@@ -231,6 +246,98 @@ impl State {
     }
 }
 
+fn swap(p: Point<Pixels>) -> Point<Pixels> { gpui::point(p.y, p.x) }
+
+/// For non-Div surfaces (terminal rows, canvas and timeline). The owner
+/// supplies the displayed coordinate so a seek or drag supersedes motion.
+#[derive(Default)]
+pub struct WheelAxis {
+    spring: SmoothScroll,
+    expected: f32,
+    last: Option<Instant>,
+}
+
+impl WheelAxis {
+    pub fn cancel(&mut self) { self.last = None; }
+
+    pub fn wheel(&mut self, position: f32, delta: f32, bounds: (f32, f32), immediate: bool) -> f32 {
+        self.spring.set_bounds(bounds.0.into(), bounds.1.into());
+        if self.last.is_none() || self.expected != position || immediate {
+            self.spring.jump_to(position.into());
+        }
+        self.spring.scroll_by(delta.into(), immediate);
+        if self.spring.is_animating() { self.last.get_or_insert_with(Instant::now); }
+        else { self.cancel(); }
+        // A discrete packet only changes the target. The terminal may
+        // have rounded the last frame to a whole displayed row.
+        self.expected = if immediate { self.spring.position() as f32 } else { position };
+        self.expected
+    }
+
+    pub fn advance(&mut self, position: f32, rows: bool, window: &mut Window) -> Option<f32> {
+        let last = self.last.take()?;
+        if self.expected != position || !window.is_window_active() || !window.is_visible() { return None; }
+        let now = Instant::now();
+        self.spring.advance(now.duration_since(last).as_secs_f64(), true);
+        if self.spring.is_animating() {
+            self.last = Some(now);
+            window.request_animation_frame();
+        }
+        let next = self.spring.position() as f32;
+        self.expected = if rows { next.round() } else { next };
+        (self.expected != position).then_some(self.expected)
+    }
+}
+
+/// Keep Base's caret, IME and scrollbar on the same retained offset.
+pub fn textarea(window: &mut Window, cx: &mut gpui::Context<gpui_base::input::TextareaState>) -> gpui_base::input::TextareaState {
+    use gpui::EntityInputHandler;
+    let mut state = gpui_base::input::TextareaState::new(window, cx);
+    let editor = cx.weak_entity();
+    let scroll = SmoothScrollHandle::editor();
+    state.set_scrollbar_renderer(Some(Rc::new(move |context, window, cx| {
+        let bar = gpui_base::Scrollbar::new(&context).axis(context.axis());
+        let (marked, height) = editor.update(cx, |input, cx|
+            (input.marked_text_range(window, cx).is_some(), input.line_height())).unwrap();
+        scroll.set_animation_enabled(!marked && !cx.reduce_motion() && cx.try_global::<ForcedScrollColors>().is_none());
+        scroll.measure_editor(context, window);
+        div().size_full().child(bar).child(scroll.wheel_listener(false, move |_| height)).into_any_element()
+    })));
+    state
+}
+
+pub struct ForcedScrollColors;
+impl gpui::Global for ForcedScrollColors {}
+
+/// Retain the spring for the lifetime of the viewport, including anonymous
+/// native offsets. Explicit handles still own reveals and scrollbar writes.
+pub trait SmoothViewport {
+    fn smooth_xy(self, window: &mut Window, cx: &mut App) -> Self;
+    fn smooth_y(self, window: &mut Window, cx: &mut App, handle: Option<&ScrollHandle>) -> Self;
+    fn smooth_x(self, window: &mut Window, cx: &mut App, handle: Option<&ScrollHandle>) -> Self;
+}
+
+impl SmoothViewport for Stateful<Div> {
+    fn smooth_xy(self, window: &mut Window, cx: &mut App) -> Self {
+        let id = gpui::Element::id(&self).unwrap();
+        let wheel = SmoothScrollHandle::retained(id, None, false, window, cx);
+        wheel.0.borrow_mut().both_axes = true;
+        self.overflow_scroll().track_scroll(&wheel.native()).child(wheel.wheel_listener(false, |_| None))
+    }
+    fn smooth_y(self, window: &mut Window, cx: &mut App, handle: Option<&ScrollHandle>) -> Self {
+        viewport(self.overflow_y_scroll(), window, cx, handle, false)
+    }
+    fn smooth_x(self, window: &mut Window, cx: &mut App, handle: Option<&ScrollHandle>) -> Self {
+        viewport(self.overflow_x_scroll(), window, cx, handle, true)
+    }
+}
+
+fn viewport(view: Stateful<Div>, window: &mut Window, cx: &mut App, handle: Option<&ScrollHandle>, horizontal: bool) -> Stateful<Div> {
+    let id = gpui::Element::id(&view).unwrap();
+    let smooth = SmoothScrollHandle::retained(id, handle, horizontal, window, cx);
+    view.track_scroll(&smooth.native()).child(smooth.wheel_listener(false, |_| None))
+}
+
 #[derive(Clone)]
 pub struct SmoothScrollHandle(Rc<RefCell<State>>);
 
@@ -241,6 +348,18 @@ impl Default for SmoothScrollHandle {
 impl SmoothScrollHandle {
     pub fn new(native: ScrollHandle) -> Self {
         Self::with_target(Target::Div(native))
+    }
+    pub fn retained(id: impl Into<ElementId>, handle: Option<&ScrollHandle>, horizontal: bool, window: &mut Window, cx: &mut App) -> Self {
+        let state = window.use_keyed_state(id, cx, |_, _| Self::default());
+        let smooth = state.read(cx).clone();
+        let native = handle.cloned().unwrap_or_else(|| smooth.native());
+        let mut s = smooth.0.borrow_mut();
+        if !s.both_axes {
+            s.target = if horizontal { Target::Horizontal(native) } else { Target::Div(native) };
+        }
+        drop(s);
+        smooth.set_animation_enabled(!cx.reduce_motion() && cx.try_global::<ForcedScrollColors>().is_none());
+        smooth
     }
     pub fn editor() -> Self {
         Self::with_target(Target::Editor(None))
@@ -284,7 +403,7 @@ impl SmoothScrollHandle {
     }
     pub fn native(&self) -> ScrollHandle {
         match &self.0.borrow().target {
-            Target::Div(handle) => handle.clone(),
+            Target::Div(handle) | Target::Horizontal(handle) => handle.clone(),
             Target::Editor(_) => unreachable!("only a Div owns a public ScrollHandle"),
         }
     }
@@ -296,6 +415,7 @@ impl SmoothScrollHandle {
             pending: false,
             host_focus: None,
             editor_hitbox: None,
+            both_axes: false,
         })))
     }
     pub fn measure_editor(&self, context: EditorScrollbarContext, window: &Window) {
@@ -487,8 +607,20 @@ impl SmoothScrollHandle {
                 s.motion.cancel();
                 return false;
             }
-            s.sync(frame);
             let line_height = line_height.unwrap_or_else(|| window.line_height());
+            if s.both_axes {
+                let delta = event.delta.pixel_delta(line_height);
+                let horizontal = delta.x.abs() > delta.y.abs();
+                if horizontal != matches!(s.target, Target::Horizontal(_)) {
+                    s.target = match &s.target {
+                        Target::Div(handle) => Target::Horizontal(handle.clone()),
+                        Target::Horizontal(handle) => Target::Div(handle.clone()),
+                        Target::Editor(_) => unreachable!(),
+                    };
+                    s.motion = Motion::default();
+                }
+            }
+            s.sync(frame);
             if owned && (!s.enabled || reduced || precise_scroll(event)) {
                 if let Some(offset) = s.motion.wheel_instant(event, line_height) {
                     s.target.write(offset);
@@ -496,8 +628,7 @@ impl SmoothScrollHandle {
                 }
                 return true;
             }
-            let editor = matches!(s.target, Target::Editor(_));
-            s.motion.wheel(event, line_height, editor, Instant::now())
+            s.discrete(event, line_height, Instant::now())
         };
         if handled {
             Self::schedule(&self.0, window);
@@ -562,6 +693,70 @@ mod tests {
             delta: ScrollDelta::Lines(point(x, y)),
             ..Default::default()
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retained_nested_viewports_ease_only_the_inner_axis_and_keep_the_offset_on_redraw() {
+        use gpui::{AnyWindowHandle, Context, PlatformInput, Render, WindowOptions, prelude::*};
+
+        struct Probe(ScrollHandle, ScrollHandle, Option<SmoothScrollHandle>);
+        impl Render for Probe {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let wheel = SmoothScrollHandle::retained("inner", Some(&self.1), true, window, cx);
+                self.2 = Some(wheel.clone());
+                div().id("outer").w(px(140.)).h(px(100.)).smooth_y(window, cx, Some(&self.0))
+                    .child(div().w_full().h(px(500.)).flex_none()
+                        .child(div().id("inner").w_full().h(px(64.)).overflow_x_scroll().track_scroll(&self.1)
+                            .child(wheel.wheel_listener(false, |_| None))
+                            .child(div().w(px(600.)).h(px(48.)).flex_none())))
+            }
+        }
+
+        gpui_platform::headless().run(|cx| {
+            let win = cx.open_window(WindowOptions::default(), |_, cx|
+                cx.new(|_| Probe(ScrollHandle::new(), ScrollHandle::new(), None))).unwrap();
+            let view = win.entity(cx).unwrap();
+            AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let Probe(outer, inner, wheel) = view.read(cx);
+                let (outer, inner) = (outer.clone(), inner.clone());
+                assert!(inner.max_offset().x > px(0.) && outer.max_offset().y > px(0.));
+                let position = inner.bounds().center();
+                // Headless windows stay inactive. Drive the admitted packet and
+                // frame directly, then verify the native pixel fallback.
+                let now = Instant::now();
+                assert!(wheel.as_ref().unwrap().0.borrow_mut().discrete(&lines(0., -2.), px(20.), now));
+                assert_eq!(inner.offset().x, px(0.));
+                assert_eq!(outer.offset().y, px(0.));
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let mut state = view.read(cx).2.as_ref().unwrap().0.borrow_mut();
+                let offset = state.motion.tick(now + Duration::from_millis(16)).unwrap();
+                state.target.write(offset);
+                drop(state);
+                let first = inner.offset().x;
+                assert!(first < px(0.) && first > px(-40.));
+                window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-15.))), ..Default::default() }), cx);
+                assert_eq!(inner.offset().x, first - px(15.));
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
+    }
+
+    #[test]
+    fn discrete_row_bursts_keep_fractional_motion_until_precise_takeover() {
+        let mut wheel = WheelAxis::default();
+        let bounds = (0., 100.);
+        assert_eq!(wheel.wheel(0., 5., bounds, false), 0.);
+        wheel.spring.advance(0.032, true);
+        let displayed = wheel.spring.position().round() as f32;
+        wheel.expected = displayed;
+        assert_eq!(wheel.wheel(displayed, 4., bounds, false), displayed);
+        assert_eq!(wheel.spring.target(), 9.);
+        assert_eq!(wheel.wheel(displayed, 2., bounds, true), displayed + 2.);
+        assert!(wheel.last.is_none());
     }
 
     #[test]

@@ -199,7 +199,8 @@ pub(super) struct BackendRowView {
     now: f64,
     receipts: PaintReceipts,
     open_link: Option<MarkdownLinkAction>,
-    measure_code_copy: Option<bool>,
+    measure_only: bool,
+    code_toolbar: bool,
     selection: Option<TranscriptSelection>,
     oneiron: bool,
 }
@@ -213,11 +214,11 @@ impl gpui::Render for BackendRowView {
         if row.user && (row.text.is_empty() || !self.content.user_text.is_empty()) {
             return transcript_user(row, self.content.user_text.clone(), self.content.index, selection.as_ref(), &self.frame, self.forced, self.oneiron);
         }
-        let body = if let Some(copy_code) = self.measure_code_copy {
-            self.content.markdown.measure(self.forced, copy_code)
+        let body = if self.measure_only {
+            self.content.markdown.measure(self.forced, self.code_toolbar)
         } else {
             self.content.markdown.render(self.forced, !row.user && self.animate, self.live, self.now, &self.receipts,
-                open_link.as_ref(), selection.as_ref(), self.content.index)
+                self.code_toolbar, open_link.as_ref(), selection.as_ref(), self.content.index)
         };
         if row.user {
             return user_bubble(row, body, self.content.index, &self.frame, self.forced, self.oneiron);
@@ -303,14 +304,14 @@ impl BackendHistoryRows {
                 let mut markdown = OwnedBlocks::default();
                 markdown.update_body(&row.text, row.tool_group.as_ref());
                 let body = if measure_only { markdown.measure(self.forced, false) }
-                    else { markdown.render(self.forced, false, false, self.markdown_now, &self.markdown_receipts, None, search, index) };
+                    else { markdown.render(self.forced, false, false, self.markdown_now, &self.markdown_receipts, false, None, search, index) };
                 if row.user { return user_bubble(row, body, index, &self.frame, self.forced, self.oneiron).into_any_element(); }
                 return message_body(index, MessageBodyRole::Assistant, body, &self.frame, self.forced, self.oneiron).into_any_element();
             };
             // Live rows converge to SDK rows under the same private render key.
             // SDK identity never participates in the cache or Entity key.
             let code_copy = self.code_copy_available();
-            let measure_code_copy = measure_only.then_some(code_copy && !row.user);
+            let code_toolbar = self.row_actions && !row.user;
             let selection = self.selection.as_ref().filter(|_| !measure_only).cloned();
             let open_link: Option<MarkdownLinkAction> = self.links.as_ref().filter(|_| !row.user && !measure_only && code_copy)
                 .map(|scope| {
@@ -335,7 +336,8 @@ impl BackendHistoryRows {
                     view.now = self.markdown_now;
                     view.receipts = self.markdown_receipts.clone();
                     view.open_link = open_link;
-                    view.measure_code_copy = measure_code_copy;
+                    view.measure_only = measure_only;
+                    view.code_toolbar = code_toolbar;
                     view.selection = selection;
                 });
                 entity
@@ -343,7 +345,7 @@ impl BackendHistoryRows {
                 let entity = cx.new(|_| BackendRowView {
                     content: BackendRowContent::new(self.rows.clone(), index), frame: self.frame.clone(), forced: self.forced,
                     animate, live: row.latest_page && row.sdk_id.is_none(), now: self.markdown_now,
-                    receipts: self.markdown_receipts.clone(), open_link, measure_code_copy, selection, oneiron: self.oneiron,
+                    receipts: self.markdown_receipts.clone(), open_link, measure_only, code_toolbar, selection, oneiron: self.oneiron,
                 });
                 // A distant anchor needs its height only. Visible and preloaded
                 // rows also keep their parsed text and resume previously painted ink.

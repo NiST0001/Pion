@@ -72,6 +72,16 @@ async function fixture() {
   return { send, target, source, root, projects }
 }
 
+it('跨工程复制导演字段中单独引用的素材并改写编号', async () => {
+  const { send, source } = await fixture()
+  const track = source.project.sequences[0].tracks.find(t => t.id === 'v')!
+  track.director = { ...track.director, prompt: '取景 @【海#unused.png】' }
+  const p = await send('v')
+  const image = p.assets.find(a => a.name === 'unused.png')!
+  expect(image.id).not.toBe('unused.png')
+  expect(p.sequences[0].tracks[0].director?.prompt).toBe(`取景 @【海#${image.id.slice(0, 8)}】`)
+})
+
 it('单发 AI 视频保留裁首区、版本来源与两路原声，排除无关剪辑、短片和工程任务', async () => {
   const { send, target, source } = await fixture()
   source.project.sequences[0].tracks[1].clips.push({ id: 'extra', assetId: 'voice.wav', start: 130, duration: 8, offset: 0 })
@@ -148,12 +158,14 @@ it.each([
   const cold = new CreationProjects(profile)
   const { project: p } = await cold.open(target.entry.id)
   const [job] = p.jobs, [hero] = p.entities, [film] = p.sequences, [track] = film.tracks
-  const asset = (name: string) => p.assets.find(a => a.name === name)!
+  // The library follows the relinked filename; the upload receipt retains its original name.
+  const currentName = (id: string) => open.project.assets.find(a => a.id === id)?.name ?? id
+  const asset = (id: string) => p.assets.find(a => a.name === currentName(id))!
   const remap = (name: string) => asset(name).id
   const bytes = (path: string) => readFile(join(dirname(target.entry.file), path), 'utf8')
   const image = asset('成图.png'), [look] = hero.variants
   expect(p.jobs).toHaveLength(1)
-  expect(p.assets.map(a => a.name).sort()).toEqual([...new Set([...sent, 'guide.png', image.name])].sort())
+  expect(p.assets.map(a => a.name).sort()).toEqual([...new Set([...sent, 'guide.png', image.name].map(currentName))].sort())
   for (const a of p.assets) expect(open.project.assets.some(old => old.id === a.id)).toBe(false)
   expect(film.tracks).toHaveLength(1)
   expect(film.id).not.toBe(sequence.id)

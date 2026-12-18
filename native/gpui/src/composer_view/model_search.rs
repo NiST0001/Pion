@@ -39,7 +39,7 @@ impl ComposerView {
         let forced = self.forced_colors;
         let query = panel.read(cx).model_query(opening).to_owned();
         let input = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).placeholder(label).auto_grow(1, 1).submit_on_enter(true);
+            let mut input = pion_native_dev::scroll::textarea(window, cx).placeholder(label).auto_grow(1, 1).submit_on_enter(true);
             input.set_readonly(opening.kind == ModelSearchKind::Thinking, cx);
             if !query.is_empty() { input.set_value(query, window, cx); }
             input.set_accessibility(InputAccessibility::new(Some(gpui::Role::TextInput)).with_label(Some(label.into())));

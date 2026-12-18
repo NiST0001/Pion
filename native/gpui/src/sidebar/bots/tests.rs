@@ -21,7 +21,7 @@ fn bot_sidebar_selects_by_id_and_keeps_search_across_settings() {
         cx.set_global(Faces::default());
         cx.set_global(PanelGlass {
             picker: |_, _, _| None, menu: |_, _, _| None, menu_item: |_, _| unreachable!(),
-            regular: |_, _| face(false), selection: |_, _| face(true),
+            regular: |_, _| face(false), selection: |radius, _| face(radius == 15.),
         });
         let panel = cx.new(|_| BotPanel::new(Default::default(), false));
         let requests = Rc::new(RefCell::new(Vec::new()));

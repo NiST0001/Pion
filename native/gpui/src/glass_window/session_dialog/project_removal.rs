@@ -1,3 +1,4 @@
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use crate::{controls::{RowBand, StatusHint}, glass_window::project_picker::visible};
 use gpui::{SharedString, rgb};
@@ -83,7 +84,7 @@ impl RootView {
         let header = if review.finished() { "删除结果" }
             else if confirming { "以下内容将永久删除" } else { "勾选要删除的内容，未勾选项保留" };
         body = body.child(div().flex_none().whitespace_normal().child(format!("{header}。归档会话（{}）全部保留。", review.archived_count)));
-        let mut list = div().id(format!("delete-list-{}-{confirming}", review.review_id)).flex().flex_col().gap_2().min_h_0().overflow_y_scroll();
+        let mut list = div().id(format!("delete-list-{}-{confirming}", review.review_id)).flex().flex_col().gap_2().min_h_0().smooth_y(window, cx, None);
         let mut index = 0;
         while index < review.items.len() {
             let first = index;

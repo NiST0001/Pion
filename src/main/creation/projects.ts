@@ -4,8 +4,8 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { PROJECT_EXT, type CreationGuard, type CreationProject, type OpenProject, type ProjectEntry, type Sequence } from '../../shared/creation'
 import { writeAtomicJson } from '../atomic-json-file'
-import { copyContents } from './assets'
-import { reconcileFolders } from './folders'
+import { copyContents, createDirectories, syncAssetTree, withAssetRenames, type AssetRename } from './assets'
+import { assetDirectories, defaultCanvas, reconcileFolders } from './folders'
 import { builtinTypes } from './entities'
 import { lanes, subject } from './lanes'
 import { alignClips, checkTrackLocks } from './timeline'
@@ -15,7 +15,7 @@ import { alignClips, checkTrackLocks } from './timeline'
 type Direction = 'undo' | 'redo'
 export interface EditInfo { origin: string; action: 'edit' | Direction; revision: number; updatedAt: number }
 interface Cursor { undo?: string; redo?: string; lastEdit?: EditInfo }
-interface Step extends Cursor { origin?: string; before: CreationProject; next?: string }
+interface Step extends Cursor { origin?: string; before: CreationProject; next?: string; moves?: AssetRename[] }
 const revisionKey = (project: CreationProject) => `${project.revision}-${project.updatedAt}`
 
 type Position = { frame: number; trackId: string; zoom: number }
@@ -194,9 +194,10 @@ export class CreationProjects {
     }
     const file = join(root, source ? basename(source.entry.file) : `project${PROJECT_EXT}`)
     const project: CreationProject = {
-      ...(source?.project ?? { assets: [], types: builtinTypes(), entities: [], sequences: [], jobs: [] }),
+      ...(source?.project ?? { assets: [], types: builtinTypes(), entities: [], sequences: [], jobs: [], nodeCanvases: [defaultCanvas] }),
       version: 1, id: randomUUID(), name, revision: 1, updatedAt: Date.now()
     }
+    await createDirectories(root, assetDirectories(project).values())
     await writeAtomicJson(file, project, undefined, true)
     return this.touch(entries, file, project)
   }
@@ -299,13 +300,14 @@ export class CreationProjects {
   }
 
   /** Only local edits opt into rebasing. Apply once to the exact revision the caller saw. */
-  async edit(id: string, revision: number, origin: string, apply: (draft: CreationProject) => void | Promise<void>,
+  async edit(id: string, revision: number, origin: string, apply: (draft: CreationProject, moves: AssetRename[]) => void | Promise<void>,
     guard?: CreationGuard, merge = false): Promise<OpenProject> {
     const current = merge === true ? await this.open(id) : await this.current(id, revision)
     const base = await this.snapshot(current.project, revision)
     const draft = structuredClone(base)
     guard?.()
-    await apply(draft)
+    const moves: AssetRename[] = []
+    await apply(draft, moves)
     let project = draft
     if (base !== current.project) {
       project = rebase(base, draft, current.project)
@@ -314,7 +316,8 @@ export class CreationProjects {
         if (previous && previous !== sequence) checkTrackLocks(previous, sequence)
       }
     }
-    return this.commit(current, project, { origin, before: current.project, next: this.cursors.get(id)!.undo }, 'edit', guard)
+    return this.commit(current, project, { origin, before: current.project, next: this.cursors.get(id)!.undo,
+      ...(moves.length && { moves }) }, 'edit', guard)
   }
 
   async undo(id: string, revision: number, guard?: CreationGuard): Promise<OpenProject> {
@@ -334,8 +337,15 @@ export class CreationProjects {
     const inverse = direction === 'undo' ? 'redo' : 'undo'
     const after = await this.snapshot(current.project, step.before.revision + 1)
     const project = rebase(after, step.before, current.project, true)
+    // Restoring an older edit cannot restore unlinked bytes.
+    if (current.project.deletedAssets?.length) {
+      const deleted = new Set(current.project.deletedAssets.map(a => a.id))
+      project.assets = project.assets.filter(a => !deleted.has(a.id) || current.project.assets.some(live => live.id === a.id))
+    }
+    const moves = step.moves?.reverse().filter(m => current.project.assets.some(a => a.id === m.id))
+      .map(({ id, from, to }) => ({ id, from: to, to: from }))
     return this.commit(current, project, {
-      origin: step.origin, before: current.project, next: cursor[inverse], [direction]: step.next
+      origin: step.origin, before: current.project, next: cursor[inverse], [direction]: step.next, moves
     }, direction, guard)
   }
 
@@ -343,7 +353,9 @@ export class CreationProjects {
     const { entry, project: before } = current
     const name = draft.name.trim()
     if (!name) throw new Error('请输入工程名称')
-    const project = { ...draft, name, id: entry.id, revision: before.revision + 1, updatedAt: Date.now() }
+    const project = { ...draft, name, id: entry.id, revision: before.revision + 1, updatedAt: Date.now(),
+      assets: draft.assets.map(a => ({ ...a })), jobs: draft.jobs.map(job => job.references
+        ? { ...job, references: job.references.map(ref => ({ ...ref })) } : job) }
     reconcileFolders(project)
     const key = revisionKey(project)
     if (action) {
@@ -351,8 +363,12 @@ export class CreationProjects {
       step.lastEdit = { origin: step.origin!, action, revision: project.revision, updatedAt: project.updatedAt }
     }
     // Write the inverse first. Only the published project's revision selects the active history.
-    await writeAtomicJson(this.stepFile(entry.id, key), step, guard)
-    await writeAtomicJson(entry.file, project, guard)
+    const moves = step.moves ?? []
+    await syncAssetTree(current, project, moves, async () => {
+      if (moves.length) step.moves = moves
+      await writeAtomicJson(this.stepFile(entry.id, key), step, guard)
+      await withAssetRenames(entry, moves, () => writeAtomicJson(entry.file, project, guard))
+    })
     this.cursors.set(entry.id, { key, undo: step.undo, redo: step.redo, lastEdit: step.lastEdit })
     if (project.name !== entry.name) {
       entry.name = project.name

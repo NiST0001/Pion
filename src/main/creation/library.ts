@@ -8,7 +8,7 @@ type Recent = Pick<Asset, 'id' | 'name' | 'updatedAt' | 'thumbnail'> & {
   projectId: string; projectName: string; kind: 'image' | 'video' | 'entity'; revision?: number
 }
 
-// Originals have stable relative paths. Relinking allocates a new path; undo can reuse the old preview.
+// The preview follows the original across renames. Legacy assets use their initial path.
 type Previews = Record<string, Pick<Asset, 'thumbnail' | 'waveform' | 'waveforms'>>
 export const previewFile = (entry: ProjectEntry) => resolve(dirname(entry.file), 'Cache', 'previews.json')
 
@@ -23,7 +23,7 @@ export function readPreviews(entry: ProjectEntry): Previews {
 export function projectView({ entry, project }: OpenProject, previews = readPreviews(entry)): OpenProject {
   const root = dirname(entry.file)
   const assets = project.assets.map(asset => {
-    const cached = previews[asset.path]
+    const cached = previews[asset.previewKey ?? asset.path]
     const preview = cached?.thumbnail || asset.thumbnail || (asset.kind === 'image' && asset.path)
     if (!preview && !cached?.waveform && !cached?.waveforms) return asset
     return { ...asset, ...(preview && { thumbnail: resolve(root, preview) }),

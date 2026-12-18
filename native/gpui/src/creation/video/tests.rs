@@ -8,7 +8,8 @@ impl gpui::Global for MenuFace {}
 
 #[cfg(target_os = "linux")]
 #[derive(Default)]
-struct ReviewButtons(std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>);
+struct ReviewButtons(std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>,
+    std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>);
 #[cfg(target_os = "linux")]
 impl gpui::Global for ReviewButtons {}
 
@@ -34,22 +35,24 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
         cx.set_global(MenuFace::default());
         cx.set_global(ReviewButtons::default());
         cx.set_global(style::PanelGlass {
-            regular: |radius, _| gpui::canvas(move |rect, window, cx| {
+            selection: |radius, _| gpui::canvas(move |rect, _, cx| {
                 if radius == 20. && rect.size.height == px(40.) && rect.size.width == px(96.) {
                     cx.global::<Plates>().generate.set(Some(rect));
                 }
+            }, |_, _, _, _| ()).absolute().inset_0().size_full().into_any_element(),
+            regular: |radius, _| gpui::canvas(move |rect, window, cx| {
                 if radius == 16. {
                     let plates = cx.global::<Plates>();
                     plates.full.borrow_mut().push(rect);
                     plates.visible.borrow_mut().push(rect.intersect(&window.content_mask().bounds));
                 }
             }, |_, _, _, _| ()).absolute().inset_0().size_full().into_any_element(),
-            selection: |_, _| div().absolute().into_any_element(),
             picker: |_, _, _| Some(style::PickerGlass {
                 plate: div().absolute().into_any_element(),
                 option: Rc::new(|radius, _| gpui::canvas(move |rect, _, cx| {
                     if radius == 15. { cx.global::<Cards>().0.borrow_mut().push(rect); }
                     if radius == 19. { cx.global::<ReviewButtons>().0.borrow_mut().push(rect); }
+                    if radius == 20. && rect.size.height == px(34.) { cx.global::<ReviewButtons>().1.borrow_mut().push(rect); }
                 }, |_, _, _, _| ()).absolute().inset_0().size_full().into_any_element()),
             }),
             menu: |_, _, _| Some(gpui::canvas(|rect, _, cx| cx.global::<MenuFace>().0.set(Some(rect)),
@@ -82,6 +85,29 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                 let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
                 let sink = requests.clone();
                 let _sub = cx.subscribe(&panel, move |_, r: &BusinessRequest, _| sink.borrow_mut().push(r.clone()));
+                win.update(cx, |_, window, cx| {
+                    use gpui::Focusable;
+                    panel.update(cx, |p, _| p.data["project"]["assets"] = json!([
+                        {"id":"one","kind":"image","name":"海","folder":"别处"},
+                        {"id":"two","kind":"image","name":"山","folder":"视频/测试"}
+                    ]));
+                    window.refresh(); window.draw(cx).clear(cx);
+                    let prompt = panel.read(cx).bodies["image.prompt"].clone();
+                    window.focus(&prompt.focus_handle(cx), cx);
+                    prompt.update(cx, |s, cx| s.replace_text_in_range(None, "🌊看@", window, cx));
+                }).unwrap();
+                for key in ["right", "enter"] {
+                    win.update(cx, |_, window, cx| {
+                        window.refresh(); window.draw(cx).clear(cx);
+                        assert!(panel.read(cx).mention.is_some());
+                        window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false,
+                        }), cx);
+                    }).unwrap();
+                }
+                assert_eq!(panel.read(cx).value("image.prompt", cx), "🌊看@【山#two】 ");
+                assert!(requests.borrow().is_empty());
+                panel.update(cx, |p, _| p.data["project"]["assets"] = json!([]));
                 let prompt = win.update(cx, |_, window, cx| {
                     window.refresh();
                     window.draw(cx).clear(cx);
@@ -604,10 +630,12 @@ fn property_inputs(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx
     }).unwrap();
     let press = |index: usize, cx: &mut App| {
         cx.global::<ReviewButtons>().0.borrow_mut().clear();
+        cx.global::<ReviewButtons>().1.borrow_mut().clear();
         draw(cx);
         let buttons = cx.global::<ReviewButtons>().0.take();
         assert_eq!(buttons.len(), 2);
-        let position = buttons[index].center();
+        let sections = cx.global::<ReviewButtons>().1.take();
+        let position = if index < 2 { buttons[index] } else { sections[index - 2] }.center();
         win.update(cx, |_, window, cx| {
             window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Left, position, click_count: 1, ..Default::default()
@@ -651,6 +679,15 @@ fn property_inputs(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx
     assert_eq!(args["trackId"], panel.read(cx).video.track);
     finish(request, plan.clone(), cx);
     assert!(panel.read(cx).data["project"]["jobs"].is_null());
+    press(2, cx);
+    draw(cx);
+    let closed = cx.global::<ReviewButtons>().1.take().last().unwrap().top();
+    press(2, cx);
+    draw(cx);
+    assert!(cx.global::<ReviewButtons>().1.take().last().unwrap().top() > closed);
+    press(3, cx);
+    assert!(requests.borrow().is_empty());
+    assert_eq!(panel.read(cx).bodies[&key], editor);
     type_text("浪花", cx);
     press(1, cx);
     assert!(requests.borrow().is_empty());
@@ -935,6 +972,20 @@ fn timeline_menus(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx:
     assert_eq!(edited[1]["generations"][0]["denoise"], true);
     assert_eq!(edited[1]["generations"][0]["mode"], "tts");
 
+    for (row, asset) in [(0, "film"), (1, "song")] {
+        panel.update(cx, |p, _| {
+            let clip = &mut p.data["project"]["sequences"][0]["tracks"][row]["generations"][0];
+            clip["selectedId"] = json!(asset);
+            clip["versions"] = json!([asset]);
+        });
+        menu(row, Some(-24.), cx);
+        let req = requests.borrow_mut().pop().unwrap();
+        assert_eq!(req.params["operation"], "timeline.edit");
+        let target = if row == 0 { &video[0] } else { &audio[1] };
+        assert_eq!(req.params["args"]["edits"], json!([command(id(&target["generations"][0]), "version.convert", json!({}))]));
+        panel.update(cx, |p, _| p.wire.rejected(req.ticket));
+    }
+
     // Preview an audio lane below the last row. Escape drops the preview; release uses its exact ID.
     panel.update(cx, |p, _| p.video.desk.pointer = timeline::Pointer::Select);
     for cancel in [true, false] {
@@ -943,7 +994,7 @@ fn timeline_menus(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx:
             window.draw(cx).clear(cx);
             let p = panel.read(cx);
             let from = point(p.video.timeline.bounds().left() + px(144.), p.video.desk.tracks.bounds().top() + px(88.));
-            let position = from + point(px(16.), px(64.));
+            let position = from + point(px(32.), px(64.));
             window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Left, position: from, click_count: 1, ..Default::default()
             }), cx);
@@ -956,7 +1007,7 @@ fn timeline_menus(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx:
             assert_eq!(rows(&seq["tracks"]).len(), 2);
             let lane = &preview["tracks"][2];
             assert_eq!(lane["kind"], "audio");
-            assert_eq!(lane["generations"][0]["start"], 70);
+            assert_eq!(lane["generations"][0]["start"], 90);
             if cancel {
                 window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
                     keystroke: Keystroke::parse("escape").unwrap(), is_held: false, prefer_character_input: false,
@@ -973,7 +1024,7 @@ fn timeline_menus(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx:
         assert_eq!(req.params["args"]["position"]["trackId"], *voice);
         assert_eq!(req.params["args"]["edits"], json!([
             {"op":"track.add","args":{"kind":"audio","index":2,"id":key}},
-            {"op":"clips.move","args":{"trackId":key,"ids":[voice],"delta":10}}
+            {"op":"clips.move","args":{"trackId":key,"ids":[voice],"delta":30}}
         ]));
         panel.update(cx, |p, _| p.wire.rejected(req.ticket));
     }

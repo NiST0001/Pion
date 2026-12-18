@@ -259,7 +259,7 @@ pub fn panel_feedback<E: Styled + StatefulInteractiveElement + ParentElement>(
 }
 
 pub fn floating<E: Styled + ParentElement>(element: E, radius: f32, lift: f32, cx: &App) -> E {
-    element.relative().children(cx.try_global::<PanelGlass>().map(|glass| (glass.regular)(radius, lift)))
+    element.relative().children(cx.try_global::<PanelGlass>().map(|glass| (glass.selection)(radius, lift)))
 }
 
 /// The selected color continues through the write, independent of pointer admission.
@@ -296,19 +296,10 @@ pub fn selection_feedback<E: Styled + StatefulInteractiveElement + ParentElement
     palette: NativePalette, window: &mut Window, cx: &mut App,
 ) -> Projected<E> {
     let (element, lift) = feedback(element, id, incarnation, enabled, palette, window, cx);
-    Projected(if palette == NativePalette::Contrast { element } else {
-        element.relative().children(cx.try_global::<PanelGlass>().map(|glass| (glass.selection)(radius, lift)))
-    })
-}
-
-/// Keep one whole glass face beneath a card, even at rest.
-pub fn card_feedback<E: Styled + StatefulInteractiveElement + ParentElement>(
-    element: E, id: ElementId, incarnation: u64, enabled: bool, radius: f32,
-    palette: NativePalette, window: &mut Window, cx: &mut App,
-) -> Projected<E> {
-    let (element, lift) = feedback(element, id, incarnation, enabled, palette, window, cx);
     Projected(if palette == NativePalette::Contrast { element } else { floating(element, radius, lift, cx) })
 }
+
+pub use selection_feedback as card_feedback;
 
 pub fn glass_feedback<E: Styled + StatefulInteractiveElement + ParentElement>(
     element: E, id: ElementId, incarnation: u64, enabled: bool, selected: bool,

@@ -1,4 +1,5 @@
 //! Presentation state. The rightmost column always uses the ordinary Directory.
+use pion_native_dev::scroll::SmoothViewport;
 use super::{browser::{Browser, GAP, HEIGHT}, directory::Rows, panel::name};
 use crate::controls::{RowGrid, SmoothScrollHandle};
 use gpui::{Context, ScrollHandle, Window, div, prelude::*, px, rgb};
@@ -101,7 +102,8 @@ impl Browser {
 
     pub(super) fn reveal_column(&self) {
         if self.views.mode == View::Columns {
-            self.views.strip.scroll_to_item(self.views.parents.len() + usize::from(self.image_path().is_some()));
+            // The wheel listener precedes the columns so nested lists get first offer.
+            self.views.strip.scroll_to_item(1 + self.views.parents.len() + usize::from(self.image_path().is_some()));
         }
     }
 
@@ -112,7 +114,7 @@ impl Browser {
     pub(super) fn columns(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let depth = self.views.parents.len();
         let mut strip = div().id("file-columns").flex().flex_1().min_w_0().min_h_0()
-            .overflow_x_scroll().track_scroll(&self.views.strip).gap(px(6.));
+            .smooth_x(window, cx, Some(&self.views.strip)).gap(px(6.));
         for index in 0..=depth {
             let active = index == depth;
             let path = self.column_path(index);

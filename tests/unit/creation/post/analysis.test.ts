@@ -48,7 +48,9 @@ it.runIf(hasFFmpeg)('精确合成帧统计 256 档亮度和 RGB；从片段内�
   expect(still.histogram.green[0]).toBe(width * height)
   expect(still.histogram.blue[0]).toBe(width * height)
   expect(still.scopes).toBeUndefined()
-  const analysis = await analyzeFrames(open, { ...args, end: 12, region, scopes: true })
+  const readings: number[][] = []
+  const analysis = await analyzeFrames(open, { ...args, end: 12, region, scopes: true }, (i, n) => readings.push([i, n]))
+  expect(readings).toEqual(Array.from({ length: 6 }, (_, i) => [i, 6]))
   const { waveform, vectorscope } = analysis.scopes!
   expect(waveform.columns).toBe(width)
   expect(waveform.counts.slice(54 * width, 55 * width)).toEqual(

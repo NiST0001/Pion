@@ -1,4 +1,5 @@
 //! Keep the current work visible while editing or browsing the contact sheet.
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use gpui::{ObjectFit, StyledImage, img, linear_color_stop, linear_gradient, retain_all};
 use std::path::Path;
@@ -7,8 +8,8 @@ fn pane(p: NativePalette, cx: &App) -> Div {
     style::settings_surface(p, cx).p(px(14.)).gap_3()
 }
 
-fn scroll(id: &'static str) -> gpui::Stateful<Div> {
-    div().id(id).w_full().min_h_0().flex_1().flex().flex_col().overflow_y_scroll()
+fn scroll(id: &'static str, window: &mut Window, cx: &mut App) -> gpui::Stateful<Div> {
+    div().id(id).w_full().min_h_0().flex_1().flex().flex_col().smooth_y(window, cx, None)
 }
 
 fn empty_canvas(p: NativePalette) -> Div {
@@ -72,7 +73,7 @@ impl CreationPanel {
         let prompt = label(&self.form["image"]["prompt"]).to_owned();
         let description = div().min_w_0().flex().flex_col().gap_3()
             .child(style::actions().justify_between().child(studio::heading("画面描述"))
-                .child(studio::caption("引用 @名称 或 @名称·变体", p)))
+                .child(studio::caption("输入 @ 选择素材、实体或变体", p)))
             .child(self.body_input("image.prompt", &prompt, window, cx).px_3().py_2().text_size(px(17.))
                 .when(p != NativePalette::Contrast, |d| d.bg(rgb(0).opacity(0.18))))
             .child(self.image_references(window, cx));
@@ -85,7 +86,7 @@ impl CreationPanel {
         let header = style::actions().flex_none().justify_between()
             .child(self.image_title(layout::Pane::Editor, window, cx))
             .child(studio::primary(generate, p).w(px(96.)));
-        let editor = pane(p, cx).child(header).child(scroll("image-editor").child(
+        let editor = pane(p, cx).child(header).child(scroll("image-editor", window, cx).child(
             div().min_w_0().flex_none().flex().flex_col().gap_4()
                 .child(studio::caption("生成会发送描述和参考原图，可能消耗额度或产生费用。", p))
                 .child(description).child(self.image_parameters(window, cx))));
@@ -124,7 +125,7 @@ impl CreationPanel {
         let header = style::actions().flex_none().justify_between().child(self.image_title(layout::Pane::Preview, window, cx));
         let Some(index) = image_index(project, &history, &self.selected) else {
             return (stage.child(header.child(self.asset_import(window, cx)))
-                .child(scroll("image-stage").child(self.import_target(empty_canvas(p), cx))), None);
+                .child(scroll("image-stage", window, cx).child(self.import_target(empty_canvas(p), cx))), None);
         };
         let selected = &assets[index];
         let pinned = history.iter().copied().find(|&i| assets[i]["id"] == self.form["compareImage"]);
@@ -180,13 +181,13 @@ impl CreationPanel {
             _ => None,
         };
         content = content.children(motion::drawer("image-extra", extra, p, window, cx));
-        let stage = stage.child(scroll("image-stage").child(content));
+        let stage = stage.child(scroll("image-stage", window, cx).child(content));
         let gallery = pane(p, cx)
             .child(style::actions().flex_none().justify_between()
                 .child(div().flex_1().min_w_0().flex().items_center().gap_3().child(self.image_title(layout::Pane::Gallery, window, cx))
                     .child(studio::caption(&format!("{} 张 · 最新在前", history.len()), p).truncate()))
                 .child(self.asset_import(window, cx)))
-            .child(scroll("image-history").child(self.image_grid(history, Some(label(&selected["id"]).to_owned()), cx)));
+            .child(scroll("image-history", window, cx).child(self.image_grid(history, Some(label(&selected["id"]).to_owned()), cx)));
         (stage, Some(gallery))
     }
 

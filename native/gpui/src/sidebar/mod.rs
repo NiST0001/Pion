@@ -953,10 +953,10 @@ impl Render for SidebarView {
                 .opacity(pose.opacity).whitespace_nowrap()
                 .when(selected, |b| b.font_weight(gpui::FontWeight::SEMIBOLD))
                 .disabled(!enabled).focus_visible(|s| s.border_2().border_color(rgb(0xffffff)));
-            use crate::controls::content_glass::floating;
+            use crate::controls::content_glass::selection_card;
             choices = choices.child(crate::p4_models::panel_style::glass_feedback(
                 button, id, u64::from(show_settings), enabled, selected && pose.opacity > 0., palette,
-                |lift| floating(11., lift, false).into_any_element(), window, cx,
+                |lift| selection_card(11., lift, false).into_any_element(), window, cx,
             )
                 .aria_selected(selected).accessibility_label(if selected { format!("{title}，已选中") } else { title.to_owned() })
                 .map(crate::p4_models::panel_style::Projected)

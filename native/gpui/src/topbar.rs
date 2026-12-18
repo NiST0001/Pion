@@ -430,7 +430,7 @@ impl TopbarView {
         let lift = fade.sample(now);
         if fade.active(now) { window.request_animation_frame(); }
         let button = button.focusable(false).px(px(0.)).disabled(!enabled)
-            .when(!self.forced, |b| b.relative().border_0().child(crate::controls::content_glass::floating(6., lift, false)));
+            .when(!self.forced, |b| b.relative().border_0().child(crate::controls::content_glass::selection_card(6., lift, false)));
         let button = crate::p4_models::panel_style::Projected(button);
         if !enabled {
             button.opacity(0.6)

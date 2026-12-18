@@ -56,13 +56,16 @@ impl CreationPanel {
     pub(super) fn placement_number(&self, prefix: &str, clip: &Value, path: &str, cx: &App) -> Option<f64> {
         let key = format!("{prefix}{path}");
         let original = self.video.originals.get(&key)?;
-        if *original != Self::prop_text(clip, path) { return None; }
+        if *original != Self::prop_text(clip, path, self.sequence().map_or(1., fps)) { return None; }
         let value = self.fields.get(&key)?.read(cx).value();
         if value.trim().is_empty() { return Some(if matches!(path, "scale" | "opacity") { 1. } else { 0. }); }
         effects::number(path, &value).ok()
     }
 
-    fn prop_text(subject: &Value, path: &str) -> String {
+    fn prop_text(subject: &Value, path: &str, rate: f64) -> String {
+        if ai(subject) && matches!(path, "start" | "duration") {
+            return ai_seconds(frame(&subject[path]), rate, path == "duration").to_string();
+        }
         match path.split('/').fold(subject, |v, part| &v[part]) {
             Value::String(s) => s.clone(),
             Value::Number(n) => n.to_string(),
@@ -74,7 +77,7 @@ impl CreationPanel {
 
     pub(super) fn prop(&mut self, subject: &Value, path: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let key = format!("{}{path}", self.prop_prefix(subject));
-        let initial = Self::prop_text(subject, path);
+        let initial = Self::prop_text(subject, path, self.sequence().map_or(1., fps));
         if self.video.originals.get(&key) != Some(&initial) {
             self.fields.remove(&key);
             self.bodies.remove(&key);
@@ -117,27 +120,34 @@ impl CreationPanel {
         row
     }
 
-    fn clip_time(&mut self, clip: &Value, rate: f64, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let fields = self.prop_row(clip, &[("start", "起帧"), ("duration", "时长 / 帧")], window, cx);
+    fn clip_time(&mut self, clip: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let fields = self.prop_row(clip, &[("start", "起点 / 秒"), ("duration", "时长 / 秒")], window, cx);
         let read = |key: &str| self.value(&format!("{}{key}", self.prop_prefix(clip)), cx).trim().parse::<i64>().ok();
         let summary = match (read("start"), read("duration")) {
-            (Some(a), Some(n)) if a >= 0 && n > 0 => format!("{}\n{:.2} s", a.saturating_add(n - 1), n as f64 / rate),
+            (Some(a), Some(n)) if a >= 0 && n > 0 => a.saturating_add(n).to_string(),
             _ => "—".to_owned(),
         };
         div().flex().items_center().gap_2().min_w_0().flex_none()
             .child(fields.flex_1().min_w_0().gap_1())
             .child(div().flex_none().flex().flex_col().min_w(px(58.)).text_right().line_height(px(18.))
-                .child(studio::caption("末帧", self.palette)).child(style::CodeText(div().child(summary))))
+                .child(studio::caption("结束 / 秒", self.palette)).child(style::CodeText(div().child(summary))))
     }
 
     fn collect_props(&self, subject: &mut Value, cx: &App) -> Result<(), String> {
         let prefix = self.prop_prefix(subject);
+        let seq = self.sequence().ok_or("请选择视频")?;
         self.collect_direction(&prefix, subject, cx)?;
         for (key, original) in self.video.originals.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)) {
             if !self.fields.contains_key(key) && !self.bodies.contains_key(key) { continue; }
             let value = self.value(key, cx);
             let path = &key[prefix.len()..];
-            if value == *original || *original != Self::prop_text(subject, path) { continue; }
+            if value == *original || *original != Self::prop_text(subject, path, fps(seq)) { continue; }
+            if ai(subject) && matches!(path, "start" | "duration") {
+                let n = value.trim().parse::<i64>().map_err(|_| "请填写整数秒")?;
+                if n < 0 || (path == "duration" && n == 0) { return Err("起点至少为 0 秒，时长至少为 1 秒".into()); }
+                subject[path] = json!(seconds_to_frames(seq, n as f64));
+                continue;
+            }
             if path == "duration" && subject["text"].is_string() && value.trim().is_empty() {
                 subject.as_object_mut().unwrap().remove("duration");
                 continue;
@@ -408,7 +418,7 @@ impl CreationPanel {
             _ => "片段描述 · @名称 或 @名称·变体",
         };
         let mut body = div().flex().flex_col().gap_2().min_w_0().flex_none()
-            .child(self.clip_time(t, rate, window, cx))
+            .child(self.clip_time(t, window, cx))
             .child(modes);
         if !audio(t) { body = body.child(self.model_controls(t, window, cx)); }
         body = body.child(self.prop(t, "director/prompt", title, window, cx))
@@ -416,7 +426,8 @@ impl CreationPanel {
             .child(studio::caption(note, self.palette))
             .child(self.storyboard(t, rate, window, cx));
         if t["selectedId"].is_string() || !rows(&t["versions"]).is_empty() {
-            body = body.child(self.versions(t, rate, window, cx));
+            let versions = self.versions(t, rate, window, cx);
+            body = body.child(self.section("video-versions", "生成版本", false, versions, window, cx));
         }
         body
     }
@@ -503,11 +514,18 @@ impl CreationPanel {
             actions = actions.child(self.action(format!("video-unlink-{key}"), "解除音画关联", window, cx,
                 move |this, cx| this.timeline_command("clip.unlink", json!({"id":key}), cx)).px_2());
         }
-        body = body.child(actions).child(self.prop_row(clip, &[("fadeIn", "淡入（帧）"), ("fadeOut", "淡出（帧）")], window, cx));
-        body = if audio(t) { body.child(self.prop(clip, "volume", "音量倍数", window, cx)) }
-            else { body.child(self.prop_row(clip, &[("scale", "缩放"), ("opacity", "不透明度"), ("rotation", "旋转角度"), ("x", "水平偏移"), ("y", "垂直偏移")], window, cx)) };
+        body = body.child(actions);
+        let fades = self.prop_row(clip, &[("fadeIn", "淡入（帧）"), ("fadeOut", "淡出（帧）")], window, cx);
+        if audio(t) {
+            body = body.child(self.prop(clip, "volume", "音量倍数", window, cx));
+        } else {
+            let transform = self.prop_row(clip, &[("scale", "缩放"), ("opacity", "不透明度"), ("rotation", "旋转角度"), ("x", "水平偏移"), ("y", "垂直偏移")], window, cx);
+            body = body.child(self.section("clip-placement", "画面变换", true, transform, window, cx));
+        }
+        body = body.child(self.section("clip-fades", "淡入与淡出", false, fades, window, cx));
         if !paired {
-            body = body.child(self.fine_controls(t, clip, window, cx));
+            let fine = self.fine_controls(t, clip, window, cx);
+            body = body.child(self.section("clip-trim", "精细剪辑", false, fine, window, cx));
             if !self.is_still(t, clip) { body = body.child(self.clip_retime(clip, window, cx)); }
         }
         if !audio(t) {
@@ -532,7 +550,7 @@ impl CreationPanel {
         let clip = self.picked_block(lane).filter(|c| !ai(c)).or_else(|| clip_at(t, self.video.cursor));
         let block = clip.or_else(|| ai(t).then_some(t)).filter(|_| lane["locked"] != true);
         let front = block.filter(|c| self.form["videoEffectFocus"] == format!("fx:{}", self.prop_prefix(c)));
-        let mut props = pane_scroll(format!("video-props-{}-{}", id(t), front.map(id).unwrap_or_default())).gap_2().text_size(px(15.));
+        let mut props = pane_scroll(format!("video-props-{}-{}", id(t), front.map(id).unwrap_or_default()), window, cx, None).gap_2().text_size(px(15.));
         if let Some(c) = front {
             props = props.child(self.clip_effects(c, audio(t), window, cx));
         }
@@ -581,7 +599,8 @@ impl CreationPanel {
         }
         if ai(t) {
             let args = json!({"sequenceId":id(seq), "trackId":id(t)});
-            props = props.child(style::actions().flex_none().child("仅当前生成片段").child(self.transfer_row(args, window, cx)));
+            let transfer = self.transfer_row(args, window, cx);
+            props = props.child(self.section("video-transfer", "发送当前生成片段", false, transfer, window, cx));
         }
         panel.child(props)
     }
@@ -602,5 +621,5 @@ fn inspector_snaps_only_an_edited_length_to_the_current_model() {
     track["duration"] = json!(241);
     ai_duration(&seq, &mut track, 300, &ui).unwrap();
     assert!(track.get("modelSpec").is_none());
-    assert_eq!(duration(&track), 241);
+    assert_eq!(duration(&track), 240);
 }

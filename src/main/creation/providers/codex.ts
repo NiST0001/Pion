@@ -2,6 +2,7 @@ import { dirname } from 'node:path'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { describeAgentSdkPaths } from '../../../host/agent-sdk-paths'
 import type { CreationGuard, GenerationJob, OpenProject } from '../../../shared/creation'
+import { codexPath } from '../folders'
 import { generateImageFile } from '../../agent/image-generation'
 
 /** The caller confirms the resolved prompt and ordered assets before dispatch. */
@@ -29,7 +30,7 @@ export async function runCodex(open: OpenProject, job: GenerationJob, agentDir: 
       }
     }
   }, {
-    path: `assets/${job.id}.png`, prompt: input.prompt, referenced_image_paths: references,
+    path: codexPath(open.project, job), prompt: input.prompt, referenced_image_paths: references,
     model: input.model, size: input.size, quality: input.quality
   })
   if (warning) console.warn('[oneiron]', warning)

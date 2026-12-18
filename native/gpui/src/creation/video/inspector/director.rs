@@ -56,7 +56,12 @@ impl CreationPanel {
         let single = subject["text"].is_string();
         body = body.child(bar).child(self.director_looks(&owner, single, open, window, cx));
         if materials || subject["mode"] == "animatic" { body = body.child(self.director_assets(&owner, subject, window, cx)); }
-        body.child(self.template_actions(&owner, subject, window, cx))
+        let body = body.child(self.template_actions(&owner, subject, window, cx));
+        if subject["text"].is_string() { return body; }
+        let (key, title) = if ai(subject) { ("clip-direction", "片段") }
+            else if subject["at"].is_number() { ("frame-direction", "关键帧") }
+            else { ("shot-direction", "镜头") };
+        self.section(key, &format!("{title}导演 · 模板与引用"), false, body, window, cx)
     }
 
     fn director_looks(&mut self, owner: &str, single: bool, open: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {

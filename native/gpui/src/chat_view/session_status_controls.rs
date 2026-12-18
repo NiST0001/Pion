@@ -350,7 +350,8 @@ pub(super) fn row(
         })
         .children(VALUES.map(|(control, id, name, width)| {
             let enabled = enabled && controls.allows(control);
-            let value = display(controls.value(control));
+            let value = controls.value(control);
+            let value = if control == SessionControl::Model { value } else { display(value) };
             let label: gpui::SharedString = format!("{name}：{value}").into();
             let compact = if control == SessionControl::Model { short_model(value) } else { value };
             let level = if enabled { feedback.levels[control.index()] } else { 0. };

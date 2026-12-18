@@ -54,11 +54,11 @@ it('图像建稿和目录仅读本地，图像比例与分辨率分别发送 siz
   expect(request).not.toHaveBeenCalled()
   const id = 'task/123', url = 'https://example.invalid/result?signature=temporary'
   const result = { id, type: 'image', status: 'completed', progress: 100, results: [url] }
-  request.mockResolvedValueOnce(Response.json({ id, status: 'pending' }))
+  request.mockResolvedValueOnce(Response.json({ id, status: 'pending', progress: 0 }))
     .mockResolvedValueOnce(Response.json({ id, status: 'processing', progress: 35 }))
     .mockResolvedValueOnce(Response.json(result)).mockResolvedValueOnce(Response.json(result))
     .mockResolvedValueOnce(new Response('png', { headers: { 'content-type': 'image/png' } }))
-  await call('confirm', args)
+  expect((await call('confirm', args)).jobs[0].remote?.progress).toBe('0')
   await reopen()
   await call('confirm', args)
   expect(request).toHaveBeenCalledOnce()
@@ -80,6 +80,24 @@ it('图像建稿和目录仅读本地，图像比例与分辨率分别发送 siz
   expect(await readFile(join(dirname(open.entry.file), asset.path), 'utf8')).toBe('png')
   expect(done.jobs[0]).toMatchObject({ outputId: asset.id, status: 'done' })
   expect(JSON.stringify(done)).not.toMatch(/temporary|fixture-secret/)
+})
+
+it('同一任务重复地址只下载一次，不同地址交付相同图片只入库一次', async () => {
+  const { call, request } = await fixture()
+  const url = 'https://example.invalid/result'
+  const task = { id: 'one', type: 'image', status: 'completed', results: [url, url, url + '?copy'] }
+  request.mockResolvedValueOnce(Response.json({ id: task.id }))
+    .mockResolvedValueOnce(Response.json(task)).mockResolvedValueOnce(Response.json(task))
+    .mockResolvedValueOnce(new Response('same')).mockResolvedValueOnce(new Response('same'))
+  const { jobs: [job] } = await call('confirm', { image: picture })
+  const args = { ids: [job.id] }
+  await call('status', args)
+  const done = await call('confirm', args)
+  expect(request.mock.calls.slice(3)).toEqual([[url], [url + '?copy']])
+  const images = done.assets.filter(a => a.jobId === job.id)
+  expect(images).toHaveLength(1)
+  expect(done.jobs[0]).toMatchObject({ status: 'done', outputId: images[0].id, remote: { count: '1' } })
+  expect(done.jobs[0].outputIds).toBeUndefined()
 })
 
 it('Midjourney 参考图进入提示词，多图一次取回、关联同一任务，复制后保留整组', async () => {

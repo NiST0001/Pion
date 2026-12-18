@@ -1,4 +1,5 @@
 //! Appearance editor: drafts and explicit intents only; Root owns preparation and persistence.
+use pion_native_dev::scroll::SmoothViewport;
 use std::sync::Arc;
 use gpui::{App, Context, Div, ElementId, Entity, EntityInputHandler, EventEmitter, Focusable, FontWeight,
     Pixels, Render, RenderImage, Window, div, prelude::*, px, rgb};
@@ -376,7 +377,7 @@ impl Render for WallpaperEditor {
                 }, window, cx))
             .when_some(self.status.as_deref(), |d, status| d.child(panel_style::settings_hint(status, p)));
         if self.embedded { return form.into_any_element(); }
-        div().id("wallpaper-editor").size_full().flex().flex_col().overflow_y_scroll()
+        div().id("wallpaper-editor").size_full().flex().flex_col().smooth_y(window, cx, None)
             .child(panel_style::scroll_body(self.topbar_inset, panel_style::settings_page(p).child(form))).into_any_element()
     }
 }

@@ -1,5 +1,6 @@
 //! Lay out the shared chat pane and the sliding Composer subtree.
 
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -267,7 +268,7 @@ impl MainView {
         let mut request_lift = 0.;
         let requests = interactions.map(|(panel, (id, _))| {
             let popup = clearance.is_some();
-            let mut scroll = div().id(id.clone()).w_full().min_w_0().overflow_x_hidden().overflow_y_scroll().occlude()
+            let mut scroll = div().id(id.clone()).w_full().min_w_0().overflow_x_hidden().smooth_y(window, cx, None).occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation());
             if popup && !cx.reduce_motion() {
                 (scroll, request_lift) = crate::p4_models::panel_style::feedback(scroll, id,

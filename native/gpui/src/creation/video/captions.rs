@@ -1,4 +1,5 @@
 //! Subtitle positions are sequence frames. Keep the editor on its chosen cue while scrubbing.
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 
 fn number(input: &str, minimum: i64) -> Result<i64, String> {
@@ -328,7 +329,7 @@ impl CreationPanel {
                 }).unwrap_or_default()
             });
             content = content.child(div().id(format!("{scope}/list")).flex().flex_col().w(px(290.)).flex_grow(1.)
-                .min_w_0().h(px((cues.len().min(5) * 44 - 4) as f32)).overflow_y_scroll().child(band));
+                .min_w_0().h(px((cues.len().min(5) * 44 - 4) as f32)).smooth_y(window, cx, None).child(band));
         }
         if let Some(cue) = saved {
             // A successful save promotes the draft. Failed saves keep its original inputs.

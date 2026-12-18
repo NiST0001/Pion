@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
@@ -34,8 +34,8 @@ const call = async (op: string, args: Record<string, unknown>, origin = 'window'
   return open.project
 }
 const persisted = () => new CreationProjects(profile).open(open.project.id)
-const saveImage = async (_view: OpenProject, job: { id: string }) => {
-  const path = join(work, 'assets', `${job.id}.png`)
+const saveImage = async (_view: OpenProject, job: { id: string; pendingPng?: string }) => {
+  const path = join(work, job.pendingPng ?? `assets/图像/${job.id}.png`)
   await writeFile(path, 'fixture')
   return path
 }
@@ -47,7 +47,6 @@ beforeEach(async () => {
   projects = new CreationProjects(profile)
   open = await projects.create(root, '短片')
   work = dirname(open.entry.file)
-  await mkdir(join(work, 'assets'))
   codex.mockReset().mockImplementation(saveImage)
   visual.mockReset().mockImplementation(async (_view, job, action) => ({ status: 'submitted',
     remote: { ...job.remote, threadId: 'test', runId: job.id, ...(action === 'status' && { ready: 'true' }) } }))
@@ -119,7 +118,7 @@ it('本地固定实体、请求参数和原件；批量确认逐项收口，重�
   expect(codex.mock.calls[0][1].input.prompt).toContain('银色')
   expect(result.jobs[0]).toMatchObject({ status: 'failed', error: '额度不足' })
   expect(result.jobs[1]).toMatchObject({ status: 'done', outputId: result.assets[1].id })
-  expect(result.assets[1]).toMatchObject({ path: `assets/${second}.png`, jobId: second, width: 120, height: 80, folderId: 'image' })
+  expect(result.assets[1]).toMatchObject({ path: `assets/图像/${second}.png`, jobId: second, width: 120, height: 80, folderId: 'image' })
   const cancelled = await call('cancel', { ids: [first, second, third] })
   expect(cancelled.jobs.map(job => job.id)).toEqual([first, second])
   open = await projects.undo(open.entry.id, cancelled.revision)

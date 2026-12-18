@@ -133,11 +133,14 @@ impl BusinessWorkbench {
         self.sync_creation_input(cx);
     }
 
-    pub(crate) fn creation_progress(&self, value: &serde_json::Value, cx: &mut App) {
-        for panel in &self.creation_dock.panels { panel.update(cx, |pane, cx| pane.render_progress(value, cx)); }
+    pub(crate) fn creation_progress(&self, _value: &serde_json::Value, _cx: &mut App) {
+        #[cfg(feature = "creation")]
+        self.creation.read(_cx).activity.clone().measure(_value, _cx);
     }
 
-    pub(crate) fn creation_changed(&self, id: &str, revision: u64, cx: &mut App) {
+    pub(crate) fn creation_changed(&self, id: &str, revision: u64, _job: &serde_json::Value, cx: &mut App) {
+        #[cfg(feature = "creation")]
+        if _job.is_object() { self.creation.read(cx).activity.clone().job_changed(id, revision, _job, cx); }
         // One open refreshes the project in every pane. Home reads the gallery separately.
         let mut refreshing = false;
         for (page, panel) in self.creation_panes() {

@@ -349,9 +349,9 @@ impl OwnedBlocks {
     }
 
     pub(super) fn render(&self, forced: bool, animate: bool, live: bool, now: f64, receipts: &PaintReceipts,
-        open: Option<&MarkdownLinkAction>, selection: Option<&TranscriptSelection>, row: usize,
+        code_copy: bool, open: Option<&MarkdownLinkAction>, selection: Option<&TranscriptSelection>, row: usize,
     ) -> Div {
-        self.column(&self.blocks, &Render { forced, code_copy: open.is_some(),
+        self.column(&self.blocks, &Render { forced, code_copy,
             paint: Some(Paint { animate, live, now, receipts, open, selection }), order: Cell::new((row as u64) << 32) })
     }
 
@@ -435,11 +435,10 @@ impl OwnedBlocks {
                         .when(render.code_copy, |d| {
                             let button = render.paint.as_ref().and_then(|paint| paint.open.map(|open| {
                                 code_copy_button(inline, open.clone(), render.forced, paint.selection.cloned())
-                            })).unwrap_or_else(|| {
-                                let id = format!("markdown-code-copy-measure-{}-{}", key.0, key.1).into();
-                                code_copy_style(id, render.forced).into_any_element()
-                            });
-                            d.child(div().flex().justify_end().mb_1().child(button))
+                            }));
+                            // History reads temporarily retire actions. Keep the same
+                            // toolbar footprint during measurement and every paint.
+                            d.child(div().flex().justify_end().h(px(COPY_HEIGHT)).flex_shrink_0().mb_1().children(button))
                         })
                         .child(CodeText(body.text_size(px(16.)).line_height(px(24.)))),
                 }.into_any_element()
@@ -466,9 +465,11 @@ impl OwnedBlocks {
     }
 }
 
+const COPY_HEIGHT: f32 = 28.;
+
 fn code_copy_style(id: SharedString, forced: bool) -> Button {
     Button::new(id).child("复制代码")
-        .px_2().h(px(28.)).text_size(px(12.)).line_height(px(18.)).border_0().rounded(px(5.))
+        .px_2().h(px(COPY_HEIGHT)).text_size(px(12.)).line_height(px(18.)).border_0().rounded(px(5.))
         .when(forced, |button| button.border_1().border_color(rgb(0xffffff)))
 }
 

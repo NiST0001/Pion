@@ -26,6 +26,8 @@ mod status;
 mod layout;
 mod run_indicator;
 pub(crate) use run_indicator::RunStyle;
+#[cfg(feature = "creation")]
+pub(crate) use run_indicator::caption::render as run_caption;
 mod input_history;
 pub(crate) use input_history::InputStep;
 use crate::inline_trigger::{self, InlineTrigger};

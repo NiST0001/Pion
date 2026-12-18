@@ -57,7 +57,7 @@ it('按工程清单往返多块原件、各版镜头和实体定义，副本独�
     for (const [i, asset] of result.assets.entries()) {
       expect(asset).not.toHaveProperty('thumbnail')
       expect(asset).not.toHaveProperty('waveform')
-      expect(asset.path).toBe(`assets/${asset.id}.mp4`)
+      expect(asset.path).toBe(`assets/文件夹/镜头/${asset.id}-导出.mp4`)
       expect((await readFile(join(dirname(entry), asset.path))).equals(data[i])).toBe(true)
     }
   }

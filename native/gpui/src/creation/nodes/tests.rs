@@ -11,6 +11,7 @@ struct Faces {
     menu: Cell<Option<Bounds<Pixels>>>,
     choices: RefCell<Vec<Bounds<Pixels>>>,
     under_plate: Cell<bool>,
+    connections: Cell<Option<Bounds<Pixels>>>,
     triggers: RefCell<Vec<Bounds<Pixels>>>,
     buttons: RefCell<Vec<Bounds<Pixels>>>,
     tools: RefCell<Vec<Bounds<Pixels>>>,
@@ -24,11 +25,10 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
         gpui_base::init(cx);
         cx.set_global(Faces::default());
         cx.set_global(style::PanelGlass {
-            regular: |_, _| canvas(|b, _, cx| {
+            regular: |_, _| div().absolute().into_any_element(),
+            selection: |_, _| canvas(|b, _, cx| {
                 if b.size.height == px(34.) { cx.global::<Faces>().tools.borrow_mut().push(b); }
                 if b.size.height == px(28.) { cx.global::<Faces>().under_plate.set(true); }
-            }, |_, _, _, _| ()).absolute().inset_0().size_full().into_any_element(),
-            selection: |_, _| canvas(|b, _, cx| {
                 // Searchable picker triggers share the card material.
                 if b.size.height > px(40.) { cx.global::<Faces>().cards.borrow_mut().push(b); }
             }, |_, _, _, _| ()).absolute().inset_0().size_full().into_any_element(),
@@ -37,6 +37,9 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
                     .absolute().inset_0().size_full().into_any_element(),
                 option: Rc::new(|r, _| canvas(move |b, _, cx| {
                     if r == 20. && b.size.height == px(28.) && b.size.width > px(28.) { cx.global::<Faces>().choices.borrow_mut().push(b); }
+                    if r == 20. && b.size.height == px(34.) && b.size.width > px(180.) {
+                        cx.global::<Faces>().connections.set(Some(b));
+                    }
                     if r == 10. { cx.global::<Faces>().triggers.borrow_mut().push(b); }
                     if r == 19. { cx.global::<Faces>().buttons.borrow_mut().push(b); }
                     if r == 15. { cx.global::<Faces>().canvases.borrow_mut().push(b); }
@@ -80,6 +83,7 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
                 cx.global::<Faces>().editor.set(None);
                 cx.global::<Faces>().menu.set(None);
                 cx.global::<Faces>().choices.borrow_mut().clear();
+                cx.global::<Faces>().connections.set(None);
                 cx.global::<Faces>().triggers.borrow_mut().clear();
                 cx.global::<Faces>().under_plate.set(false);
                 cx.global::<Faces>().cards.borrow_mut().clear();
@@ -190,7 +194,15 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             let choices = cx.global::<Faces>().choices.take();
             assert_eq!(choices.len(), 4, "{choices:?}");
             assert!(!cx.global::<Faces>().under_plate.get());
+            assert_eq!(cx.global::<Faces>().triggers.borrow().len(), 2, "service and model");
+            let toggle = cx.global::<Faces>().connections.get().unwrap().center();
+            drag(toggle, toggle, false, cx);
+            draw(cx);
             assert_eq!(cx.global::<Faces>().triggers.borrow().len(), 4, "service, model, connections and output");
+            drag(toggle, toggle, false, cx);
+            draw(cx);
+            assert_eq!(cx.global::<Faces>().triggers.borrow().len(), 2);
+            assert!(requests.borrow().is_empty());
             let draft = choices[3].center();
             assert!(popup.contains(&draft));
             drag(draft, draft, false, cx);

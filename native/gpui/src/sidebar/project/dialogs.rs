@@ -1,5 +1,6 @@
 //! Secondary dialogs in the workspace surface. The focus handle is also the
 //! incarnation token for every listener created during that opening.
+use pion_native_dev::scroll::SmoothViewport;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, EntityInputHandler, FocusHandle,
     KeyDownEvent, MouseButton, Pixels, Point, Role, SharedString, Subscription, Window, div,
@@ -142,7 +143,7 @@ impl SidebarView {
             this.close_project_dialog(window, cx, true);
         }).track_focus(&modal.close).child("关闭");
         let body = match modal.archive.as_ref() {
-            Some(archive) => self.archive_body(modal, archive, cx),
+            Some(archive) => self.archive_body(modal, archive, window, cx),
             None => div().child("静态本地目录 · 仅供浏览")
                 .child(note("技能：旅行记录（样本）"))
                 .child(note("工具：读取、搜索（样本）")),
@@ -224,8 +225,8 @@ impl SidebarView {
             }))
     }
 
-    fn archive_body(&self, modal: &ProjectDialog, archive: &Archive, cx: &mut Context<Self>) -> Div {
-        let mut rows = div().id("project-archive-rows").min_h(px(0.)).overflow_y_scroll().flex().flex_col();
+    fn archive_body(&self, modal: &ProjectDialog, archive: &Archive, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let mut rows = div().id("project-archive-rows").min_h(px(0.)).smooth_y(window, cx, None).flex().flex_col();
         let mut visible = false;
         for session in self.tree.sessions().into_iter().filter(|s| archived_match(&self.tree, &s.key, &archive.query)) {
             let SessionKey::Local { cwd, path } = &session.key else { continue; };

@@ -1,5 +1,6 @@
 //! Retained local Git review. Confirmed writes reuse host GitService through
 //! BusinessRequest; no filesystem/shell/SDK or constructor-side requests.
+use crate::scroll::SmoothViewport;
 use crate::{
     agent_wire::Response,
     activation::primary_activation,
@@ -160,7 +161,7 @@ pub struct GitPanel {
     generation: u64,
     pending: Option<BusinessRequest>,
     dock: Option<(bool, bool)>,
-    history_scroll: gpui::ScrollHandle,
+    history_scroll: crate::scroll::SmoothScrollHandle,
     history_stale: bool,
     history_notice: Option<&'static str>,
     worktree_source: Option<Source>,
@@ -202,7 +203,7 @@ impl GitPanel {
             generation: 0,
             pending: None,
             dock: None,
-            history_scroll: gpui::ScrollHandle::default(),
+            history_scroll: Default::default(),
             history_stale: false,
             history_notice: None,
             worktree_source: None,
@@ -738,8 +739,7 @@ impl Render for GitPanel {
         let mut body = div()
             .id(if locked { "p4-git-confirm-scroll" } else { "p4-git-scroll" })
             .relative().flex().flex_col().gap(px(9.)).size_full().min_h_0().min_w_0()
-            .overflow_y_scroll().p(px(12.)).text_size(px(13.)).line_height(px(20.))
-            .when(!locked, |d| d.track_scroll(&self.review.scroll))
+            .smooth_y(window, cx, (!locked).then_some(&self.review.scroll)).p(px(12.)).text_size(px(13.)).line_height(px(20.))
             .text_color(review::review_ink(self.palette, false))
             .role(gpui::Role::Region).aria_label("Git 审查");
         if self.selected_root().is_none() {
@@ -774,7 +774,7 @@ impl Render for GitPanel {
                     d.child("丢弃将覆盖所选未暂存内容；普通未跟踪文件将直接删除。")
                 })
                 .child("本地 Git 配置（如 filters、hooks、签名程序）可能执行外部程序。")
-                .when(args["strategy"] == "content", |d| d.child(self.frozen_conflict_content(args)))
+                .when(args["strategy"] == "content", |d| d.child(self.frozen_conflict_content(args, window, cx)))
                 .child(review::actions()
                     .child(self.review_cancel("取消", window, cx))
                     .child(self.review_button("git-confirm-write", if operation == "abortOperation" {
@@ -814,7 +814,7 @@ impl Render for GitPanel {
         if let Some(receipt) = &self.effect_receipt {
             body = body.child(div().flex_none().child(receipt.clone()));
         }
-        if let Some(draft) = self.pending_conflict_draft(cx) { body = body.child(draft); }
+        if let Some(draft) = self.pending_conflict_draft(window, cx) { body = body.child(draft); }
         let can_create = !self.worktrees.is_empty() && self.worktree_writes;
         let creator = self.review.creating_branch.then(|| {
             review::stack().child(panel_style::input(&self.branch, self.palette, cx)).child(self.review_button(

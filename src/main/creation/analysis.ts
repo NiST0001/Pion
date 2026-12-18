@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { OpenProject } from '../../shared/creation'
 import { CommandRunner } from '../command-runner'
+import { reportItem, type ItemProgress } from './assets'
 import { renderPreview, renderSequence } from './render'
 
 const runner = new CommandRunner()
@@ -81,7 +82,7 @@ function tracker(width: number, height: number, region: Region) {
 
 /** frame: sequence frame. Optional region: sequence pixels, top-left origin; end: exclusive.
  * Motion is relative to the first box, in sequence pixels. No edit or media path leaves this read. */
-export async function analyzeFrames(open: OpenProject, args: Record<string, unknown>) {
+export async function analyzeFrames(open: OpenProject, args: Record<string, unknown>, progress?: ItemProgress) {
   const sequence = open.project.sequences.find(s => s.id === args.sequenceId)
   if (!sequence) throw new Error('请选择视频')
   const { width, height, id: sequenceId } = sequence
@@ -132,6 +133,7 @@ export async function analyzeFrames(open: OpenProject, args: Record<string, unkn
     try {
       await renderSequence({ ...open, project: { ...open.project, sequences } }, sequenceId, movie, { start: frame, end })
       await decode(movie, w, h, end - frame, (rgb, i) => {
+        reportItem(progress, i, end - frame)
         const point = match(rgb, i)
         motion.push({ frame: frame + i, x: Math.round(point.x * width / w), y: Math.round(point.y * height / h), error: point.error })
       })

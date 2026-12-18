@@ -1,4 +1,5 @@
 //! Shared searchable destinations for project transfers and links within the library.
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use gpui::Focusable;
 
@@ -14,24 +15,14 @@ struct Target {
 }
 
 fn link_targets(data: &Value, selection: &Value, query: &str) -> Vec<Target> {
-    let mut counts = BTreeMap::<_, (usize, usize)>::new();
-    let mut count = 0;
-    let mut images = true;
-    for asset in rows(&data["project"]["assets"]).iter().filter(|a| selection[label(&a["id"])] == true) {
-        count += 1;
-        images &= asset["kind"] == "image";
-        counts.entry(primary_folder(asset)).or_default().0 += 1;
-        for link in rows(&asset["links"]) {
-            counts.entry(label(link).to_owned()).or_default().1 += 1;
-        }
-    }
+    let counts = folder_counts(rows(&data["project"]["assets"]).iter().filter(|a| selection[studio::id(a)] == true));
     let mut targets = Vec::new();
     for (id, name) in folder_titles(data) {
         if !name.to_lowercase().contains(query) && !id.to_lowercase().contains(query) { continue; }
-        let (originals, linked) = counts.get(id).copied().unwrap_or_default();
-        let missing = count - originals - linked;
+        let (originals, linked) = counts.entries.get(id).copied().unwrap_or_default();
+        let missing = counts.total - originals - linked;
         let mut add = |field, detail| targets.push(Target { id: id.to_owned(), name: name.clone(), detail, field });
-        if missing > 0 && (id != IMAGE_FOLDER || images) { add("link", format!("链接到这里 · {missing} 项")); }
+        if missing > 0 && (id != IMAGE_FOLDER || counts.images == counts.total) { add("link", format!("链接到这里 · {missing} 项")); }
         if linked > 0 { add("unlink", format!("移除链接 · {linked} 项")); }
     }
     targets
@@ -181,7 +172,7 @@ impl CreationPanel {
                 }).unwrap_or_default()
             });
             body = body.child(div().id(format!("transfer-list-{query}")).w_full().h(height).flex().flex_col()
-                .overflow_y_scroll().child(choices));
+                .smooth_y(window, cx, None).child(choices));
         }
         motion::popup(body, anchor, p, window, cx)
     }

@@ -116,6 +116,9 @@ impl Vt {
         self.term.selection = None;
         self.term.scroll_display(Scroll::Bottom);
     }
+    pub fn scroll_range(&self) -> (f32, f32) {
+        (self.term.grid().display_offset() as f32, self.term.grid().history_size() as f32)
+    }
     pub fn scroll(&mut self, lines: i32) { self.term.scroll_display(Scroll::Delta(lines)); }
     pub fn select(&mut self, (point, side): (Point<usize>, Side), clicks: Option<usize>) {
         let point = viewport_to_point(self.term.grid().display_offset(), point);

@@ -582,7 +582,7 @@ fn assistant_bubble_fits_markdown_and_wraps_at_the_measured_pane() {
                 let assistant = |index, source: &str| {
                     let mut markdown = OwnedBlocks::default();
                     markdown.update(source);
-                    let body = markdown.render(false, false, false, 0., &receipts, None, None, 0);
+                    let body = markdown.render(false, false, false, 0., &receipts, false, None, None, 0);
                     message_body(index, MessageBodyRole::Assistant, body, &frame, false, self.1)
                 };
                 div().id(("bubble-test-pane", width as usize)).w(px(width)).flex_none().overflow_hidden().child(history_rail::transcript_column(

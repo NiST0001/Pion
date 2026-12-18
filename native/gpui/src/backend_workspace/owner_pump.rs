@@ -118,7 +118,7 @@ impl Workspace {
             // Process every retirement even if the descriptor would return
             // to the same value later in this batch, before the next paint.
             changed |= self.recheck_auth_text(cx);
-            self.model_owner_event(&event, model_visible);
+            self.model_owner_event(&event);
             for (intent, displayed, outcome) in self.slash_owner_event(&event, history_input_allowed, content, window, cx) {
                 self.finish_command(intent, displayed, outcome, content, window, cx);
             }
@@ -315,7 +315,7 @@ impl Workspace {
         // Exact slash parameters still need the shown input path before adopting a choice.
         let exact_input = self.model_command.is_some() && model_visible && history_input_allowed
             && !content.update(cx, |view, cx| view.navigation_blocked(window, cx, false));
-        if !(model_visible && self.parked_model_selection().is_some()) {
+        if self.parked_model_selection().is_none() {
             changed |= self.advance_models(model_visible, exact_input);
         }
         if let Some(selection) = self.model_command.as_ref().map(|intent| intent.selection.clone())

@@ -889,7 +889,7 @@ fn preload_rollback_restores_the_reachable_offset_after_viewport_growth() {
     let mut preload = HistoryPreload { heights: vec![(2, px(0.))], merge: None, generation: 0,
         gesture: state.gesture, selection: state.selection, following: false, viewport: old_viewport, clip: old_viewport,
         offset, max_y: history_scroll_max(ms.extent(), old_viewport.size.height), window_size: size(px(800.), px(600.)),
-        clearance: px(0.), top_inset: px(0.), copy_code: false };
+        clearance: px(0.), top_inset: px(0.) };
     ms.adopt_preload(&mut preload.heights);
     let admitted_height = ms.extent();
     assert_eq!(preload.max_y, px(1000.));
@@ -1388,6 +1388,66 @@ fn returning_routes_keep_the_tail_or_the_first_visible_sdk_row_on_the_first_fram
                         state.measured = Some(HistoryGeometry { ready: true, gesture: state.gesture, viewport: handle.bounds(),
                             offset: handle.offset(), max_y: handle.max_offset().y, top: Some(("a-6".into(), px(-8.))),
                             bottom: None, reading: None, merge_rows: vec![] });
+                    }
+                }
+            }, |_, _, _, _| {}).size_full()
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.open_window(Default::default(), |_, cx| cx.new(|_| Probe)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn code_blocks_preserve_toolbar_height_first_tail_and_upward_scroll() {
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            canvas(|_, window, cx| {
+                let viewport = rect(0., 0., 600., 480.);
+                let clearance = px(120.);
+                for first in [true, false] {
+                    let mut history = fixture((0..12).map(|i| BackendRow {
+                        text: if i == 6 { format!("```text\n{}```\n\n```\nend\n```", "test line\n".repeat(60)) }
+                            else { format!("Message {i}") },
+                        ..row(i, i != 6, Some(i.to_string()))
+                    }).collect::<Vec<_>>().into());
+                    history.row_actions = true;
+                    history.top_inset = px(91.);
+                    let clip = history_reading_clip(viewport, viewport, history.top_inset, clearance);
+                    let mut ms = measured_window(&history, window, cx);
+                    let inert = history.measure_row(6, ms.width, None, window, cx);
+                    history.links = Some(Rc::new(crate::chat_view::MarkdownLinkScope { epoch: 1,
+                        selection: crate::backend_chat::Selection { route: "a".into(), revision: 1,
+                            target: pion_native_dev::conversation_state::ConversationTarget::new_session("/w".into()) },
+                        history_revision: None, branch_leaf: None }));
+                    let active = history.render_row(6, false, None, window, cx).layout_as_root(size(
+                        gpui::AvailableSpace::Definite(ms.width), gpui::AvailableSpace::MinContent), window, cx);
+                    assert_eq!(inert, active.height);
+                    assert!(inert > viewport.size.height);
+                    history.scroll.showed_rows.set(!first);
+                    history.viewport.borrow_mut().synthetic_layout = true;
+                    if !first {
+                        history.viewport.borrow_mut().direction = Some(HistoryEdge::Top);
+                        ms.set_measured(7, history.measure_row(7, ms.width, None, window, cx));
+                    }
+                    let offset = point(px(0.), if first { px(0.) } else { px(35.) - ms.tops()[7] });
+                    let admitted = history.occupied_height(ms.extent(), clearance);
+                    *history.scroll.measurements.borrow_mut() = ms;
+                    history.scroll.handle.set_offset(offset);
+                    window.with_absolute_element_offset(offset, |window| {
+                        let snapped = window.pixel_snap_point(offset);
+                        let bounds = Bounds::new(snapped, size(viewport.size.width, admitted));
+                        history.prepaint_rows(bounds, snapped, viewport, viewport, clip, clearance, offset, window, cx)
+                    });
+                    let mut ms = history.scroll.measurements.borrow_mut();
+                    let y = history.scroll.handle.offset().y;
+                    if first {
+                        assert_eq!(y + history.occupied_height(ms.extent(), clearance), viewport.size.height);
+                    } else {
+                        assert_eq!(y + ms.tops()[7], px(35.));
                     }
                 }
             }, |_, _, _, _| {}).size_full()

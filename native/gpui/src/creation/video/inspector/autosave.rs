@@ -184,20 +184,20 @@ impl CreationPanel {
         }
         let editing = self.video.save.pending.contains(&target) || self.composing_property();
         self.with_property_target(&mut target, |this| {
-            if ai(t) && let Some(lane) = owner(seq, id(t)) { this.rebase_properties(lane, editing, cx); }
-            this.rebase_properties(t, editing, cx);
+            if ai(t) && let Some(lane) = owner(seq, id(t)) { this.rebase_properties(lane, fps(seq), editing, cx); }
+            this.rebase_properties(t, fps(seq), editing, cx);
             for group in ["shots", "frames", "cues", "clips"] {
-                for item in rows(&t[group]) { this.rebase_properties(item, editing, cx); }
+                for item in rows(&t[group]) { this.rebase_properties(item, fps(seq), editing, cx); }
             }
         });
     }
 
     // Advance the baseline, not the input entity. A newer keystroke or an IME
     // composition belongs to the next write. A snapped frame count can rebind.
-    fn rebase_properties(&mut self, item: &Value, editing: bool, cx: &App) {
+    fn rebase_properties(&mut self, item: &Value, rate: f64, editing: bool, cx: &App) {
         let prefix = self.prop_prefix(item);
         for (key, original) in self.video.originals.range_mut(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)) {
-            let next = Self::prop_text(item, &key[prefix.len()..]);
+            let next = Self::prop_text(item, &key[prefix.len()..], rate);
             if *original == next { continue; }
             let same = self.fields.get(key).is_some_and(|f| f.read(cx).value().as_ref() == next)
                 || self.bodies.get(key).is_some_and(|f| f.read(cx).value().as_ref() == next);

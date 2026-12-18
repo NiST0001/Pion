@@ -1,5 +1,6 @@
 //! Chat-local completion. The existing Textarea owns the document, IME and history.
 
+use pion_native_dev::scroll::SmoothViewport;
 use std::ops::Range;
 
 use gpui::{Div, KeyDownEvent, MouseButton, Point, Rgba, ScrollHandle};
@@ -432,7 +433,7 @@ impl MainView {
         let ink = rgb(if forced { 0xffffff } else { 0xf1e9df });
         let soft = rgb(if forced { 0xffffff } else { 0xc6baac });
         let panel = div().id("slash-list").relative().w_full().min_w_0().min_h(px(0.)).flex_1()
-            .overflow_y_scroll().track_scroll(&scroll).text_color(ink)
+            .text_color(ink)
                 .when(rows.is_empty(), |list| list.child(
                     div().px(px(14.)).h(px(CompletionDetail::ROW_HEIGHT)).flex_none().flex().items_center().text_size(px(14.))
                         .text_color(soft).child(empty)))
@@ -510,7 +511,7 @@ impl MainView {
                                 .child(if source == "pion" { "Oneiron" } else { "内置" })))
                         .child(div().truncate().text_size(px(12.)).line_height(px(15.)).text_color(soft).child(description))
                         .map(crate::p4_models::panel_style::Projected)
-                }));
+                })).smooth_y(window, cx, Some(&scroll));
         // Measure the viewport from outside its translated scroll content,
         // inside the status drawer's animated clip.
         let panel = div().relative().flex().w_full().min_w_0().flex_1().min_h(px(0.))

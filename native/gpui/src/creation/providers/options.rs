@@ -166,6 +166,9 @@ impl CreationPanel {
             controls = controls.gap_1().child(chips)
                 .children(motion::drawer("node-option-values", details, self.palette, window, cx));
         }
+        if self.page == CreationPage::Images && groups(spec, false).next().is_some() {
+            return self.section("image-options", "生成参数", true, controls, window, cx);
+        }
         controls
     }
 }

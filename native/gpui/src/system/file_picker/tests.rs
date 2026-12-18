@@ -287,6 +287,16 @@ fn browser_clicks_keys_and_close_return_to_the_request_owner() {
             let (single, view) = start!(Mode::File);
             key!("ctrl-h");
             assert_eq!(cx.update(|cx| view.read(cx).dir.len()), 6);
+            let crumbs = cx.update(|cx| view.read(cx).views.crumbs.bounds());
+            step!(|window, cx| click_at(crumbs, 0, 2, Modifiers::default(), window, cx));
+            draw!();
+            step!(|window: &mut Window, cx: &mut gpui::App| {
+                assert!(view.read(cx).address.focus_handle(cx).is_focused(window));
+            });
+            key!("escape");
+            step!(|window: &mut Window, cx: &mut gpui::App| {
+                assert!(view.read(cx).list.is_focused(window));
+            });
             key!("ctrl-l");
             type_path!(view, "missing");
             key!("enter");

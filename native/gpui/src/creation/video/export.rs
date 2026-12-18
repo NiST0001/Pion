@@ -52,14 +52,6 @@ impl CreationPanel {
             }
             this.send("render", args, cx);
         })));
-        let progress = &self.data["renderProgress"];
-        if let (Some(frame), Some(total)) = (progress["frame"].as_u64(), progress["total"].as_u64().filter(|&n| n > 0)) {
-            let label = format!("导出 {}% · {frame} / {total} 帧", frame * 100 / total);
-            let meter = style::slider_track(self.palette, Some(frame as f32 / total as f32), rgb(self.palette.slider_colors().fill))
-                .id("video-export-progress").flex_1().min_w_0().h(px(7.)).overflow_hidden().role(gpui::Role::ProgressIndicator)
-                .aria_label(label.clone()).aria_min_numeric_value(0.).aria_max_numeric_value(total as f64).aria_numeric_value(frame as f64);
-            body = body.child(div().w_full().flex().items_center().gap_2().child(label).child(meter));
-        }
         body
     }
 }

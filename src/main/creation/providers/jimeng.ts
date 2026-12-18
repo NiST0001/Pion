@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import type { CreationGuard, GenerationJob, OpenProject, VisualModelSpec } from '../../../shared/creation'
 import { CommandRunner } from '../../command-runner'
-import { downloadDirectory, mapRequest, type Mapping, type Result, type VisualKind } from './mapping'
+import { downloadDirectory, mapRequest, reportPercent, type Mapping, type Result, type VisualKind } from './mapping'
 
 const binary = 'jimeng-novel'
 const visual = { model: '--model', prompt: '--prompt', ratio: '--ratio', resolution: '--resolution' }
@@ -33,7 +33,7 @@ interface Receipt {
   status: string; error?: { code?: string }; context?: { teamId?: string | number }
   data?: Partial<Model> & {
     version?: string; models?: Model[]
-    thread_id?: string; run_id?: string; submissionStatus?: string; status?: string; completed?: boolean
+    thread_id?: string; run_id?: string; submissionStatus?: string; status?: string; completed?: boolean; progress?: number | string
   }
 }
 
@@ -162,6 +162,7 @@ export async function runJimeng(open: OpenProject, job: GenerationJob, action: '
       if (!data.thread_id || !data.run_id) throw new Error('即梦未返回完整任务编号，请核对账号记录')
       remote.threadId = String(data.thread_id)
       remote.runId = String(data.run_id)
+      reportPercent(remote, data.progress)
       if (context?.teamId != null) remote.teamId = String(context.teamId)
       return { status: 'submitted', remote }
     }
@@ -174,6 +175,7 @@ export async function runJimeng(open: OpenProject, job: GenerationJob, action: '
       throw new Error('即梦回执与原任务编号不符')
     }
     if (['failed', 'error', 'cancelled', 'canceled'].includes(data.status ?? '')) return { status: 'failed', error: '即梦任务失败或已取消' }
+    reportPercent(remote, data.progress)
     const completed = data.completed ?? ['success', 'completed', 'succeeded'].includes(data.status ?? '')
     if (!completed) return { status, remote }
     remote.ready = 'true'

@@ -59,6 +59,10 @@ export interface BotRun {
   ended?: number
   status: 'running' | 'completed' | 'failed' | 'aborted' | 'disconnected'
   tokens?: number
+  usage?: { input: number; output: number; cacheRead: number; cacheWrite: number }
+  tools?: { at: number; label: string }[]
+  task?: string
+  output?: string
   error?: string
 }
 export type BotOperation =
@@ -70,5 +74,5 @@ export type BotOperation =
   | { action: 'retain'; entries: BotTurnEntry[] }
   | { action: 'daily' }
   | { action: 'pauseDaily' }
-  | { action: 'commit'; changes: MemoryChange[] }
+  | { action: 'commit'; changes: MemoryChange[]; sources?: Pick<Fact, 'id' | 'revision'>[] }
 export type BotChannel = (operation: BotOperation) => Promise<unknown>

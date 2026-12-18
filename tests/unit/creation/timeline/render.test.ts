@@ -142,7 +142,7 @@ local('分数帧率序列区间降帧保入点、独立静音段和最短一帧�
   expect(await pixels(single)).toHaveLength(1)
 })
 
-it('仅订阅导出时启用进度，跨块读帧并保留末帧后的封装错误', async () => {
+it('仅订阅时启用渲染进度，跨块读帧并保留末帧后的封装错误', async () => {
   const open = project([{ id: 'ai', name: '', kind: 'aiVideo', start: 0, duration: 10, clips: [] }], {})
   const progress = vi.fn()
   const run = vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (_id, _spec, emit) => {
@@ -263,8 +263,11 @@ it.runIf(hasMediaTools)('监视器按原帧率播放带效果、字幕和混音�
   ], { 'still.png': 'image', 'voice.wav': 'audio' }, 30000, 1001)
   const sequence = open.project.sequences[0]
   sequence.captions = [{ id: 'title', start: 1, duration: 1, text: 'M', size: 16 }]
-  const play = () => renderPlayback(open, 's')
+  const progress = vi.fn()
+  const play = () => renderPlayback(open, 's', progress)
   const [first, same] = await Promise.all([play(), play()])
+  expect(progress).toHaveBeenNthCalledWith(1, 0, 10)
+  expect(progress).toHaveBeenLastCalledWith(10, 10)
   expect(first.hasAudio).toBe(true)
   expect(dirname(first.file)).toBe(join(root, 'Cache', 'Monitor'))
   expect(first.file).toMatch(/\.mp4$/)

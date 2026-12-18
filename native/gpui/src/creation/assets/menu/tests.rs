@@ -8,6 +8,7 @@ use std::cell::RefCell;
 struct Faces {
     menu: Cell<Option<Bounds<Pixels>>>,
     buttons: RefCell<Vec<Bounds<Pixels>>>,
+    folders: RefCell<Vec<Bounds<Pixels>>>,
 }
 impl gpui::Global for Faces {}
 
@@ -27,7 +28,13 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         cx.set_global(style::PanelGlass {
             regular: |_, _| div().absolute().into_any_element(),
             // Force a tilted card even on the inactive headless platform.
-            selection: |radius, _| content_glass::selection_card(radius, 1., false).into_any_element(),
+            // Only collect asset faces; toolbar buttons share their Frost material.
+            selection: |radius, _| if radius == 15. {
+                content_glass::selection_card(radius, 1., false).into_any_element()
+            } else if radius == 12. {
+                canvas(|b, _, cx| cx.global::<Faces>().folders.borrow_mut().push(b), |_, _, _, _| ())
+                    .absolute().inset_0().size_full().into_any_element()
+            } else { div().absolute().into_any_element() },
             picker: |_, _, _| Some(style::PickerGlass {
                 plate: div().absolute().into_any_element(),
                 option: Rc::new(|_, _| canvas(|b, _, cx| cx.global::<Faces>().buttons.borrow_mut().push(b), |_, _, _, _| ())
@@ -51,7 +58,7 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
                 p.data = json!({"assetFolders":[{"id":"image","name":"图像"},{"id":"video:a","name":"视频/海"}],
                     "project":{"id":"p","name":"海","revision":3,"assets":[
                     {"id":"sky","name":"天空.png","kind":"image","path":"assets/a.png"},
-                    {"id":"sea","name":"海浪.01.png","kind":"image","path":"assets/b.png"},
+                    {"id":"sea","name":"旧显示名","kind":"image","path":"assets/海浪.01.png"},
                     {"id":"music","name":"主题曲","kind":"audio","path":"assets/c.wav"}
                 ]}});
                 p.data["project"]["assets"].as_array_mut().unwrap().extend((0..16)
@@ -80,6 +87,7 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         let draw = |cx: &mut App| win.update(cx, |_, window, cx| {
             let faces = cx.global::<Faces>();
             faces.buttons.borrow_mut().clear();
+            faces.folders.borrow_mut().clear();
             faces.menu.set(None);
             window.refresh();
             window.draw(cx).clear(cx);
@@ -241,18 +249,19 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         key("enter", cx);
         let mut project = panel.read(cx).data["project"].clone();
         project["revision"] = json!(4);
-        project["assets"][1]["name"] = json!("海面");
+        project["assets"][1]["name"] = json!("海面.png");
+        project["assets"][1]["path"] = json!("assets/海面.png");
         finish("assets.update", json!({"projectId":"p","revision":3,"ids":["sea"],"name":"海面"}), json!({"project":project}), cx);
         assert!(panel.read(cx).asset_menu.is_none());
         assert_eq!(panel.read(cx).selected_assets(), ["sky", "sea"]);
 
-        choose(menu(1, cx), -3, cx);
+        choose(menu(1, cx), -4, cx);
         type_text("水面，近景、 夕阳 ", cx);
         draw(cx);
         let save = cx.global::<Faces>().buttons.borrow().last().unwrap().center();
         click(MouseButton::Left, save, cx);
         finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sky","sea"],"tags":["水面","近景","夕阳"]}), json!({}), cx);
-        choose(menu(0, cx), -4, cx);
+        choose(menu(0, cx), -5, cx);
         type_text("海边", cx);
         key("enter", cx);
         finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sky","sea"],"folder":"海边"}), json!({"error":"保存失败"}), cx);
@@ -261,7 +270,7 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         click(MouseButton::Left, point(px(2.), px(2.)), cx);
         assert!(panel.read(cx).asset_menu.is_none());
         for field in ["link", "unlink"] {
-            choose(menu(1, cx), -5, cx);
+            choose(menu(1, cx), -6, cx);
             assert_eq!(panel.read(cx).form["creation-transfer"]["links"], true);
             let at = cx.global::<Faces>().buttons.borrow()[0].center();
             click(MouseButton::Left, at, cx);
@@ -272,29 +281,46 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
                 json!({"project":project}), cx);
             assert_eq!(panel.read(cx).selected_assets(), ["sky", "sea"]);
         }
-        choose(menu(1, cx), -1, cx);
+        choose(menu(1, cx), -2, cx);
         assert_eq!(panel.read(cx).form["creation-transfer"]["args"], json!({"assetIds":["sky","sea"]}));
         key("escape", cx);
-        choose(menu(2, cx), -2, cx);
+        choose(menu(2, cx), -3, cx);
         finish("previews.rebuild", json!({"projectId":"p","revision":4,"ids":["music"]}), json!({}), cx);
         choose(menu(2, cx), 3, cx);
         type_text("/音乐/配乐.wav", cx);
         key("enter", cx);
         finish("assets.relink", json!({"projectId":"p","revision":4,"id":"music","path":"/音乐/配乐.wav"}), json!({}), cx);
-        choose(menu(0, cx), 2, cx);
+        choose(menu(0, cx), 1, cx);
         assert_eq!(panel.read(cx).form["assetReference"], "sky");
         assert_eq!(panel.read(cx).form["assetPanel"], "references");
-        choose(menu(1, cx), 1, cx);
-        project["assets"][1]["links"] = json!(["image"]);
-        finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sea"],"link":"image"}), json!({"project":project}), cx);
-        assert_eq!(panel.read(cx).page(), CreationPage::Images);
-        assert_eq!(panel.read(cx).selected, "sea");
+        assert!(requests.borrow().is_empty());
 
         panel.update(cx, |p, cx| {
             p.switch_page(CreationPage::Assets, "", None);
             p.data["project"]["assets"][2]["folderId"] = json!("video:a");
             p.form["assetIds"] = json!({"sky":true,"sea":true});
             p.scroll.set_offset(Default::default());
+            cx.notify();
+        });
+        draw(cx);
+        let video = cx.global::<Faces>().folders.borrow()[1].center();
+        panel.update(cx, |p, _| {
+            p.data["project"]["assets"][0]["links"] = json!(["video:a"]);
+            p.form["assetKind"] = json!("video");
+        });
+        click(MouseButton::Left, video, cx);
+        draw(cx);
+        assert_eq!(panel.read(cx).form["assetGroup"], "video:");
+        let project_folder = cx.global::<Faces>().folders.borrow()[0].center();
+        click(MouseButton::Left, project_folder, cx);
+        draw(cx);
+        assert_eq!(panel.read(cx).asset_folder().as_deref(), Some("video:a"));
+        assert_eq!(panel.read(cx).page_assets().map(|(i, _)| i).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(panel.read(cx).asset_grid.measured.unwrap().1, 2);
+        panel.update(cx, |p, cx| {
+            p.visit_asset_folder("");
+            p.data["project"]["assets"][0]["links"] = json!([]);
+            p.form["assetIds"] = json!({"sky":true,"sea":true});
             cx.notify();
         });
         draw(cx);
@@ -313,6 +339,15 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         }).unwrap();
         finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sky","sea"],"link":"video:a"}), json!({}), cx);
 
+        choose(menu(1, cx), -1, cx);
+        assert!(requests.borrow().is_empty());
+        let confirmation = cx.global::<Faces>().menu.get().unwrap();
+        choose(confirmation, -1, cx);
+        finish("assets.delete", json!({"projectId":"p","revision":4,"ids":["sky","sea"]}), json!({"project":{
+            "id":"p","revision":5,"assets":[],"deletedAssets":[{"id":"sky","name":"天空.png"}],
+            "entities":[{"id":"hero","name":"主角","coverId":"sky"}]
+        }}), cx);
+        assert!(label(&panel.read(cx).data["missingMedia"]).contains("天空.png"));
         // The hit area extends to the bottom of an empty library, even before any grid rows exist.
         panel.update(cx, |p, _| {
             p.switch_page(CreationPage::Assets, "", None);
@@ -325,8 +360,8 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         assert!(requests.borrow().is_empty());
         type_text("  远景  ", cx);
         key("enter", cx);
-        finish("assets.createFolder", json!({"projectId":"p","revision":4,"name":"远景"}), json!({
-            "project":{"id":"p","name":"海","revision":5,"assets":[],"libraryFolders":["远景"]},
+        finish("assets.createFolder", json!({"projectId":"p","revision":5,"name":"远景"}), json!({
+            "project":{"id":"p","name":"海","revision":6,"assets":[],"libraryFolders":["远景"]},
             "assetFolders":[{"id":"folder:远景","name":"远景"}]
         }), cx);
         assert!(panel.read(cx).asset_menu.is_none());

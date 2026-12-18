@@ -143,7 +143,7 @@ it.runIf(hasMediaTools)('会话、智能体和人工接力剪辑：源帧 9、�
   expect(captured.sequences[0].tracks[2].generations?.[0].frames).toMatchObject([{ at: 4, assetId: still.id }])
   const board = compileTrack(view.project, sequenceId, 'board')
   expect(board.assetIds).toEqual([still.id])
-  expect(board.prompt).toContain('镜头 2 [0.4s–0.8s]：车门打开')
+  expect(board.prompt).toContain('镜头 2 [0s–1s]：车门打开')
   expect(compileTrack(view.project, sequenceId, 'lines')).toMatchObject({ mode: 'tts', voice: '广播', prompt: '请上车。',
     cueSheet: expect.stringContaining('台词 [0.4s–0.7s]：请上车。；语速：慢') })
   expect(view.project.jobs).toEqual([])
@@ -227,7 +227,7 @@ it.runIf(hasMediaTools)('智能体排三镜六帧及三条音轨，人工改第�
   expect(review.jobs.map(j => j.status)).toEqual(['draft', 'draft', 'draft', 'draft'])
   expect(video.assetIds).toEqual(ids.filter((_, i) => i !== 3))
   expect(video.prompt).toContain('镜头 2 [4s–10s]：在桥上回头')
-  expect(video.prompt).toContain('关键帧 [6.2s]：参考图 3')
+  expect(video.prompt).toContain('关键帧 [6s]：参考图 3')
   expect(video.prompt).toContain('关键帧 [8s]：运镜：跟随')
   expect(voice).toMatchObject({ prompt: '到了。', voice: '低语', cueSheet: expect.stringContaining('台词 [6.2s]') })
   expect(fx.prompt).toContain('音效 [6.2s]：脚步；强度：轻')

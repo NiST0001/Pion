@@ -1,5 +1,5 @@
 //! The same measured resize grip hosts animated type or the original pixel strip.
-mod caption;
+pub(super) mod caption;
 use super::*;
 use crate::{backend_chat::RunPhase, backend_interactions::InteractionKind, chat_view::SessionControls};
 use crate::controls::ember::Pixel;

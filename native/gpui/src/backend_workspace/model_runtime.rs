@@ -27,17 +27,22 @@ impl Workspace {
 
     pub(super) fn observe_model_visibility(&mut self, visible: bool) {
         // Temporary input overlays and focus loss leave the picker visible.
-        if !visible { self.retire_model_display(); }
+        if !visible && self.model_scope.is_some() {
+            self.models.close_picker();
+            self.model_scope = None;
+            self.model_command = None;
+            self.dirty = true;
+        }
     }
 
-    pub(super) fn observe_models(&mut self, visible: bool) -> bool {
-        let current = self.model_selection().filter(|_| visible).cloned();
+    pub(super) fn observe_models(&mut self) -> bool {
+        let current = self.model_selection().cloned();
         let backend = current.as_ref().and_then(|s| self.observed_model_backend(s)).map(str::to_owned);
         self.models.observe_runtime(current.as_ref(), backend.as_deref())
     }
 
     pub(super) fn advance_models(&mut self, visible: bool, exact_input: bool) -> bool {
-        let mut changed = self.observe_models(visible);
+        let mut changed = self.observe_models();
         let can_read = visible && self.model_selection().is_some();
         let writable = self.model_action_selection().filter(|s| visible && self.model_scope.as_ref() == Some(s)).cloned();
         changed |= self.models.advance(can_read, writable.is_some());

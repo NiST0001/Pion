@@ -100,18 +100,18 @@ local('同一分镜的逐帧监看、带声成片、有序原图与无声预演�
   const [images, movie] = both.project.jobs
   for (const job of both.project.jobs) {
     expect(job).toMatchObject({ status: 'draft', input: { duration: 4, ratio: '16:9' }, remote: { mode: 'm2v' } })
-    expect(job.input.prompt.match(/镜头 \d+ \[.*?\]/g)).toEqual(['镜头 1 [0s–1s]', '镜头 2 [1s–1.7s]', '镜头 3 [1.7s–2.3s]',
-      '镜头 4 [2.3s–3.1s]', '镜头 5 [3.1s–3.6s]', '镜头 6 [3.6s–4s]'])
-    expect(job.input.prompt).toContain('关键帧 [1.4s]：')
+    expect(job.input.prompt.match(/镜头 \d+ \[.*?\]/g)).toEqual(['镜头 1 [0s–1s]', '镜头 2 [1s–2s]', '镜头 3 [2s]',
+      '镜头 4 [2s–3s]', '镜头 5 [3s–4s]', '镜头 6 [4s]'])
+    expect(job.input.prompt).toContain('关键帧 [1s]：')
   }
   const ordered = [red, yellow, green, blue]
   expect(images.input.assetIds).toEqual(ordered.map(a => a.id))
-  expect(images.input.prompt).toContain('关键帧 [0.6s]：参考图 2；侧身')
+  expect(images.input.prompt).toContain('关键帧 [1s]：参考图 2；侧身')
   const files = uploadFiles(both, images)
   for (const [i, picture] of ordered.entries()) expect(await readFile(files[i])).toEqual(await readFile(join(root, picture.name)))
   expect(movie.references).toMatchObject([{ kind: 'video', audioStreams: 0, duration: 4 }])
   expect(movie.input.assetIds).toEqual([movie.references![0].id])
-  expect(movie.input.prompt).toContain('关键帧 [0.6s]：侧身')
+  expect(movie.input.prompt).toContain('关键帧 [1s]：侧身')
   const [reference] = uploadFiles(both, movie)
   const { stdout } = await exec(ffprobe, ['-v', 'error', '-show_streams', '-of', 'json', reference])
   expect(JSON.parse(stdout).streams).toMatchObject([{ codec_type: 'video', codec_name: 'h264', avg_frame_rate: '10/1', nb_frames: '40' }])

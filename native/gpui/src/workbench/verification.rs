@@ -1,4 +1,5 @@
 //! Explicit project verification. Opening the pane and changing scope are inert.
+use crate::scroll::SmoothViewport;
 use std::{cell::Cell, rc::Rc};
 use gpui::{div, prelude::*, px, rgb, Context, ElementId, EventEmitter, SharedString, Window};
 use gpui_base::Button;
@@ -251,13 +252,13 @@ fn glass_button(id: impl Into<ElementId>, label: impl Into<SharedString>, palett
         .accessibility_label(label.clone()).child(label)
 }
 impl Render for VerificationPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.palette.colors();
         let high_contrast = self.palette == NativePalette::Contrast;
         let ready = self.ready();
         let busy = !ready || self.state.busy();
         let mut panel = div().id(if self.confirmation.is_some() { "p4-verification-confirmation" }
-            else { "p4-verification-section" }).flex().flex_col().gap_2().p_3().size_full().min_h_0().overflow_y_scroll()
+            else { "p4-verification-section" }).flex().flex_col().gap_2().p_3().size_full().min_h_0().smooth_y(window, cx, None)
             .text_color(rgb(c.text)).text_size(px(13.))
             .child("项目验证")
             .when_some(self.state.scope().target.as_ref(), |p, t| p.child(t.cwd.clone()))

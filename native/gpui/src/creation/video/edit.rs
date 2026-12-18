@@ -18,6 +18,14 @@ fn seconds(seq: &Value, length: i64) -> f64 {
     length as f64 * frame(&seq["fpsDen"]).max(1) as f64 / frame(&seq["fps"]) as f64
 }
 
+pub(super) fn ai_seconds(frames: i64, rate: f64, length: bool) -> i64 {
+    ((frames as f64 / rate).round() as i64).max(i64::from(length))
+}
+
+pub(super) fn second_at(seq: &Value, at: i64) -> i64 {
+    seconds_to_frames(seq, seconds(seq, at).round().max(0.))
+}
+
 pub(super) fn snap_duration(seq: &Value, length: i64) -> i64 {
     seconds_to_frames(seq, seconds(seq, length).round().max(1.)).max(1)
 }
@@ -35,7 +43,7 @@ pub(super) fn model_fits(track: &Value, spec: &Value) -> bool {
 }
 
 pub(super) fn snap_track_duration(seq: &Value, track: &Value, length: i64) -> i64 {
-    if matches!(label(&track["mode"]), "tts" | "sfx") { return length; }
+    if matches!(label(&track["mode"]), "tts" | "sfx") { return snap_duration(seq, length); }
     let spec = &track["modelSpec"];
     if spec["model"] == track["model"] && model_fits(track, spec) {
         let target = seconds(seq, length);
@@ -44,7 +52,7 @@ pub(super) fn snap_track_duration(seq: &Value, track: &Value, length: i64) -> i6
             return seconds_to_frames(seq, step);
         }
     }
-    if label(&track["model"]).is_empty() { snap_duration(seq, length) } else { length }
+    snap_duration(seq, length)
 }
 // Same signed integration and half-open frame selection as creation/retime.ts.
 pub(super) struct SpeedSpan { pub at: f64, source: f64, pub speed: f64 }
@@ -200,12 +208,16 @@ pub(super) fn asset_length(seq: &Value, asset: &Value) -> i64 {
 }
 
 // Find the first fitting gap at or after the playhead on the chosen lane.
-pub(super) fn insertion_time(lane: &Value, mut at: i64, length: i64) -> i64 {
+pub(super) fn insertion_time(lane: &Value, at: i64, length: i64) -> i64 {
+    free_slot(lane, at, length, |end| end)
+}
+
+fn free_slot(lane: &Value, mut at: i64, length: i64, align: impl Fn(i64) -> i64) -> i64 {
     let mut cuts = blocks(lane).collect::<Vec<_>>();
     cuts.sort_by_key(|c| start(c));
     for cut in cuts {
         if start(cut) >= at + length { break; }
-        at = at.max(end(cut));
+        if end(cut) > at { at = align(end(cut)); }
     }
     at
 }
@@ -230,8 +242,12 @@ fn insertion_lane(seq: &mut Value, target: &str, k: &str, at: i64) -> usize {
 pub(super) fn insert_generation(seq: &mut Value, target: &str, mut block: Value) -> String {
     let key = id(&block).to_owned();
     let index = insertion_lane(seq, target, kind(&block), start(&block));
+    let at = free_slot(&seq["tracks"][index], second_at(seq, start(&block)), duration(&block), |end| {
+        let nearest = second_at(seq, end);
+        if nearest >= end { nearest } else { seconds_to_frames(seq, seconds(seq, end).ceil()) }
+    });
     let lane = &mut seq["tracks"][index];
-    block["start"] = json!(insertion_time(lane, start(&block), duration(&block)));
+    block["start"] = json!(at);
     list(lane, "generations").push(block);
     refresh_extent(lane);
     key

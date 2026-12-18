@@ -1,4 +1,5 @@
 //! Resident business panes. Destination changes retire publication, never the transport slot.
+use pion_native_dev::scroll::SmoothViewport;
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollHandle, Subscription, Window};
 use pion_native_dev::{agent_wire::{AgentMethod, Response}, p4_tasks::RustTasksPanel, p4_verification::{VerificationPanel, DOMAIN as VERIFICATION_DOMAIN}, theme::NativePalette};
@@ -724,7 +725,7 @@ impl Render for BusinessWorkbench {
             Destination::Verification => self.verification.clone().into_any_element(),
             Destination::SessionAction | Destination::Clone => return root,
             Destination::Archive => div().id("business-sessions-scroll")
-                .size_full().overflow_y_scroll().track_scroll(&self.sessions_scroll)
+                .size_full().smooth_y(window, cx, Some(&self.sessions_scroll))
                 .p_3().child(self.sessions.clone()).into_any_element(),
             Destination::Usage => self.usage.clone().into_any_element(),
             Destination::Plugins => self.plugins.clone().into_any_element(),

@@ -40,14 +40,24 @@ async function files(...names: string[]) {
 it('imports same-name originals, organizes a batch and relinks one ID without overwriting its previous revision', async () => {
   const open = project('film')
   const [first, second, replacement, wrongKind] = await files('a/ref.png', 'b/ref.png', 'new.png', 'voice.wav')
+  await expect(applyAssetEdit(open, 'assets.import', { paths: [first], entityKind: 'audio' })).rejects.toThrow('请选择音频文件')
+  expect(open.project.assets).toHaveLength(0)
   await applyAssetEdit(open, 'assets.import', { paths: [first, second] })
   const [a, b] = open.project.assets
   expect(a.id).not.toBe(b.id)
-  expect(a.path).not.toBe(b.path)
+  expect(a.path).toBe('assets/ref.png')
+  expect(b.path).toBe('assets/ref (2).png')
   expect(isAbsolute(a.path)).toBe(false)
   await applyAssetEdit(open, 'assets.update', { ids: [a.id, b.id], tags: ['雨', ' 夜 ', '雨'], folder: '序章/夜' })
+  const input = { provider: 'codex' as const, kind: 'image' as const, prompt: '夜景', assetIds: [a.id] }
+  open.project.jobs.push({ id: 'draft', status: 'draft', createdAt: 1, input, references: [{ ...a }] })
   await applyAssetEdit(open, 'assets.update', { ids: [a.id], name: '夜景' })
-  expect(b).toMatchObject({ name: 'ref.png', tags: ['雨', '夜'], folder: '序章/夜' })
+  expect(a.path).toBe('assets/夜景.png')
+  const previews = { [a.previewKey!]: { thumbnail: 'Cache/first.png' }, 'assets/夜景.png': { thumbnail: 'Cache/old.png' } }
+  expect(projectView(open, previews).project.assets[0].thumbnail).toBe(join(root, 'film/Cache/first.png'))
+  expect(open.project.jobs[0].references![0].path).toBe(a.path)
+  await expect(readFile(join(root, 'film/assets/ref.png'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(b).toMatchObject({ name: 'ref (2).png', tags: ['雨', '夜'], folder: '序章/夜' })
   const beforeLinks = a.updatedAt
   for (const link of ['image', 'folder:', 'folder:序章/夜']) await applyAssetEdit(open, 'assets.update', { ids: [a.id, b.id], link })
   expect(a.links).toEqual(['image', 'folder:'])
@@ -59,7 +69,7 @@ it('imports same-name originals, organizes a batch and relinks one ID without ov
   expect(open.project.assets[0]).toBe(a)
   await applyAssetEdit(open, 'assets.relink', { id: a.id, path: replacement })
   const updated = open.project.assets[0]
-  expect(updated).toMatchObject({ id: a.id, name: '夜景', width: 7, tags: ['雨', '夜'], folder: '序章/夜' })
+  expect(updated).toMatchObject({ id: a.id, name: 'new.png', width: 7, tags: ['雨', '夜'], folder: '序章/夜' })
   expect(updated.links).toEqual(['image', 'folder:'])
   expect(updated.height).toBeUndefined()
   expect(updated.path).not.toBe(a.path)

@@ -1,7 +1,7 @@
 use super::{Mode, Picker, browser::{Action, Browser, GAP, HEIGHT}, views::View};
 use crate::{controls::{RowBand, StatusHint, content_glass::SurfaceLevel, primary_activation},
     glass_window::project_picker::popup_button, p4_models::panel_style as style, theme::NativePalette};
-use gpui::{AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Render, Role, SharedString, Window, div, prelude::*, px, rgb, rgba};
+use gpui::{AnyElement, App, Context, Div, ElementId, Entity, Focusable, FontWeight, Render, Role, SharedString, Window, div, prelude::*, px, rgb, rgba};
 use gpui_base::{Button, Dialog, DialogBackdrop, DialogPopup, input::InputState, motion::Presence};
 use std::path::Path;
 
@@ -29,7 +29,7 @@ pub(super) fn name(path: &Path) -> String {
 }
 
 pub(super) fn input(field: &Entity<InputState>, palette: NativePalette) -> Div {
-    style::input_with(field, palette, Some(|radius, _| SurfaceLevel::PopupRaised.button(radius, 0.).into_any_element()))
+    style::input_with(field, palette, Some(|radius, _| crate::controls::content_glass::surface(SurfaceLevel::PopupRaised, radius).into_any_element()))
 }
 
 impl Browser {
@@ -252,11 +252,14 @@ impl Render for Browser {
             .when(wide, |d| d.child(views(window, cx)))
             .child(div().min_w_0().flex_1().flex().justify_end()
                 .child(div().w_full().max_w(px(330.)).child(input(&self.search, p))));
+        let editing = self.address.focus_handle(cx).is_focused(window);
+        let path = if editing {
+            div().min_w_0().flex_1().child(input(&self.address, p).capture_action(cx.listener(Self::address_tab))).into_any_element()
+        } else { self.crumbs(window, cx).into_any_element() };
         let nav = line().gap_1().when(wide, |d| d.child(self.tool(Back, window, cx)).child(self.tool(Forward, window, cx)))
             .child(self.tool(Up, window, cx))
-            .child(div().min_w_0().flex_1().child(input(&self.address, p).capture_action(cx.listener(Self::address_tab))))
-            .child(self.tool(if self.edited(cx) { Go } else { Refresh }, window, cx));
-        let tools = line().gap_1().child(self.crumbs(window, cx))
+            .child(path).child(self.tool(if editing { Go } else { Refresh }, window, cx));
+        let tools = div().flex().flex_none().items_center().gap_1()
             .child(self.tool(Filters, window, cx)).child(self.tool(Manage, window, cx))
             .when(viewport.width >= px(420.), |d| d.child(self.tool(Smaller, window, cx))
                 .child(div().flex_none().text_size(px(14.)).child(format!("{:.0}%", self.views.factor() * 100.)))
@@ -285,7 +288,9 @@ impl Render for Browser {
         div().id("file-picker-content").relative().flex().flex_col().size_full().min_h_0()
             .p(px(if wide { 20. } else { 12. })).gap(px(if wide { 10. } else { 6. }))
             .capture_key_down(cx.listener(Self::key))
-            .child(header).child(nav).when(viewport.height >= px(355.), |d| d.child(tools)).child(content).child(footer)
+            .child(header).child(if wide { nav.child(tools) } else {
+                div().flex().flex_col().flex_none().gap_1().child(nav).when(viewport.height >= px(355.), |d| d.child(tools))
+            }).child(content).child(footer)
             .children(self.marquee(cx))
     }
 }

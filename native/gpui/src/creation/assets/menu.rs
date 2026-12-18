@@ -1,4 +1,5 @@
 //! A card targets the hit asset or its selection; blank space targets the library.
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use gpui::{AnyElement, FocusHandle, Focusable, KeyDownEvent, MouseDownEvent, Pixels, Point, Stateful};
 use std::path::Path;
@@ -14,10 +15,11 @@ pub(in crate::creation) struct Menu {
     focus: FocusHandle,
     trigger: FocusHandle,
     editing: Option<Edit>,
+    deleting: Option<Value>,
 }
 
 #[derive(Clone, Copy)]
-enum Command { Edit(Edit), Import, Image, References, Reveal, Previews, Transfer, Links }
+enum Command { Edit(Edit), Import, References, Reveal, Previews, Transfer, Links, Delete, ConfirmDelete, Cancel }
 
 impl CreationPanel {
     pub(super) fn close_asset_menu(&mut self) {
@@ -40,7 +42,7 @@ impl CreationPanel {
         self.close_transfer();
         self.close_asset_menu();
         window.prevent_default();
-        let menu = Menu { target: target.map(str::to_owned), anchor, focus: cx.focus_handle(), trigger: trigger.clone(), editing: None };
+        let menu = Menu { target: target.map(str::to_owned), anchor, focus: cx.focus_handle(), trigger: trigger.clone(), editing: None, deleting: None };
         if rename { self.quick_edit(menu, Edit::Name, window, cx); }
         else {
             window.focus(&menu.focus, cx);
@@ -51,7 +53,7 @@ impl CreationPanel {
     }
 
     fn asset_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.asset_menu.take() else { return };
+        let Some(mut menu) = self.asset_menu.take() else { return };
         let project = &self.data["project"];
         match (command, menu.target.as_deref()) {
             (Command::Import, None) => {
@@ -59,14 +61,6 @@ impl CreationPanel {
                 return self.pick_paths(crate::system::file_picker::Mode::Files, None, window, cx);
             }
             (Command::Links, Some(_)) => return self.open_links(window, cx),
-            (Command::Image, Some(id)) => {
-                if studio::find(&project["assets"], id).is_some_and(|a| in_folder(a, IMAGE_FOLDER)) {
-                    self.open_project(&studio::id(project).to_owned(), CreationPage::Images, id, cx);
-                } else {
-                    self.opening = Some((CreationPage::Images, id.to_owned()));
-                    self.send("assets.update", json!({"ids":[id], "link":IMAGE_FOLDER}), cx);
-                }
-            }
             (Command::References, Some(id)) => {
                 self.reset_asset_editor();
                 self.form["assetPanel"] = json!("references");
@@ -78,6 +72,15 @@ impl CreationPanel {
                     cx.reveal_path(&path);
                 }
             }
+            (Command::Delete, Some(_)) => {
+                menu.deleting = Some(json!({"projectId":project["id"],"revision":project["revision"],"ids":self.selected_assets()}));
+                self.asset_menu = Some(menu);
+                return;
+            }
+            (Command::ConfirmDelete, Some(_)) => {
+                if let Some(args) = menu.deleting { self.send("assets.delete", args, cx); }
+            }
+            (Command::Cancel, _) => {}
             (Command::Previews, Some(_)) => self.send("previews.rebuild", json!({"ids":self.selected_assets()}), cx),
             (Command::Transfer, Some(_)) => return self.open_transfer(json!({"assetIds":self.selected_assets()}), window, cx),
             (Command::Edit(edit), _) => return self.quick_edit(menu, edit, window, cx),
@@ -91,6 +94,8 @@ impl CreationPanel {
         let viewport = window.viewport_size();
         let body = style::context_menu("asset-menu", &menu.focus, p, window, cx)
             .w((viewport.width - px(16.)).clamp(px(1.), px(248.))).text_color(rgb(p.colors().text));
+        let list = div().id("asset-commands").w_full().flex().flex_col().gap_1().smooth_y(window, cx, None)
+            .max_h((viewport.height - px(32.)).max(px(36.)));
         let mut item = |id: &str, title: &str, command| {
             let focus = menu.focus.clone();
             self.menu_item(format!("asset-menu-{id}"), title.to_owned(), window, cx)
@@ -103,19 +108,22 @@ impl CreationPanel {
                     cx.notify();
                 }))
         };
-        let list = div().id("asset-commands").w_full().flex().flex_col().gap_1().overflow_y_scroll()
-            .max_h((viewport.height - px(32.)).max(px(36.)));
         let Some(asset) = asset else {
             return body.child(list.child(item("new-folder", "新建文件夹…", Command::Edit(Edit::NewFolder)))
                 .child(item("import", "导入素材…", Command::Import)));
         };
-        let mut list = list.child(studio::caption(label(&asset["name"]), p).truncate().px_3().py_1().flex_none())
-            .child(item("name", "重命名", Command::Edit(Edit::Name)));
-        if asset["kind"] == "image" {
-            let title = if in_folder(asset, IMAGE_FOLDER) { "在图像页打开" } else { "链接并在图像页打开" };
-            list = list.child(item("image", title, Command::Image));
+        if let Some(args) = &menu.deleting {
+            let names = rows(&args["ids"]).iter().filter_map(|id| studio::find(&self.data["project"]["assets"], label(id)))
+                .map(|a| studio::caption(file_name(a), p).truncate().px_3().flex_none());
+            return body.child(list.child(studio::heading(&format!("删除 {} 个工程文件？", rows(&args["ids"]).len())))
+                .children(names)
+                .child(studio::caption("永久删除工程原件和全部目录链接，保留外部源文件。已有引用将显示素材缺失。", p))
+                .child(item("cancel", "取消", Command::Cancel))
+                .child(item("confirm-delete", "永久删除", Command::ConfirmDelete)));
         }
-        list = list.child(item("references", "查看引用", Command::References))
+        let mut list = list.child(studio::caption(file_name(asset), p).truncate().px_3().py_1().flex_none())
+            .child(item("name", "重命名", Command::Edit(Edit::Name)))
+            .child(item("references", "查看引用", Command::References))
             .child(item("reveal", "在文件夹中显示", Command::Reveal))
             .child(item("relink", "重新链接…", Command::Edit(Edit::Relink)));
         if count > 1 {
@@ -125,7 +133,8 @@ impl CreationPanel {
             .child(item("folder", "移动到目录…", Command::Edit(Edit::Folder)))
             .child(item("tags", if count > 1 { "替换标签…" } else { "编辑标签…" }, Command::Edit(Edit::Tags)))
             .child(item("previews", "补齐预览", Command::Previews))
-            .child(item("transfer", "发送到其他工程…", Command::Transfer)))
+            .child(item("transfer", "发送到其他工程…", Command::Transfer))
+            .child(item("delete", "删除…", Command::Delete)))
     }
 
     pub(super) fn asset_popup(&self, count: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -150,10 +159,9 @@ impl CreationPanel {
         let asset = menu.target.as_deref().and_then(|id| studio::find(&self.data["project"]["assets"], id));
         let value = asset.filter(|_| !edit.batch() || self.selected_assets().len() == 1)
             .map(|asset| edit.initial(asset)).unwrap_or_default();
-        // Select just the stem for imported filenames, but the whole name for custom labels.
+        // Keep the extension selected separately from the editable stem.
         let name = Path::new(&value);
-        let end = if edit == Edit::Name && name.extension().is_some()
-            && asset.is_some_and(|a| name.extension() == Path::new(label(&a["path"])).extension()) {
+        let end = if edit == Edit::Name && name.extension().is_some() {
             value.rfind('.').unwrap_or(value.len())
         } else { value.len() };
         let input = self.search_input(QUICK, edit.labels().1, window, cx);
@@ -174,7 +182,7 @@ impl CreationPanel {
         if !edit.batch() && value.trim().is_empty() { return; }
         window.focus(&menu.trigger, cx);
         if edit == Edit::Name && let Some(id) = &menu.target
-            && studio::find(&self.data["project"]["assets"], id).is_some_and(|asset| label(&asset["name"]) == value.trim()) {
+            && studio::find(&self.data["project"]["assets"], id).is_some_and(|asset| file_name(asset) == value.trim()) {
             self.close_asset_menu();
             return;
         }
@@ -209,7 +217,7 @@ impl CreationPanel {
         };
         let header = div().w_full().flex().items_center().gap_3().child(studio::heading(title).flex_none())
             .children(asset.map(|asset| {
-                let scope = if edit.batch() && count > 1 { format!("已选 {count} 项") } else { label(&asset["name"]).to_owned() };
+                let scope = if edit.batch() && count > 1 { format!("已选 {count} 项") } else { file_name(asset).to_owned() };
                 studio::caption(&scope, p).truncate()
             }));
         let mut footer = style::actions().justify_end();

@@ -2,6 +2,7 @@
 //! to the exact status source; only the shared confirmation emits a write.
 //! The editor is local: confirmation freezes its bytes, and pending retains
 //! the draft without retaining the retired review's write authority.
+use crate::scroll::SmoothViewport;
 use super::{Diff, DiffLine, FileRow, GitPanel, Source, Status, panel_style, relative};
 use crate::{activation::primary_activation,
     agent_wire::git_conflict_path, theme::NativePalette};
@@ -477,7 +478,7 @@ impl GitPanel {
         let seed = conflict.working.clone().unwrap_or_default();
         let palette = self.palette;
         let input = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).default_value(seed).rows(7).submit_on_enter(false);
+            let mut input = crate::scroll::textarea(window, cx).default_value(seed).rows(7).submit_on_enter(false);
             input.set_editor_style(conflict_editor_style(palette));
             input.set_accessibility(InputAccessibility::new(Some(gpui::Role::TextInput))
                 .with_label(Some("手动解决冲突内容".into())));
@@ -631,7 +632,7 @@ impl GitPanel {
     fn review_tree(&self, s: &Status, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let muted = review_ink(self.palette, true);
         let mut list = div().id("review-file-tree").flex().flex_col().min_w_0().h(px(120.)).flex_shrink_0().flex_grow(1.)
-            .overflow_y_scroll().track_scroll(&self.review.tree_scroll);
+            .smooth_y(window, cx, Some(&self.review.tree_scroll));
         for group in Group::ALL {
             let mut files: Vec<_> = s.files.iter().filter(|file| group.includes(file)).collect();
             if files.is_empty() { continue; }
@@ -766,7 +767,7 @@ impl GitPanel {
                 ("working", "当前工作文件", &conflict.working, conflict.truncated),
             ].map(|(id, label, value, unavailable)| stack().w(px(180.)).max_w(fraction(1.)).flex_grow(1.)
                 .child(title(label)).child(self.review_rule())
-                .child(self.conflict_preview(id, value.as_deref(), if unavailable { "正文未提供" } else { "此侧缺失" })))));
+                .child(self.conflict_preview(window, cx, id, value.as_deref(), if unavailable { "正文未提供" } else { "此侧缺失" })))));
         }
         body = body.child(div().text_color(muted).child("ours / theirs 按 Git 索引阶段标识；变基时请以预览内容为准。"));
         let mut bar = actions();
@@ -799,7 +800,7 @@ impl GitPanel {
         let mut body = div().min_w_0().flex().flex_col().gap(px(5.))
             .child(title("手动解决内容"));
         body = if self.pending.as_ref().is_some_and(|r| !super::history_request(r)) {
-            body.child(self.conflict_preview("review-waiting-draft", Some(&text), "空文件"))
+            body.child(self.conflict_preview(window, cx, "review-waiting-draft", Some(&text), "空文件"))
         } else {
             body.child(panel_style::raised(InputBase::new("review-conflict-editor").w_full().p_2(), self.palette, colors.surface, 8., cx)
                 .focused(focused).when(contrast, |d| d.border_1().border_color(rgb(colors.border)))
@@ -814,8 +815,8 @@ impl GitPanel {
                 |this, _, cx| { this.review.editor = None; this.refresh.invalidate(); this.changed(cx); })))
     }
 
-    fn conflict_preview(&self, id: &'static str, value: Option<&str>, missing: &'static str) -> Div {
-        div().child(div().id(id).w_full().min_w_0().max_h(px(160.)).overflow_x_scroll().overflow_y_scroll()
+    fn conflict_preview(&self, window: &mut Window, cx: &mut Context<Self>, id: &'static str, value: Option<&str>, missing: &'static str) -> Div {
+        div().child(div().id(id).w_full().min_w_0().max_h(px(160.)).smooth_xy(window, cx)
             .text_size(px(15.)).line_height(px(22.))
             .child(panel_style::CodeText(div().child(match value {
                 None => missing.to_owned(),
@@ -824,16 +825,16 @@ impl GitPanel {
             }))))
     }
 
-    pub(super) fn pending_conflict_draft(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn pending_conflict_draft(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let editor = self.review.pending_edit.as_ref()?;
         let text = editor.input.read(cx).value();
         Some(self.review_card(cx).child(title("保留的本地编辑 · 只读"))
             .child(format!("{:?}", editor.path))
-            .child(self.conflict_preview("review-pending-conflict", Some(&text), "空文件")))
+            .child(self.conflict_preview(window, cx, "review-pending-conflict", Some(&text), "空文件")))
     }
 
-    pub(super) fn frozen_conflict_content(&self, args: &Value) -> Div {
-        self.conflict_preview("review-frozen-content", args["content"].as_str(), "无内容")
+    pub(super) fn frozen_conflict_content(&self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.conflict_preview(window, cx, "review-frozen-content", args["content"].as_str(), "无内容")
     }
 
     pub(super) fn conflict_confirmation_detail(&self, operation: &str, args: &Value) -> String {
@@ -888,8 +889,7 @@ impl GitPanel {
             body = body.child(div().text_color(muted).child("此差异仅供查看；整块和行操作未启用。"));
         }
         // Size the viewport from the pane, independent of wrapped source line heights.
-        let mut list = div().id("review-diff-rows").w_full().h(px(144.)).flex_shrink_0().flex_grow(1.).min_w_0().overflow_y_scroll()
-            .track_scroll(&self.review.diff_scroll).flex().flex_col().gap(px(1.));
+        let mut list = div().id("review-diff-rows").w_full().h(px(144.)).flex_shrink_0().flex_grow(1.).min_w_0().flex().flex_col().gap(px(1.));
         list = list.child(div().flex_none().text_color(muted).text_size(px(14.)).child("旧行 / 新行"));
         let largest = d.lines.iter().filter_map(|line| line.old_line.max(line.new_line)).max().unwrap_or(0);
         let gutter_width = px((number(Some(largest)).len() as f32 * 9.5 + 5.).max(44.));
@@ -922,7 +922,7 @@ impl GitPanel {
                 list = list.child(code(line));
             }
         }
-        body.child(list)
+        body.child(list.smooth_y(window, cx, Some(&self.review.diff_scroll)))
     }
 
     fn review_code(&self, line: &DiffLine, gutter_width: gpui::Pixels) -> Div {

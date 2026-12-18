@@ -5,7 +5,7 @@ use gpui::{Anchor, AnyElement, Bounds, Context, Entity, EntityInputHandler, Focu
     UniformListScrollHandle, ScrollStrategy, Window, uniform_list, div, prelude::*, px, rgb};
 use gpui_base::{Popup, Select, actions::{Cancel, SelectDown, SelectUp}, input::{InputAccessibility, InputEvent, InputState}};
 
-use super::{PanelGlass, Projected, feedback, raised};
+use super::{PanelGlass, Projected, feedback, raised_with};
 use crate::theme::NativePalette;
 
 const RADIUS: f32 = 10.;
@@ -237,9 +237,9 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
             else { super::hover_ink(palette, if enabled { c.text } else { c.muted }, gain) };
         let trigger = if let Some(layer) = layer {
             trigger.relative().rounded(px(RADIUS)).child(layer(RADIUS, gain))
-        } else if placeholder.is_some() {
-            super::raised_with(trigger, palette, c.surface, RADIUS, cx.try_global::<PanelGlass>().map(|glass| glass.selection))
-        } else { raised(trigger, palette, c.surface, RADIUS, cx) };
+        } else {
+            raised_with(trigger, palette, c.surface, RADIUS, cx.try_global::<PanelGlass>().map(|glass| glass.selection))
+        };
         let trigger = trigger.text_color(ink)
             .when(enabled, |d| d.cursor_pointer())
             .when(focused || open, |d| d.underline().text_color(rgb(c.accent)))
@@ -380,7 +380,11 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                     div().w_full().h(row_height).py(px(2.)).child(row)
                 }).collect()
             }).track_scroll(&self.scroll).w_full().h(height).flex_none().rounded(px(RADIUS));
-            popup = popup.content(menu.when(count > 0, |menu| menu.child(rows)));
+            popup = popup.content(menu.when(count > 0, |menu| {
+                let wheel = crate::scroll::SmoothScrollHandle::retained((id, 1usize),
+                    Some(&self.scroll.0.borrow().base_handle), false, window, cx);
+                menu.child(rows).child(wheel.wheel_listener(false, |_| None))
+            }));
             select = select.on_confirm(move |window, cx| confirm(&None, window, cx));
         }
         div().min_w_0().max_w_full().on_action({

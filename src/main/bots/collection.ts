@@ -6,6 +6,7 @@ import { writeAtomicJson } from '../atomic-json-file'
 import { PostgresRuntime } from '../postgres/runtime'
 import { BotRepository, readJson, type BotSummary, type Identity } from './repository'
 import { botStoragePaths, homeDirectoryBase, type BotPaths } from './storage-layout'
+import { readMood } from './reflection'
 import { BotMemory } from '../memory/bot-memory'
 
 type Entry = { paths: BotPaths; identity: Identity }
@@ -116,7 +117,7 @@ export class BotCollection {
     const saved = await readJson<Record<string, RoleProfile & { ended?: boolean; runId?: string }>>(join(repo.paths.runtime, 'work-sessions.json'), {})
     const workers = Object.entries(saved).map(([session, w]) => ({ session, model: w.model, thinkingLevel: w.thinkingLevel,
       closed: w.ended, runId: w.runId, run: runs?.get(session) }))
-    return { ...common, workers, emotion: await meta('emotion-state'), reflection: await meta('reflection'),
+    return { ...common, workers, emotion: await readMood(repo.paths.runtime), reflection: await meta('reflection'),
       personality: await meta('personality'), cognition: await meta('cognition') }
   }
 

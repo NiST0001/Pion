@@ -34,7 +34,7 @@ impl GitPanel {
         self.history_stale = false;
         self.history_notice = None;
         self.history_refs_open = false;
-        self.history_scroll.set_offset(Default::default());
+        self.history_scroll.native().set_offset(Default::default());
     }
 
     pub(super) fn receive_history(&mut self, value: Value, args: &Value, failed: bool) {
@@ -50,7 +50,7 @@ impl GitPanel {
         let Some((page, cursor)) = HistoryPage::parse_reply(value, args, root) else { return false; };
         if self.history_stale && cursor.is_some() { return false; }
         let anchor = self.history.page.as_ref().filter(|_| cursor.is_none()).and_then(|old| {
-            let (index, within) = reading_row(f32::from(self.history_scroll.offset().y), old.commits.len())?;
+            let (index, within) = reading_row(f32::from(self.history_scroll.native().offset().y), old.commits.len())?;
             Some((old.commits[index].hash.clone(), within))
         });
         let Some(publication) = self.history.publish(page, cursor.as_ref()) else { return false; };
@@ -63,9 +63,9 @@ impl GitPanel {
             }
             self.history.scroll.0.borrow_mut().deferred_scroll_to_item = None;
             let y = anchor.and_then(|(hash, within)| self.history.index(&hash).map(|i| i as f32 * ROW + within)).unwrap_or(0.);
-            self.history_scroll.set_offset(point(px(0.), px(-y)));
-            self.history.detail_scroll.set_offset(Default::default());
-            self.history.refs_scroll.set_offset(Default::default());
+            self.history_scroll.native().set_offset(point(px(0.), px(-y)));
+            self.history.detail_scroll.native().set_offset(Default::default());
+            self.history.refs_scroll.native().set_offset(Default::default());
         }
         true
     }
@@ -138,7 +138,11 @@ impl GitPanel {
         let count = page.commits.len();
         let focus = self.history.focus.borrow_mut().get_or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
         let scroll = self.history.scroll.clone();
-        scroll.0.borrow_mut().base_handle = self.history_scroll.clone();
+        let animate = self.palette != NativePalette::Contrast && !cx.reduce_motion();
+        for handle in [&self.history_scroll, &self.history.refs_scroll, &self.history.detail_scroll] {
+            handle.set_animation_enabled(animate);
+        }
+        scroll.0.borrow_mut().base_handle = self.history_scroll.native();
         let entity = cx.entity().downgrade();
         let generation = self.generation;
         let keyboard_focus = focus.clone();
@@ -163,7 +167,7 @@ impl GitPanel {
                 })))
             .when(dock, |l| l.flex_1())
             .when(!dock, |l| l.h(px(ROW * count.min(7) as f32 + 2.)))
-            .child(commits);
+            .child(commits).child(self.history_scroll.wheel_listener(false, |_| None));
         body = body.child(list);
 
         let mut footer = div().flex().items_center().gap(px(6.)).h(px(28.)).flex_none()
@@ -305,7 +309,7 @@ impl GitPanel {
 
     fn history_choose(&mut self, index: usize, reveal: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.history.commit(index).is_none() { return; }
-        if self.history.select(index) { self.history.detail_scroll.set_offset(Default::default()); }
+        if self.history.select(index) { self.history.detail_scroll.native().set_offset(Default::default()); }
         self.history_refs_open = false;
         if reveal { self.history.scroll.scroll_to_item(index, ScrollStrategy::Nearest); }
         if let Some(focus) = self.history.focus.borrow().as_ref() { focus.focus(window, cx); }
@@ -334,9 +338,9 @@ impl GitPanel {
     }
 }
 
-fn inspector_scroll(id: &'static str, scroll: &gpui::ScrollHandle) -> Stateful<Div> {
-    div().id(id).flex_1().min_h_0().min_w_0().px(px(8.)).pb(px(6.))
-        .flex().flex_col().gap(px(3.)).overflow_y_scroll().track_scroll(scroll)
+fn inspector_scroll(id: &'static str, scroll: &crate::scroll::SmoothScrollHandle) -> Stateful<Div> {
+    scroll.vertical_viewport(id, false).flex_1().min_h_0().min_w_0().px(px(8.)).pb(px(6.))
+        .flex().flex_col().gap(px(3.))
 }
 fn subject(commit: &Commit) -> &str { if commit.subject.is_empty() { "（无标题）" } else { &commit.subject } }
 fn author(commit: &Commit) -> &str { if commit.author.is_empty() { "作者未知" } else { &commit.author } }

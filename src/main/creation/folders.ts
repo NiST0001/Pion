@@ -1,12 +1,12 @@
 import type { Asset, CreationProject, GenerationJob } from '../../shared/creation'
 
-// Artwork stays in assets/ once. Only the library's directory entries change.
+// Each original has one primary directory; links only add library entries.
 // Managed folders follow the owning object, even for names containing '/' or repeated titles.
 export const defaultCanvas = { id: 'default', name: '画布 1' }
 export const videoFolder = (id: string) => `video:${id}`
 export const canvasFolder = (id = defaultCanvas.id) => `canvas:${id}`
 const ordinary = (name: string) => `folder:${name}`
-const primary = (a: Asset) => a.folderId ?? ordinary(a.folder)
+export const primary = (a: Asset) => a.folderId ?? ordinary(a.folder)
 
 export function assetFolders(project: CreationProject) {
   const folders = new Map([['image', '图像']])
@@ -19,6 +19,24 @@ export function assetFolders(project: CreationProject) {
   }
   for (const name of [...names].sort()) folders.set(ordinary(name), name)
   return folders
+}
+
+// One mapping for disk writes, project edits and the library breadcrumb.
+export function assetDirectories(project: CreationProject) {
+  const paths = new Map<string, string>()
+  const used = new Set<string>()
+  const component = (name: string) => name.replace(/[\\/<>:"|?*\x00-\x1f]/g, '_').trim().replace(/^\.{1,2}$/, '_') || '_'
+  for (const [id, title] of assetFolders(project)) {
+    const base = id === 'image' ? 'assets/图像'
+      : id.startsWith('video:') ? 'assets/视频/' + component(title.slice('视频/'.length))
+      : id.startsWith('canvas:') ? 'assets/画布/' + component(title.slice('画布/'.length))
+      : title ? 'assets/文件夹/' + component(title) : 'assets'
+    let path = base
+    for (let n = 2; used.has(path); n++) path = `${base} (${n})`
+    used.add(path)
+    paths.set(id, path)
+  }
+  return paths
 }
 
 export function createAssetFolder(project: CreationProject, name: string) {
@@ -83,6 +101,11 @@ export function resultFolder(project: CreationProject, job: GenerationJob) {
   }
   if (job.input.sequenceId) return videoFolder(job.input.sequenceId)
   return job.input.kind === 'image' ? 'image' : undefined
+}
+
+export function codexPath(project: CreationProject, job: GenerationJob) {
+  const dir = assetDirectories(project).get(resultFolder(project, job) ?? '') ?? 'assets'
+  return `${dir}/${job.id}.png`
 }
 
 // A single-asset transfer carries no source canvas or unrelated video into the destination.

@@ -81,7 +81,10 @@ export interface AgentResponseChunk { kind: 'response-chunk'; id: number; sequen
 /** Negotiated eventChunks continuation; eventSequence is the original event sequence. */
 export interface AgentEventChunk { kind: 'event-chunk'; eventSequence: number; sequence: number; done: boolean; data: string }
 /** Project-scoped refresh hint. Project contents stay on the business request path. */
-export interface CreationProjectChange { projectId: string; revision: number }
+export interface CreationProjectChange {
+  projectId: string; revision: number
+  job?: { id: string; running: boolean; progress?: string }
+}
 export interface CreationRenderProgress { ticket: number; frame: number; total: number }
 export const AGENT_HELLO = JSON.stringify({ kind: 'desktop-hello', bootstrap: 1,
   versions: [{ major: 1, minor: 0, supported: ['control', 'agent'], required: ['control', 'agent'] }] })

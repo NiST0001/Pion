@@ -22,6 +22,26 @@ function project(track: Track, fps = 24, fpsDen = 1): CreationProject {
   }
 }
 
+it('素材引用按编号绑定总库原件，改名、同名和重复引用保持一致', () => {
+  const track: Track = { id: 'v', name: '视频', kind: 'aiVideo', start: 0, duration: 120, clips: [],
+    provider: 'evolink', director: { prompt: '@【海#one】 和 @小满', fields: { 背景: '@【海#two】' } },
+    shots: [{ id: 's', start: 0, prompt: '@【海#one】' }], frames: [picture(0, 'one', false), picture(24, 'two', false)] }
+  const p = project(track)
+  p.assets[0].name = '日出'
+  const input = resolveGenerationInput(p, compileTrack(p, 'seq', 'v'))
+  expect(input.assetIds).toEqual(['one', 'two'])
+  expect(input.prompt).toContain('@image1 和 小满')
+  expect(input.prompt).toContain('背景：@image2')
+  expect(input.prompt).not.toContain('【')
+  const image = resolveGenerationInput(p, { provider: 'codex', kind: 'image', prompt: '@【海#one】', assetIds: ['two'] })
+  expect(image.assetIds).toEqual(['two', 'one'])
+  expect(image.prompt).toBe('参考图 2')
+  expect(() => resolveGenerationInput(p, { ...image, prompt: '@【海#gone】' })).toThrow('重新选择素材')
+  const speech = resolveGenerationInput(p, { provider: 'local', kind: 'audio', mode: 'tts', prompt: '@【海#one】 早安', assetIds: [] })
+  expect(speech.prompt).toBe('早安')
+  expect(speech.assetIds).toEqual(['one'])
+})
+
 function picture(at: number, assetId: string, submit = true): Keyframe {
   return { id: `f${at}`, at, assetId, submit, prompt: '' }
 }
@@ -39,6 +59,18 @@ async function prepare(project: CreationProject, kind: 'video' | 'audio') {
 }
 
 describe('生成片段编排', () => {
+  it('视频提示词按整秒标注相邻镜头和关键帧，保留实际切镜帧', () => {
+    const track: Track = {
+      id: 'v', name: '测试', kind: 'aiVideo', start: 0, duration: 390, clips: [],
+      shots: [{ id: 'second', start: 148, prompt: '推进' }], frames: [picture(148, 'a')]
+    }
+    const { prompt } = compileTrack(project(track, 30), 'seq', 'v')
+    expect(prompt).toContain('镜头 1 [0s–5s]')
+    expect(prompt).toContain('镜头 2 [5s–13s]：推进')
+    expect(prompt).toContain('关键帧 [5s]：参考图 1')
+    expect(storyboardFrames(track)[1].start).toBe(148)
+  })
+
   it('15 秒三镜六帧只编排一项，按片段内时间关联素材、镜头和实体', async () => {
     const track: Track = {
       id: 'v', kind: 'aiVideo', name: '夜路', start: 720, duration: 360, clips: [], model: 'video-model', resolution: '1080p',

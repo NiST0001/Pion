@@ -154,7 +154,7 @@ it('旧工程只读打开，首轮混排换轨、保存、重开和撤销都保�
   ] } })
   await projects.checkpoint(original)
   const bytes = await readFile(entry.file)
-  await mkdir(join(dirname(entry.file), 'assets'))
+  await mkdir(join(dirname(entry.file), 'assets'), { recursive: true })
   for (const asset of project.assets) await writeFile(join(dirname(entry.file), asset.path), asset.id)
   let revision = 0
   const run = async (op: string, args = {}) => {

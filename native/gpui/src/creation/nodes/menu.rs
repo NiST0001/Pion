@@ -1,4 +1,5 @@
 //! Canvas commands share the workbench menu, name editor and folder destinations.
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use crate::{controls::primary_activation, glass_window::session_dialog, sidebar::organizer::OrganizerFolder};
 use gpui::{AnyElement, FocusHandle, Focusable, KeyDownEvent, MouseDownEvent, Stateful};
@@ -126,7 +127,7 @@ impl CreationPanel {
         let size = window.viewport_size();
         let body = style::context_menu("node-menu", &menu.focus, p, window, cx)
             .w((size.width - px(16.)).clamp(px(1.), px(270.))).text_color(rgb(p.colors().text));
-        let mut list = div().id("node-commands").w_full().flex().flex_col().gap_1().overflow_y_scroll()
+        let mut list = div().id("node-commands").w_full().flex().flex_col().gap_1().smooth_y(window, cx, None)
             .max_h((size.height - px(32.)).max(px(36.)));
         let mut item = |key: &str, text: &str, action: Action| {
             let focus = menu.focus.clone();

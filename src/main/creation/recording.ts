@@ -3,7 +3,7 @@ import { mkdir, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { CreationGuard, OpenProject } from '../../shared/creation'
 import { CommandRunner } from '../command-runner'
-import { videoFolder } from './folders'
+import { assetDirectories, videoFolder } from './folders'
 import { describeMedia } from './media'
 import { applyTimelineEdit, framesToSeconds, secondsToFrames } from './timeline'
 
@@ -20,7 +20,8 @@ export async function recordTake({ entry, project }: OpenProject, args: Record<s
     throw new Error('录音起点须为非负整数帧，时长须为正整数帧')
   }
   const root = dirname(entry.file), id = randomUUID()
-  const path = `assets/${id}.wav`, file = join(root, path)
+  const folderId = videoFolder(sequence.id)
+  const path = `${assetDirectories(project).get(folderId)}/${id}.wav`, file = join(root, path)
   const seconds = framesToSeconds(sequence, duration).toFixed(6)
   await mkdir(dirname(file), { recursive: true })
   guard()
@@ -41,7 +42,7 @@ export async function recordTake({ entry, project }: OpenProject, args: Record<s
     if (!media.waveform?.length) throw new Error('录音波形读取失败，请检查本机 FFmpeg 和 ffprobe')
     if (!media.duration || secondsToFrames(sequence, media.duration) !== duration) throw new Error('录音时长与选区不符')
     const name = `录音 · ${sequence.name} · 第 ${start} 帧`, trackId = randomUUID()
-    project.assets.push({ ...media, id, path, name: `${name}.wav`, tags: [], folder: `视频/${sequence.name}`, folderId: videoFolder(sequence.id), updatedAt: Date.now() })
+    project.assets.push({ ...media, id, path, name: `${id}.wav`, tags: [], folder: `视频/${sequence.name}`, folderId, updatedAt: Date.now() })
     applyTimelineEdit(project, 'timeline.edit', { sequenceId: sequence.id, edits: [
       { op: 'track.add', args: { id: trackId, kind: 'audio', name } },
       { op: 'clip.add', args: { trackId, assetId: id, start, duration } }

@@ -65,7 +65,11 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
       const write = tail.then(commit)
       tail = settleJsonQueue(write)
       const result = await write
-      if (result?.revision) options.committed?.({ projectId: entry.id, revision: result.revision })
+      if (result?.revision) {
+        const { id, status, remote, error } = result.job
+        options.committed?.({ projectId: entry.id, revision: result.revision,
+          job: { id, running: status === 'submitted' && !error, progress: remote?.progress } })
+      }
       return result?.job
     }
     const timer = setTimeout(() => {
@@ -95,7 +99,7 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
   const active = () => { if (retired) throw new Error('创作连接已关闭') }
   const tools: readonly string[] = CREATION_TOOL_OPERATIONS
   const operations = ['settings', 'configure', 'people', 'grants.set', 'create', 'import', 'copy', 'unpack', 'relocate',
-    'forgetRecent', 'assets.createFolder', 'assets.copy', 'assets.move', 'nodes.edit', 'nodes.audio', 'generate.preview', 'generate.confirm', 'generate.cancel', 'generate.attach', 'preview', 'hover', 'playback', 'playback.live', 'recording.take', 'save', ...tools]
+    'forgetRecent', 'assets.createFolder', 'assets.delete', 'assets.copy', 'assets.move', 'nodes.edit', 'nodes.audio', 'generate.preview', 'generate.confirm', 'generate.cancel', 'generate.attach', 'preview', 'hover', 'playback', 'playback.live', 'recording.take', 'save', ...tools]
 
   async function execute({ op, args }: CreationCommand, guard: CreationGuard, actor?: CreationActor, ticket?: number) {
     guard()
@@ -118,7 +122,7 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
         guard()
         workspace ??= new CreationWorkspace(options.userData, options.agentDir)
       }
-      const result = await workspace.run({ op, args }, guard, actor, op === 'render' && ticket !== undefined && options.progress
+      const result = await workspace.run({ op, args }, guard, actor, !actor && ticket !== undefined && options.progress
         ? (frame, total) => { if (!retired) options.progress?.({ ticket, frame, total }) } : undefined)
       if (!actor && 'project' in result && 'entry' in result && result.entry && (op === 'open' || op === 'relocate'
         || op === 'generate.confirm' || op === 'generate.status')) {

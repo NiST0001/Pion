@@ -289,7 +289,10 @@ impl CreationPanel {
         (preview.child(overview), caption.clone(), caption)
     }
 
-    pub(super) fn zoom_board(&mut self, factor: f32) { self.board.camera.zoom(self.board.center(), factor); }
+    pub(super) fn zoom_board(&mut self, factor: f32) {
+        self.board.wheel.cancel();
+        self.board.camera.zoom(self.board.center(), factor);
+    }
 
     fn board_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.prevent_default();
@@ -297,8 +300,12 @@ impl CreationPanel {
         if !self.enabled || self.board.drag.is_some() { return; }
         let d = event.delta.pixel_delta(window.line_height());
         if event.modifiers.shift || d.x.abs() > d.y.abs() {
-            self.board.camera.pan.x += if d.x == px(0.) { d.y } else { d.x };
+            let delta = if d.x == px(0.) { d.y } else { d.x };
+            let immediate = cx.reduce_motion() || self.palette == NativePalette::Contrast || crate::controls::precise_scroll(event);
+            let x = &mut self.board.camera.pan.x;
+            *x = px(self.board.wheel.wheel(x.as_f32(), delta.as_f32(), (f32::MIN, f32::MAX), immediate));
         } else {
+            self.board.wheel.cancel();
             let at = event.position - self.board.rect.get().origin;
             self.board.camera.zoom(at, (d.y.as_f32() * 0.0026).exp());
         }
@@ -306,6 +313,7 @@ impl CreationPanel {
     }
 
     fn press_node(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.board.wheel.cancel();
         let start = e.position - self.board.rect.get().origin;
         let (key, gesture) = if e.button == MouseButton::Middle {
             (String::new(), Gesture::Pan(self.board.camera.pan))
@@ -403,7 +411,9 @@ impl CreationPanel {
         lines
     }
 
-    pub(super) fn node_board(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn node_board(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let x = &mut self.board.camera.pan.x;
+        if let Some(next) = self.board.wheel.advance(x.as_f32(), false, window) { *x = px(next); }
         let p = self.palette;
         let owner = cx.weak_entity();
         let rect = self.board.rect.clone();

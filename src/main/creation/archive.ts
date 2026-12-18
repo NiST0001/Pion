@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { link, mkdir, mkdtemp, open, realpath, rm, unlink, type FileHandle } from 'node:fs/promises'
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { PACKAGE_EXT, PROJECT_EXT, type Asset, type CreationProject, type OpenProject } from '../../shared/creation'
 import { writeAtomicJson } from '../atomic-json-file'
-import { copyContents, original } from './assets'
+import { assetDirectories, primary } from './folders'
+import { availableName, copyContents, createDirectories, original, reportItem, type ItemProgress } from './assets'
 
 // V1: signature, UTF-8 project JSON, then originals in first-use order.
 // Library files come first, followed by any additional originals pinned by completed jobs.
@@ -16,16 +17,24 @@ function portableProject(source: CreationProject) {
   if (source.version !== 1) throw new Error('工程版本暂未支持')
   const { version, id, name, revision, updatedAt, types, entities, sequences, assets, jobs, libraryFolders, nodeCanvases, nodes, nodeFolders } = copyContents(source)
   const files = new Map<string, Pick<Asset, 'name' | 'path'>>()
-  function store({ path, name }: Asset, key: string) {
-    if (!files.has(path)) files.set(path, { name, path: `${originals}/${key}${extname(path)}` })
-    return files.get(path)!.path
+  const directories = assetDirectories({ ...source, assets })
+  const names = new Map<string, Set<string>>()
+  function store(asset: Asset) {
+    const { path } = asset
+    if (!files.has(path)) {
+      const dir = directories.get(primary(asset)) ?? originals
+      const used = names.get(dir) ?? new Set<string>()
+      names.set(dir, used)
+      const name = availableName(basename(path), used)
+      files.set(path, { name, path: `${dir}/${name}` })
+    }
+    return files.get(path)!
   }
   const project: CreationProject = {
     version, id, name, revision, updatedAt, types, entities, sequences, jobs, libraryFolders, nodeCanvases, nodes, nodeFolders,
-    assets: assets.map(asset => ({ ...original(asset), path: store(asset, encodeURIComponent(asset.id)) }))
+    assets: assets.map(asset => ({ ...original(asset), ...store(asset) }))
   }
-  // '@' is escaped in library IDs, so a relink can never reuse the current file's name.
-  for (const job of jobs) for (const ref of job.references ?? []) ref.path = store(ref, `@${files.size}`)
+  for (const job of jobs) for (const ref of job.references ?? []) Object.assign(ref, store(ref))
   return { project, files }
 }
 
@@ -56,7 +65,7 @@ async function copyBytes(source: FileHandle, output: FileHandle, size: number, b
   }
 }
 
-export async function packProject(openProject: OpenProject, file: string): Promise<void> {
+export async function packProject(openProject: OpenProject, file: string, progress?: ItemProgress): Promise<void> {
   const { project, files } = portableProject(openProject.project)
   const root = await realpath(dirname(openProject.entry.file))
   const json = Buffer.from(JSON.stringify(project))
@@ -67,7 +76,9 @@ export async function packProject(openProject: OpenProject, file: string): Promi
     try {
       await output.writeFile(Buffer.concat([signature, lengthPrefix(json.length)]))
       await output.writeFile(json)
+      let completed = 0
       for (const [original, asset] of files) {
+        reportItem(progress, completed++, files.size)
         const path = await realpath(resolve(root, original))
         const local = relative(root, path)
         if (isAbsolute(local) || local === '..' || local.startsWith(`..${sep}`)) throw new Error(`素材在工程目录外：${asset.name}`)
@@ -84,7 +95,7 @@ export async function packProject(openProject: OpenProject, file: string): Promi
   } finally { await unlink(temporary) }
 }
 
-export async function unpackProject(file: string, directory: string): Promise<string> {
+export async function unpackProject(file: string, directory: string, progress?: ItemProgress): Promise<string> {
   const source = await open(file, 'r')
   try {
     const header = await readExactly(source, Buffer.allocUnsafe(signature.length))
@@ -98,9 +109,11 @@ export async function unpackProject(file: string, directory: string): Promise<st
     await mkdir(directory, { recursive: true })
     const root = await mkdtemp(join(resolve(directory), `${name}-`))
     try {
-      await mkdir(join(root, originals))
+      await createDirectories(root, assetDirectories(project).values())
       const buffer = Buffer.allocUnsafe(chunkSize)
+      let completed = 0
       for (const asset of files.values()) {
+        reportItem(progress, completed++, files.size)
         const size = await readLength(source)
         const target = await open(join(root, asset.path), 'wx')
         try {

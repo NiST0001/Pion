@@ -63,7 +63,10 @@ impl Browser {
             match event {
                 InputEvent::Change => this.preview_address(window, cx),
                 InputEvent::Focus if this.edited(cx) => this.preview_address(window, cx),
-                InputEvent::Blur if this.preview.take().is_some() => cx.notify(),
+                InputEvent::Blur => {
+                    if !this.reading && this.edited(cx) { this.reset_address(window, cx); }
+                    cx.notify();
+                }
                 _ => {}
             }
         }).detach();
@@ -177,7 +180,10 @@ impl Browser {
                     this.reset_address(window, cx);
                     this.manager.message = Some("回收站为空".into());
                 }
-                Err(error) => this.issue = Some(format!("无法打开目录 · {error}")),
+                Err(error) => {
+                    if !changed && !composing { this.reset_address(window, cx); }
+                    this.issue = Some(format!("无法打开目录 · {error}"));
+                }
             }
             if changed && !composing { this.preview_address(window, cx); }
         });
@@ -261,6 +267,12 @@ impl Browser {
     }
 
     pub(super) fn current(&self) -> bool { self.picker.borrow().pending().is_some_and(|(id, _)| id == self.id) }
+
+    pub(super) fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.views.enlarged = false;
+        self.address.update(cx, |s, cx| { s.focus(window, cx); s.select_all(window, cx); });
+        cx.notify();
+    }
 
     fn reset_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.preview = None;
@@ -457,7 +469,7 @@ impl Browser {
         } else if plain && k == "escape" {
             if !event.is_held {
                 if self.views.enlarged { self.action(Zoom, window, cx); }
-                else if address && self.edited(cx) {
+                else if address {
                     self.reset_address(window, cx);
                     window.focus(&self.list, cx);
                 } else { self.action(Cancel, window, cx); }
@@ -467,9 +479,11 @@ impl Browser {
             p.step(k == "up");
             self.reveal(window);
         } else if command && matches!(k, "l" | "f") {
-            self.views.enlarged = false;
-            let field = if k == "l" { &self.address } else { &self.search };
-            field.update(cx, |s, cx| { s.focus(window, cx); s.select_all(window, cx); });
+            if k == "l" { self.edit_address(window, cx); }
+            else {
+                self.views.enlarged = false;
+                self.search.update(cx, |s, cx| { s.focus(window, cx); s.select_all(window, cx); });
+            }
         } else if command && k == "h" {
             if !event.is_held { self.action(Hidden, window, cx); }
         } else if plain && k == "f5" {

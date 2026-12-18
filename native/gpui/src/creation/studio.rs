@@ -13,6 +13,36 @@ pub(super) fn find<'a>(list: &'a Value, key: &str) -> Option<&'a Value> {
     rows(list).iter().find(|item| id(item) == key)
 }
 
+impl CreationPanel {
+    // Display state stays outside property drafts and is retired with the section.
+    pub(super) fn section(&self, key: &'static str, title: &str, initial: bool, body: Div,
+        window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.section_on(None, key, title, initial, body, window, cx)
+    }
+
+    pub(super) fn section_on(&self, layer: Option<&Surface>, key: &'static str, title: &str, initial: bool,
+        body: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (header, open) = self.section_header(layer, key, title, initial, window, cx);
+        header.children(motion::drawer(key, open.then_some((0, body.pt_2())), self.palette, window, cx))
+    }
+
+    pub(super) fn section_header(&self, layer: Option<&Surface>, key: &'static str, title: &str, initial: bool,
+        window: &mut Window, cx: &mut Context<Self>) -> (Div, bool) {
+        let state = window.use_keyed_state((ElementId::from(key), "expanded"), cx, |_, _| initial);
+        let open = *state.read(cx);
+        let header = style::action_on(layer, (ElementId::from(key), "toggle"), title.to_owned(),
+            self.enabled, self.wire.scope().epoch, self.palette, window, cx)
+            .w_full().min_w_0().h(px(34.)).px_3().justify_between().text_size(px(16.))
+            .aria_expanded(open).child(if open { "▾" } else { "›" })
+            .on_click(cx.listener(move |this, event, window, cx| {
+                if !this.enabled || !crate::controls::primary_activation(event) || this.settings_composing(window, cx) { return; }
+                state.update(cx, |expanded, cx| { *expanded = !*expanded; cx.notify(); });
+                cx.stop_propagation();
+            }));
+        (div().min_w_0().w_full().flex_none().flex().flex_col().child(header), open)
+    }
+}
+
 pub(super) fn heading(title: &str) -> Div {
     div().min_w_0().text_size(px(19.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD)
         .child(title.to_owned())

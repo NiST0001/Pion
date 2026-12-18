@@ -1,4 +1,5 @@
 //! Retained P5 plugin store. The sidecar owns every effect and the actual drain.
+use pion_native_dev::scroll::SmoothViewport;
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{ClickEvent, Context, ElementId, Entity, EntityInputHandler, EventEmitter, Focusable, Pixels, ScrollHandle, Window, div, prelude::*, px};
@@ -513,8 +514,7 @@ impl Render for PluginsPanel {
             .child(panel_style::settings_header("插件", "管理当前 Agent 用户级扩展与资源。官方目录仅在明确获取时联网。", self.palette));
         let state = &self.state;
         let scroll = state.view as usize;
-        let scroller = div().id(("plugins-scroll", scroll)).size_full().flex().flex_col().overflow_y_scroll()
-            .track_scroll(&self.scroll[scroll]);
+        let scroller = div().id(("plugins-scroll", scroll)).size_full().flex().flex_col().smooth_y(window, cx, Some(&self.scroll[scroll]));
         if !state.scope.active { return scroller; }
         let finish = |body| scroller.child(panel_style::scroll_body(self.topbar_inset, body));
         let controls = panel_style::actions;

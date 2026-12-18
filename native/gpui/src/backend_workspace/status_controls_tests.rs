@@ -46,10 +46,7 @@ fn pump_until(workspace: &mut Workspace, cx: &mut App, done: impl Fn(&Workspace)
             assert!(!matches!(event, OwnerEvent::Fault { .. } | OwnerEvent::Rejected { .. }), "{event:?}");
             workspace.chat.catalog.observe(&event);
             workspace.catalog_navigation_event(&event, true, cx);
-            workspace.observe_models(true);
-            // Match the real pump's confirmed, visible selection, even after Close clears model_scope.
-            let current = workspace.model_selection().cloned();
-            workspace.models.owner_event(&event, current.as_ref());
+            workspace.model_owner_event(&event);
             // The headless window has no reading-dialog admission.
             assert!(workspace.commands.owner_event(&event, None, false, cx).is_none());
             workspace.chat.handle_event(event);
@@ -604,7 +601,10 @@ fn cross_project_draft_start_upgrades_an_open_picker_before_the_first_send() {
         assert_eq!(w.models.search(), Some(opening));
         assert_eq!(w.model_action_selection(), Some(&next));
         action(w, view, ModelAction::Choose(1), window, cx);
+        w.observe_model_visibility(false);
         settle_models(w, 3, cx);
+        w.advance_models(false, false);
+        w.advance_models(true, false);
         assert_eq!(w.status_captions(&next).0, "p/two · api");
         assert!(!w.chat.advance_draft_start());
     });
@@ -654,8 +654,7 @@ fn home_prepares_empty_project_once_and_adopts_start_controls() {
         view.update(cx, |view, cx| view.set_chat_context(false, &selection.route, CHAT_TAB, window, cx));
         pump_until(workspace, cx, |w| w.chat.draft_selection_ready() && w.chat.trusted() && w.chat.policy_ready());
         workspace.prepare_home(cx);
-        workspace.project_picker.handoff = Some((selection.revision, None, "previous".into(), "high".into()));
-        assert_eq!(workspace.status_captions(&selection), ("previous".into(), "high".into()));
+        assert_eq!(workspace.status_captions(&selection), Default::default());
         assert!(workspace.chat.advance_draft_start());
         pump_until(workspace, cx, |w| w.chat.prepared_backend_id() == Some("backend-a"));
         workspace.prepare_home(cx);
@@ -663,7 +662,7 @@ fn home_prepares_empty_project_once_and_adopts_start_controls() {
         assert_eq!(workspace.chat.selection(), Some(&selection));
         assert_eq!(workspace.chat.current_yolo(), Some(false));
         assert!(workspace.chat.can_toggle_subagents());
-        expect_projection(workspace, view, &selection, (true, true, true), "p/one · api", "off", cx);
+        expect_projection(workspace, view, &selection, (true, true, true), "", "off", cx);
         workspace.handle_session_control(&request(&selection, SessionControl::Plan), view, window, cx);
         assert_eq!(workspace.chat.current_mode(), Some(ConversationMode::Plan));
         assert!(workspace.status_control_admission(&selection.route).3);
@@ -714,7 +713,7 @@ fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
         assert_eq!(workspace.chat.current_mode(), Some(ConversationMode::Build));
 
         settle_models(workspace, 1, cx);
-        expect_projection(workspace, view, &a, (true, true, true), "p/one · api", "off", cx);
+        expect_projection(workspace, view, &a, (true, true, true), "", "off", cx);
         // Explicit choice writes now. The already visible picker survives
         // focus loss; switching pages leaves the original wire flight alone.
         let displayed = |workspace: &Workspace| workspace.models.controls().unwrap().1.into_iter()
@@ -730,7 +729,7 @@ fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
         assert!(workspace.models.pending());
         let ticket = workspace.chat.tickets().get();
         workspace.handle_session_control(&thinking, view, window, cx);
-        expect_projection(workspace, view, &a, (false, true, true), "p/one · api", "off", cx);
+        expect_projection(workspace, view, &a, (false, true, true), "", "off", cx);
         let scale = workspace.models.thinking_scale().unwrap();
         workspace.action(&WorkspaceRequest { revision: a.revision,
             action: WorkspaceAction::Model(scale.token, ModelAction::Choose(1)) }, view, window, cx);

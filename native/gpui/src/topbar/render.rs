@@ -1,5 +1,6 @@
 //! Compose the tab strip and publish its measured geometry.
 
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 
 impl TopbarView {
@@ -162,8 +163,7 @@ impl Render for TopbarView {
             } else { pitch }).sum::<f32>() + creation_width;
             let mut tabs = div().id("workspace-tabs").flex().flex_1().min_w_0().h_full()
                 .when(oneiron, |row| row.max_w(px(strip_width)))
-                .when(profile || oneiron, |row| row.role(Role::TabList).aria_label("工作区页签")
-                    .overflow_x_scroll().track_scroll(&self.tab_scroll));
+                .when(profile || oneiron, |row| row.role(Role::TabList).aria_label("工作区页签"));
             let gesture = self.gesture.as_ref().filter(|_| self.valid_gesture(window)).map(|(g, _)| g);
             let dragging = gesture.filter(|g| g.dragging()).map(|g| g.tab);
             let destination = gesture.and_then(|g| g.drag_preview()).and_then(|(_, target)| match target {
@@ -279,7 +279,7 @@ impl Render for TopbarView {
                     }))
                     .child(title));
             }
-            tabs
+            tabs.when(profile || oneiron, |tabs| tabs.smooth_x(window, cx, Some(&self.tab_scroll)))
         };
         if oneiron { content = content.child(self.oneiron_links(false, memory_branch, now, window, cx)); }
         content = content.child(tabs).child(self.oneiron_links(true, None, now, window, cx));

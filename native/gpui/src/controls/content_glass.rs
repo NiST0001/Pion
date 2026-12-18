@@ -43,7 +43,7 @@ impl SurfaceLevel {
     }
 
     pub(crate) fn button(self, radius: f32, lift: f32) -> impl IntoElement + use<> {
-        Surface { level: self, radius, lift, composer: false, material: None }
+        Surface { level: self, radius, lift, composer: false, material: Some(GlassPose::selection_card) }
     }
 }
 
@@ -280,7 +280,7 @@ impl Surface {
 }
 
 pub(crate) fn surface(level: SurfaceLevel, radius: f32) -> impl IntoElement + use<> {
-    level.button(radius, 0.)
+    Surface { level, radius, lift: 0., composer: false, material: None }
 }
 
 /// The button keeps its layout and hit box; its label follows the projected face.
@@ -412,7 +412,7 @@ pub(crate) fn paint_lift(bounds: Bounds<Pixels>, radius: f32, lift: f32, window:
 pub(crate) fn register_floating(bounds: Bounds<Pixels>, radius: f32, lift: f32, window: &Window) {
     if let Some(lease) = current(window) {
         lease.register_control(bounds, bounds, Surface {
-            level: SurfaceLevel::Raised, radius, lift, composer: false, material: None,
+            level: SurfaceLevel::Raised, radius, lift, composer: false, material: Some(GlassPose::selection_card),
         }, window);
     }
 }

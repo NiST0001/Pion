@@ -1,4 +1,5 @@
 //! The same shortcuts become a horizontal strip in a narrow picker.
+use pion_native_dev::scroll::SmoothViewport;
 use super::{PlaceEdit, browser::{Action, Browser}, directory::Visit, places::{Display, Favorite}};
 use crate::{controls::{RowBand, StatusHint, primary_activation}, glass_window::project_picker::popup_button,
     p4_models::panel_style as style, sidebar::{PlaceMark, place_icon}, theme::NativePalette};
@@ -147,7 +148,7 @@ impl Browser {
         // Virtual rows are built after deferred dialog layout. Carry the popup's glass scope.
         let layer = crate::controls::content_glass::picker_option(window);
         if !wide {
-            return div().id("file-places").flex().flex_none().items_center().gap_2().h(px(38.)).overflow_x_scroll()
+            return div().id("file-places").flex().flex_none().items_center().gap_2().h(px(38.)).smooth_x(window, cx, None)
                 .children(views).child(modes).child(buttons).children(picker.places.folders.iter().map(|folder|
                     div().w(width).h_full().flex_none().child(self.favorite(folder, &*layer, window, cx)))).child(extras)
                 .into_any_element();

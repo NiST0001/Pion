@@ -1,4 +1,5 @@
 //! The secondary button picks a lane and a frame without starting the current pointer tool.
+use pion_native_dev::scroll::SmoothViewport;
 use super::*;
 use crate::controls::primary_activation;
 use gpui::{AnyElement, FocusHandle};
@@ -73,7 +74,17 @@ impl CreationPanel {
                 }
             }));
         let body = if let Some(block) = self.picked_block(lane) {
-            self.effect_menu(body, block, audio(lane), window, cx)
+            let body = self.effect_menu(body, block, audio(lane), window, cx);
+            if ai(block) {
+                let title = if audio(block) { "转换为音频片段" } else { "转换为视频片段" };
+                let convert = self.lane_item("convert".into(), title.into(), window, cx,
+                    |this, cx| this.timeline_command("version.convert", json!({}), cx));
+                body.child(if block["selectedId"].is_string() { convert } else {
+                    let forced = self.palette == NativePalette::Contrast;
+                    style::Projected(convert.0.disabled(true).tooltip(move |_, cx|
+                        cx.new(|_| crate::controls::StatusHint("请先选择生成结果".into(), forced)).into()))
+                })
+            } else { body }
         } else {
             self.insert_menu(body, audio(lane), window, cx)
         };
@@ -135,7 +146,7 @@ impl CreationPanel {
                 }).unwrap_or_default()
             });
             body = body.child(studio::caption("从本视频素材添加", self.palette).px_3().py_1())
-                .child(div().id("video-menu-assets").w_full().h(height).flex().flex_col().overflow_y_scroll().child(entries));
+                .child(div().id("video-menu-assets").w_full().h(height).flex().flex_col().smooth_y(window, cx, None).child(entries));
         }
         body
     }

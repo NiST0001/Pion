@@ -15,7 +15,10 @@ impl CreationPanel {
         pane.settings = self.settings.clone();
         pane.wire.set_scope(self.wire.scope().clone());
         #[cfg(feature = "creation")]
-        pane.hover.set_scope(self.wire.scope().clone());
+        {
+            pane.hover.set_scope(self.wire.scope().clone());
+            pane.activity = self.activity.clone();
+        }
         pane.copy_project(&self.data);
         pane
     }
@@ -41,16 +44,18 @@ impl CreationPanel {
     }
 
     fn copy_project(&mut self, source: &Value) {
-        for key in ["project", "entry", "entries", "recent", "assetFolders", "nodeOutputs", "videoPosition",
+        for key in ["project", "entry", "entries", "recent", "assetFolders", "assetDirectories", "nodeOutputs", "videoPosition",
             "grants", "canUndo", "canRedo", "lastEdit"] {
             if let Some(value) = source.get(key) { self.data[key] = value.clone(); }
         }
+        #[cfg(feature = "creation")]
+        if source.get("project").is_some() { self.update_missing_media(); }
     }
 
     pub(crate) fn share_reply(&mut self, payload: &Value, cx: &mut Context<Self>) {
         if let Some(settings) = payload.get("settings") {
             self.settings = settings.clone();
-            if !self.available() { self.release(); }
+            if !self.available() { self.release(cx); }
         } else if let Some(project) = payload.get("project") {
             if project["id"] != self.data["project"]["id"] {
                 self.switch_page(self.page, "", project["id"].as_str());
@@ -138,7 +143,32 @@ fn split_editors_share_the_first_open_and_route_replies_back_to_their_own_contro
         assert_eq!(entities.read(cx).selected, "local");
         assert_eq!(entities.read(cx).data["project"]["revision"], 6);
         assert!(assets.read(cx).ready());
-        view.update(cx, |w, cx| w.creation_changed("a", 7, cx));
+
+        let reading = |pane: &Entity<CreationPanel>, cx: &App| {
+            let pane = pane.read(cx);
+            pane.activity.reading(pane.page, cx)
+        };
+        let draw = |cx: &mut App| AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        }).unwrap();
+        assets.update(cx, |p, cx| p.send("assets.import", json!({"paths":["a","b"]}), cx));
+        let ticket = requests.borrow().last().unwrap().ticket;
+        let measure = |ticket, cx: &mut App| view.update(cx, |w, cx|
+            w.creation_progress(&json!({"ticket":ticket,"frame":1,"total":2}), cx));
+        assert_eq!(reading(&entities, cx), Some(("导入中", None)));
+        draw(cx);
+        measure(ticket + 1, cx);
+        assert_eq!(reading(&assets, cx), Some(("导入中", None)));
+        measure(ticket, cx);
+        assert_eq!(reading(&entities, cx), Some(("导入中", Some(50.))));
+        draw(cx);
+        pages(&[Entities], cx);
+        reply("assets.import", json!({"error":"导入失败"}), cx);
+        measure(ticket, cx);
+        assert!(reading(&entities, cx).is_none());
+        pages(&[Entities, Assets], cx);
+        view.update(cx, |w, cx| w.creation_changed("a", 7, &Value::Null, cx));
         reply("open", project(7), cx);
         assert_eq!(entities.read(cx).data["project"]["revision"], 7);
         assert_eq!(assets.read(cx).data["project"]["revision"], 7);
@@ -154,6 +184,18 @@ fn split_editors_share_the_first_open_and_route_replies_back_to_their_own_contro
         assert_eq!(entities.read(cx).selected, "actor");
         pages(&[Entities], cx);
         assert!(!assets.read(cx).enabled);
+        entities.update(cx, |p, cx| p.refresh(cx));
+        let mut active = project(8);
+        active["project"]["jobs"] = json!([{"id":"j","input":{"kind":"image","provider":"evolink"},"status":"submitted"}]);
+        reply("open", active, cx);
+        entities.update(cx, |p, _| p.form["entity"] = json!({"name":"未保存"}));
+        assert_eq!(reading(&entities, cx), Some(("生成中", None)));
+        draw(cx);
+        view.update(cx, |w, cx| w.creation_changed("a", 9, &json!({"id":"j","running":true,"progress":"35"}), cx));
+        assert_eq!(reading(&entities, cx), Some(("生成中", Some(35.))));
+        assert_eq!(entities.read(cx).data["project"]["revision"], 8);
+        view.update(cx, |w, cx| w.creation_changed("a", 10, &json!({"id":"j","running":false}), cx));
+        assert!(reading(&entities, cx).is_none());
         assert!(requests.borrow().is_empty());
         cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
     });

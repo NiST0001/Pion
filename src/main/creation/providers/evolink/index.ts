@@ -2,7 +2,7 @@ import { createWriteStream, openAsBlob } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { CreationGuard, GenerationJob, OpenProject } from '../../../../shared/creation'
-import { downloadDirectory, type Result } from '../mapping'
+import { downloadDirectory, reportPercent, type Result } from '../mapping'
 import { evoRequest } from './request'
 
 const api = 'https://api.evolink.ai/v1'
@@ -60,6 +60,7 @@ export async function runEvoLink(open: OpenProject, job: GenerationJob, action: 
       const task = await response.json() as Task
       if (!task.id) return { status, error: 'EvoLink 未返回任务编号，请核对账号记录' }
       remote.taskId = task.id
+      reportPercent(remote, task.progress)
       if (task.status === 'failed') return { status: 'failed', remote, error: `EvoLink 生成失败：${task.error?.code ?? '请核对原任务'}` }
       return { status: 'submitted', remote }
     }
@@ -70,19 +71,20 @@ export async function runEvoLink(open: OpenProject, job: GenerationJob, action: 
     const task = await response.json() as Task
     if (task.id !== remote.taskId || task.type && task.type !== job.input.kind) return { status, error: 'EvoLink 回执与原任务不符' }
     if (task.status === 'failed') return { status: 'failed', remote, error: `EvoLink 生成失败：${task.error?.code ?? '请核对原任务'}` }
-    if (task.progress != null) remote.progress = String(task.progress)
-    else delete remote.progress
+    reportPercent(remote, task.progress)
     if (task.status !== 'completed') return { status, remote }
     if (!task.results?.length || (job.input.kind === 'video' && task.results.length !== 1)) {
       return { status, error: '请核对 EvoLink 原任务的交付文件' }
     }
     remote.ready = 'true'
-    if (task.results.length > 1) remote.count = String(task.results.length)
+    const results = [...new Set(task.results)]
+    if (results.length > 1) remote.count = String(results.length)
+    else delete remote.count
     if (action === 'status') return { status, remote }
     operation = '取回原件'
     const directory = await downloadDirectory(open, 'evolink')
     const files: string[] = []
-    for (const [index, url] of task.results.entries()) {
+    for (const [index, url] of results.entries()) {
       guard()
       files.push(await download(directory, job, url, index))
     }

@@ -2,7 +2,7 @@ import type { CreationProject, Director, EntityRef, GenerationInput, Keyframe, S
 import { subject } from './lanes'
 import { videoRatio } from './providers/evolink/catalog'
 import { inheritedRatio } from './providers/options'
-import { mentions, resolveEntity } from './entities'
+import { assetMentions, mentions, resolveEntity } from './entities'
 import { framesToSeconds, modelDurations, secondsToFrames, shotPlan } from './timeline'
 
 type FrameSpan = { start: number; duration: number; assetId?: string }
@@ -41,7 +41,10 @@ export function compileTrack(project: CreationProject, sequenceId: string, track
   const video = track.kind === 'aiVideo'
   const provider: GenerationInput['provider'] = video ? track.provider ?? 'jimeng-novel' : 'local'
   const mode = track.mode ?? (video ? 'references' : 'music')
-  const time = (frame: number) => `${Number(framesToSeconds(sequence, frame).toFixed(6))}s`
+  const time = (frame: number) => {
+    const seconds = framesToSeconds(sequence, frame)
+    return `${video ? Math.round(seconds) : Number(seconds.toFixed(6))}s`
+  }
   const refs = new Map<string, { ref: EntityRef; name: string; voice?: string }>()
   const entityRef = (ref: EntityRef) => {
     const key = JSON.stringify([ref.entityId, ref.variantId])
@@ -70,6 +73,16 @@ export function compileTrack(project: CreationProject, sequenceId: string, track
     const { prompt, entities = [], fields = {}, assetIds = [] } = layer
     const parts = [prompt, ...Object.entries(fields).filter(([, value]) => video || value.trim())
       .map(([name, value]) => `${name}：${value}`)]
+    for (const [i, text] of parts.entries()) {
+      parts[i] = assetMentions(project, text, item => {
+        if (mode !== 'animatic') return reference(item.id)
+        const extras = [...new Set(track.director?.animaticAssetIds)]
+        const index = extras.filter(id => assets.get(id) === item.kind).indexOf(item.id)
+        if (index < 0) throw new Error(`请在预演视频的另附原件中选择「${item.name}」`)
+        const n = index + (item.kind === 'video' ? 2 : 1)
+        return provider === 'evolink' ? `@${item.kind}${n}` : `另附素材 ${extras.indexOf(item.id) + 1}`
+      })
+    }
     // Resolve each name against the nearest cast before joining the shots.
     if (video) {
       const parents = [shot?.entities, director.entities]
@@ -96,7 +109,9 @@ export function compileTrack(project: CreationProject, sequenceId: string, track
   })
   if (video) {
     shotPlan(track).forEach((shot, index) => {
-      lines.push(`镜头 ${index + 1} [${time(shot.start)}–${time(shot.end)}]：${describe(shot)}`)
+      const start = time(shot.start), end = time(shot.end)
+      const span = start === end ? start : `${start}–${end}`
+      lines.push(`镜头 ${index + 1} [${span}]：${describe(shot)}`)
       for (const frame of shot.frames) {
         const notes = describe(frame, shot)
         if (notes) lines.push(`  关键帧 [${time(frame.at)}]：${notes}`)
@@ -116,7 +131,7 @@ export function compileTrack(project: CreationProject, sequenceId: string, track
       // A sole pinned track look disambiguates the bare name. An explicitly named different speaker takes its place.
       const fallback = !entities.length && director.entities?.length === 1 ? director.entities : undefined
       const mentioned = [...entities]
-      text = mentions(project, { mode: 'tts', prompt: text, entities: fallback ?? entities }, ref => mentioned.push(ref))
+      text = mentions(project, { mode: 'tts', prompt: assetMentions(project, text, () => ''), entities: fallback ?? entities }, ref => mentioned.push(ref))
       entities = mentioned
     }
     return { text: text.trim(), entities }

@@ -8,7 +8,7 @@ export interface Asset {
   width?: number; height?: number; duration?: number; fps?: number
   videoDecoder?: 'libvpx-vp9' | 'libvpx'
   color?: { primaries: string; transfer: string; matrix: string; range: string }
-  audioStreams?: number; thumbnail?: string; waveform?: number[]; waveforms?: (number[] | null)[]; jobId?: string
+  audioStreams?: number; previewKey?: string; thumbnail?: string; waveform?: number[]; waveforms?: (number[] | null)[]; jobId?: string
 }
 export interface EntityField { name: string; kind: 'text' | 'longText' | 'number' | 'choice' | 'color' | MediaKind; options?: string[] }
 export interface EntityType { id: string; name: string; fields: EntityField[] }
@@ -52,6 +52,7 @@ export interface CreationNode extends CanvasItem {
     | 'generateAudio' | 'options' | 'effort' | 'mode'> & { modelSpec?: VisualModelSpec }
 }
 export interface GenerationJob {
+  pendingPng?: string
   nodeId?: string; canvasId?: string
   id: string; createdAt: number; input: GenerationInput; status: 'draft' | 'quoted' | 'submitted' | 'done' | 'failed' | 'unknown'
   draft?: Pick<GenerationInput, 'prompt' | 'assetIds'>
@@ -112,6 +113,7 @@ export interface CreationProject {
   version: 1; id: string; name: string; revision: number; updatedAt: number
   assets: Asset[]; types: EntityType[]; entities: CreationEntity[]; sequences: Sequence[]; jobs: GenerationJob[]
   libraryFolders?: string[]
+  deletedAssets?: Pick<Asset, 'id' | 'name' | 'path' | 'jobId'>[]
   nodeCanvases?: NodeCanvas[]; nodes?: CreationNode[]; nodeFolders?: NodeFolder[]
 }
 export interface ProjectEntry { id: string; name: string; file: string; openedAt: number }
