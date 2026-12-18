@@ -323,7 +323,7 @@ impl CreationPanel {
             bar = bar.child(self.action("creation-permissions", "协作授权", window, cx,
                 |this, cx| this.show(Permissions, cx)).selected(self.page == Permissions));
             if studio {
-                let count = rows(&project["jobs"]).len();
+                let count = self.module_jobs().count();
                 let title = if count == 0 { "生成任务".into() } else { format!("生成任务 · {count}") };
                 bar = bar.child(studio::active(self.action("creation-inbox", &title, window, cx,
                     move |this, _| this.show_jobs(!inbox)), inbox, p, window, cx));
@@ -369,6 +369,12 @@ impl CreationPanel {
             Permissions => self.permissions_page(window, cx), Home | Settings => self.home_page(window, cx),
         };
         let content = if studio { motion::page("creation-jobs", inbox as usize, content, p, window, cx) } else { content };
+        if has_project && !inbox && matches!(self.page, Assets | Images | Nodes | Video) {
+            let folder = self.asset_folder().unwrap_or_else(|| "folder:".into());
+            if studio::find(&self.data["assetFolders"], &folder).is_some() {
+                return self.asset_destination(body.child(content), folder, cx);
+            }
+        }
         body.child(content)
     }
 }

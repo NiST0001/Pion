@@ -6,7 +6,7 @@ import { defineTool, SessionManager, type ModelRuntime } from '@earendil-works/p
 import { contentText, getSupportedThinkingLevels, type Usage } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
 import { SUBAGENT_THINKING_LEVELS } from '../../shared/subagents'
-import type { Bot, RoleProfile } from '../../shared/bots'
+import type { Bot, BotRun, RoleProfile } from '../../shared/bots'
 import { writeAtomicJson } from '../atomic-json-file'
 import { readRuntimeSubagentSettings, type createSubagentRunner, type SubagentResult } from '../agent/subagents'
 import { readJson } from './repository'
@@ -18,7 +18,8 @@ interface Worker extends RoleProfile { path?: string; ended?: boolean; runId?: s
 interface Run { controller: AbortController; work: Promise<SubagentResult> }
 
 export function managedSessions(paths: BotPaths, profile: () => Bot, models: () => ModelRuntime,
-  run: ReturnType<typeof createSubagentRunner>, preparePlugins: () => Promise<string>) {
+  run: ReturnType<typeof createSubagentRunner>, preparePlugins: () => Promise<string>,
+  start: (details: Omit<BotRun, 'started' | 'status'>) => (status: BotRun['status'], tokens?: number, error?: string) => void) {
   const file = join(paths.runtime, 'work-sessions.json')
   const active = new Map<string, Run>()
   const results: { session: string; status: string; text: string }[] = []
@@ -83,6 +84,7 @@ export function managedSessions(paths: BotPaths, profile: () => Bot, models: () 
       if (!message) throw new Error('请提供工作内容')
       const controller = new AbortController()
       worker.runId = randomUUID()
+      const done = start({ role: 'worker', session: id, runId: worker.runId, model: worker.model, thinkingLevel: worker.thinkingLevel })
       const work = (async () => {
         const dir = join(paths.sessions, 'work', id)
         await mkdir(dir, { recursive: true })
@@ -102,6 +104,7 @@ export function managedSessions(paths: BotPaths, profile: () => Bot, models: () 
       })().catch((error): SubagentResult => ({ name: id, status: 'failed', text: String(error) }))
       active.set(id, { controller, work })
       void work.then(reply => {
+        done(reply.status, reply.usage?.totalTokens, reply.status === 'failed' ? reply.text : undefined)
         active.delete(id)
         latest.set(id, reply)
         results.push({ session: id, status: reply.status, text: reply.text })

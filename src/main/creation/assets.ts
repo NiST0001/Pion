@@ -183,6 +183,17 @@ export async function applyAssetEdit(open: OpenProject, op: string, args: Record
     case 'assets.import':
       await importAssets(open, strings(args.paths), typeof args.folderId === 'string' ? args.folderId : undefined)
       return
+    case 'assets.copy': {
+      const selected = strings(args.ids).map(byId(assets).get)
+      const root = dirname(open.entry.file)
+      const added = await importAssets(open, selected.map(a => join(root, a.path)), args.folderId as string)
+      added.forEach((asset, i) => {
+        asset.name = selected[i].name
+        asset.tags = [...selected[i].tags]
+      })
+      return
+    }
+    case 'assets.move':
     case 'assets.update': {
       const selected = strings(args.ids).map(byId(assets).get)
       const folder = args.folderId !== undefined || typeof args.folder === 'string'
@@ -196,7 +207,11 @@ export async function applyAssetEdit(open: OpenProject, op: string, args: Record
       const updatedAt = Date.now()
       for (const asset of selected) {
         if (typeof args.name === 'string' && args.name.trim()) asset.name = args.name.trim()
-        if (folder) placeAsset(asset, folder)
+        if (op === 'assets.move' && folder && typeof args.from === 'string' && asset.links?.includes(args.from)) {
+          // Moving a linked entry leaves the original in its own directory.
+          linkAsset(asset, args.from, true)
+          linkAsset(asset, folder.id)
+        } else if (folder) placeAsset(asset, folder)
         if (typeof link === 'string') linkAsset(asset, link, args.unlink !== undefined)
         if (tags) asset.tags = [...tags]
         if (folder || tags || args.name !== undefined) asset.updatedAt = updatedAt

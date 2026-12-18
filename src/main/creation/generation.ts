@@ -209,18 +209,50 @@ async function execute(open: OpenProject, job: Job, action: 'confirm' | 'status'
     return
   }
   const result = await runVisual(view, job, action, guard)
-  // Only finish() records delivery. A status check never imports or selects a version.
+  await applyVisual(open, job, result, action === 'confirm')
+}
+
+async function applyVisual(open: OpenProject, job: Job, result: Awaited<ReturnType<typeof runVisual>>, deliver: boolean) {
   job.status = result.status
   if (result.remote) job.remote = result.remote
   job.error = result.error
   const files = result.files ?? (result.file ? [result.file] : [])
-  if (action === 'confirm' && files.length) {
+  if (deliver && files.length) {
     try {
       await importResult(open, job, files)
     } catch {
       job.status = 'submitted'
       job.error = `结果未入库，请核对已取回的原件：${relative(dirname(open.entry.file), files[0])}`
     }
+  }
+}
+
+// Query and download outside the edit queue. Only the returned commit touches the project.
+export async function collectVisual(projects: CreationProjects, entry: OpenProject['entry'], source: Job, guard: CreationGuard) {
+  const open = await projects.readEntry(entry)
+  const current = (view: OpenProject) => view.project.jobs.find(j => j.id === source.id && j.status === 'submitted'
+    && j.remote?.runId === source.remote?.runId && j.remote?.threadId === source.remote?.threadId
+    && j.remote?.taskId === source.remote?.taskId)
+  const job = current(open)
+  if (!job) return
+  const view = requestView(open, job)
+  let result = job.remote?.ready === 'true' ? undefined : await runVisual(view, job, 'status', guard)
+  if (!result || (result.status === 'submitted' && !result.error && result.remote?.ready === 'true')) {
+    guard()
+    result = await runVisual(view, { ...job, remote: result?.remote ?? job.remote }, 'confirm', guard)
+  }
+  const receipt = result
+  return async () => {
+    guard()
+    const latest = await projects.open(entry.id)
+    const target = current(latest)
+    if (!target) return
+    const previous = JSON.stringify(target)
+    await applyVisual(latest, target, receipt, true)
+    if (previous === JSON.stringify(target)) return { job: target }
+    guard()
+    const saved = await projects.checkpoint(latest)
+    return { job: target, revision: saved.project.revision }
   }
 }
 

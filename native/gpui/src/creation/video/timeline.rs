@@ -440,11 +440,10 @@ impl CreationPanel {
         } else if !toggle {
             self.video.drag = Some(Drag { target, anchor, origin_y: event.position.y, delta: 0, destination: None, still, snap, scale_key, points, edges, ids, revision: self.data["project"]["revision"].clone() });
         }
-        cx.stop_propagation();
+        if !t.is_empty() { cx.stop_propagation(); }
         cx.notify();
     }
 
-    // Keep this a local timeline gesture: a global GPUI drag pauses the workbench's input owner.
     pub(super) fn video_asset_source<E: Styled + InteractiveElement>(&self, handle: E, source: &Value, cx: &mut Context<Self>) -> E {
         if !self.ready() { return handle; }
         let asset = AssetDrag::new(source);
@@ -492,7 +491,7 @@ impl CreationPanel {
         });
         let current = self.ready() && self.data["project"]["revision"] == drag.revision;
         // A release back on the version button still belongs to its normal selection click.
-        let allow_click = current && asset.version_track.is_some() && landing.is_none();
+        let allow_click = current && landing.is_none() && (asset.version_track.is_some() || cx.has_active_drag());
         self.video.drag = None;
         if current && let Some((track, at, action)) = landing {
             self.video.track = track;
@@ -1004,7 +1003,7 @@ impl CreationPanel {
                 .min_w_0().max_w_full().rounded(px(10.)).text_size(px(14.)).line_height(px(20.))
                 .when(!cover.is_empty(), |d| d.child(self.thumb(cover, 44., 34.)))
                 .child(div().max_w(px(140.)).truncate().child(label(&asset["name"]).to_owned())).child(title);
-            let handle = self.video_asset_source(handle, asset, cx);
+            let handle = self.video_asset_source(self.asset_source(handle, asset, cx), asset, cx);
             panel = panel.child(style::actions().child(style::selection_feedback(handle, key,
                 self.wire.scope().epoch, self.ready(), 10., p, window, cx).with_images()));
         }

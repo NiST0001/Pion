@@ -48,7 +48,21 @@ export interface Fact {
 }
 export type MemoryChange = { operation: 'remember' | 'update' | 'forget'; id?: string; content: string; weight: number; confidence: number }
 export interface BotTurnEntry { id: string; parentId: string | null; role: 'user' | 'assistant'; text: string; error?: 'assistant-error' }
+export interface BotRun {
+  role: Stage | 'memory' | 'worker' | 'daily' | 'retain'
+  model: BotModel | null
+  thinkingLevel?: string | null
+  session?: string
+  runId?: string
+  reflection?: boolean
+  started: number
+  ended?: number
+  status: 'running' | 'completed' | 'failed' | 'aborted' | 'disconnected'
+  tokens?: number
+  error?: string
+}
 export type BotOperation =
+  | { action: 'activity'; run: BotRun }
   | { action: 'profile' }
   | { action: 'reflect' }
   | { action: 'note'; summary: string; sources: Pick<Fact, 'id' | 'revision'>[] }

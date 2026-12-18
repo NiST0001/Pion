@@ -476,6 +476,7 @@ fn retry_reopens_only_known_journal_failures_for_the_active_editor() {
     assert!(!drafts.can_retry(&s, &edited));
     drafts.set_selection(Some(&s)).unwrap();
     assert!(drafts.can_retry(&s, &empty));
+    assert_eq!(drafts.recovery_action(&s, &empty), None);
     drafts.retry(&s, &edited).unwrap();
     assert_eq!(tickets.get(), load); // Retry only reopens the lane; the next cycle checks the editor.
     let bind = drafts.request_source_via(&tickets, &s, Some(&edited), |method, _, _| {
@@ -490,6 +491,7 @@ fn retry_reopens_only_known_journal_failures_for_the_active_editor() {
     let save = drafts.flush_via(&tickets, &s, &edited, true, |_, _, _| Ok(())).unwrap().unwrap();
     drafts.handle_event(1, &OwnerEvent::Rejected { ticket: save });
     assert_eq!(drafts.error(&s), Some(NOT_DISPATCHED));
+    assert_eq!(drafts.recovery_action(&s, &edited), None);
     drafts.retry(&s, &edited).unwrap();
     let save = drafts.flush_via(&tickets, &s, &edited, true, |_, _, _| Ok(())).unwrap().unwrap();
     drafts.handle_event(1, &OwnerEvent::Rejected { ticket: save - 1 });

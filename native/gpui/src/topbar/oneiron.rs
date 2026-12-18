@@ -182,7 +182,7 @@ impl TopbarView {
         if self.oneiron.enabled {
             if let Some(page) = self.oneiron.creation.selected() { return OneironNav::Creation(page); }
             if self.oneiron.home { return OneironNav::Home; }
-            if self.selected == TabId::Chat && self.oneiron.bots || self.selected == TabId::Memory && !self.oneiron.memory_open {
+            if self.selected == TabId::Chat && self.oneiron.bots || self.selected.bot_child() && !self.oneiron.memory_open {
                 return OneironNav::Bot;
             }
         }
@@ -261,7 +261,7 @@ impl TopbarView {
             memory.memory_slide.retarget(now, if memory.memory_open { 1. } else { 0. }, 0.22);
             if memory.memory_open {
                 self.tab_scroll.set_offset(point(px(0.), px(0.)));
-            } else if self.focus[index(PROFILE_TABS, TabId::Memory)].is_focused(window) {
+            } else if PROFILE_TABS.iter().zip(&self.focus).any(|(id, focus)| id.bot_child() && focus.is_focused(window)) {
                 window.focus(&self.nav_focus[1], cx);
             }
         } else {
@@ -423,7 +423,7 @@ pub(super) fn child_button(button: Button, title: &str, compact: bool, amount: f
         .flex().items_center().justify_start().px_0().opacity(amount).text_size(px(child_font(compact))).whitespace_nowrap()
 }
 
-fn child_title(title: gpui::Div, offset: f32) -> gpui::Div {
+pub(super) fn child_title(title: gpui::Div, offset: f32) -> gpui::Div {
     title.relative().flex_none().ml(px(MEMORY_INSET)).top(px(offset))
 }
 

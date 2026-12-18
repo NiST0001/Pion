@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { CREATION_BATCH_OPERATIONS } from '../../shared/capabilities'
-import type { CreationActor, CreationCommand, CreationGuard, OpenProject, ProjectEntry } from '../../shared/creation'
+import type { CreationActor, CreationCommand, CreationGuard, GenerationJob, OpenProject, ProjectEntry } from '../../shared/creation'
 import { writeAtomicJson } from '../atomic-json-file'
 import { applyAssetEdit, importAssets, transferAssets } from './assets'
 import { trackSelection } from './assets-track'
@@ -62,6 +62,11 @@ export class CreationWorkspace {
   constructor(userData: string, private readonly agentDir: string) {
     this.projects = new CreationProjects(userData)
     this.grantsFile = join(userData, 'creation', 'grants.json')
+  }
+
+  async collect(entry: ProjectEntry, job: GenerationJob, guard: CreationGuard) {
+    const { collectVisual } = await import('./generation')
+    return collectVisual(this.projects, entry, job, guard)
   }
 
   private async permissions(): Promise<Grants> {
@@ -130,6 +135,9 @@ export class CreationWorkspace {
     const revision = args.revision as number
     if (op === 'preview' && !actor && args.poster === true) {
       return { poster: await sequencePoster(projects, entry, revision, String(args.sequenceId)) }
+    }
+    if ((op === 'assets.copy' || op === 'assets.move') && !actor) {
+      return present(await projects.edit(id, revision, origin, project => applyAssetEdit({ entry, project }, op, args), guard))
     }
     if (op === 'assets.createFolder' && !actor) {
       return present(await projects.edit(id, revision, origin, project => createAssetFolder(project, String(args.name ?? '')), guard))

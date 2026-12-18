@@ -3632,6 +3632,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "oneiron-files"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "oo7"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3681,18 +3693,6 @@ name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
-
-[[package]]
-name = "oneiron-files"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "libc",
- "roxmltree 0.21.2",
- "serde",
- "serde_json",
- "url",
-]
 
 [[package]]
 name = "ordered-float"

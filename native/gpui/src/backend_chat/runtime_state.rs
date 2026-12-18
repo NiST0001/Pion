@@ -194,7 +194,7 @@ impl BackendChat {
         let changed = replaced || self.live.as_ref().is_some_and(|old| old.revision != source.revision);
         if replaced || self.streaming == Some(false) { self.last_reply_at = None; }
         if replaced {
-            if self.live.is_some() { self.send_previews.clear(); }
+            if self.live.is_some() { self.send_previews = Default::default(); }
             self.runtime_status = None;
             self.invalidate_idle();
         }
@@ -683,6 +683,63 @@ mod tests {
     }
 
     #[test]
+    fn send_preview_retires_when_live_confirms_a_cold_history_row_in_place() {
+        let (mut chat, sample, _) = with_metrics();
+        let target = chat.selection().unwrap().target.history_target().unwrap();
+        let mut history = HistoryLive::new_windowed(target, 1, 1).unwrap();
+        history.domain_state(1, 1, &sample).unwrap();
+        let read = history.begin(HistoryAction::Latest, 10).unwrap();
+        chat.history.insert("a".into(), history);
+        let draft = DraftReceipt { revision: 1, text: "same".into(), attachment_ids: vec![], reference_ids: vec![] };
+        chat.send("a", draft, ConversationMode::Build).unwrap();
+        let page = |target: &Value| json!({"target":target,"sourceRevision":"r1",
+            "page":{"start":0,"end":2,"total":2,"leafId":"new","mode":"build","toolResults":[],
+                "entries":[{"type":"message","id":"old","message":{"role":"user","content":"same"}},
+                    {"type":"message","id":"new","message":{"role":"user","content":"same"}}]}});
+        let history = chat.history.get_mut("a").unwrap();
+        assert!(history.receive_preserving(Response { connection_epoch: 1, id: read.ticket, ticket: read.ticket,
+            method: read.method, result: Ok(page(&read.params["target"])) }, None));
+        let keys = |chat: &BackendChat| {
+            let h = chat.history().unwrap();
+            h.entries().iter().map(|row| h.render_key(&row.id).unwrap()).collect::<Vec<_>>()
+        };
+        let before = keys(&chat);
+        assert_eq!(before.len(), 2);
+        chat.reconcile_send_previews();
+        // With no pre-send disk total, a cold page alone cannot identify the new input.
+        assert_eq!(chat.send_previews().len(), 1);
+        chat.handle_event(push(3, "pion:agent-event", json!({"type":"message_end","_pionLive":{
+            "backendId":"backend-1","cwd":"/work","sessionPath":"/sdk/a.jsonl","revision":3},
+            "message":{"role":"user","content":"same","_pionLiveMessageId":"u","_pionNativeEntryId":"new"}})));
+        chat.reconcile_send_previews();
+        assert!(chat.send_previews().is_empty());
+        assert_eq!(keys(&chat), before);
+        let history = chat.history.get_mut("a").unwrap();
+        let refresh = history.begin(HistoryAction::Latest, 11).unwrap();
+        assert!(history.receive_preserving(Response { connection_epoch: 1, id: refresh.ticket, ticket: refresh.ticket,
+            method: refresh.method, result: Ok(page(&refresh.params["target"])) }, None));
+        assert_eq!(keys(&chat), before);
+    }
+
+    #[test]
+    fn send_previews_count_each_sdk_entry_once_during_identical_sends() {
+        let (mut chat, _) = streaming_after_send("same");
+        let draft = DraftReceipt { revision: 2, text: "same".into(), attachment_ids: vec![], reference_ids: vec![] };
+        let second = chat.send("a", draft, ConversationMode::Build).unwrap();
+        assert_eq!(chat.send_previews().len(), 2);
+        for (revision, id) in [(4, "one"), (5, "one"), (6, "two")] {
+            chat.handle_event(push(revision, "pion:agent-event", json!({"type":"message_end","_pionLive":{
+                "backendId":"backend-1","cwd":"/work","sessionPath":"/sdk/a.jsonl","revision":revision},
+                "message":{"role":"user","content":"same","timestamp":(revision > 4).then_some(1000),
+                    "_pionLiveMessageId":id,"_pionNativeEntryId":id}})));
+            chat.reconcile_send_previews();
+            assert_eq!(chat.history().unwrap().entries().len() + chat.send_previews().len(), 2);
+            if id == "one" { assert_eq!(chat.send_previews(), &[(second, "same".to_owned())]); }
+        }
+        assert!(chat.send_previews().is_empty());
+    }
+
+    #[test]
     fn send_preview_retires_on_failure_diversion_and_switch_and_skips_tab() {
         for (phase, diverted) in [("unknown", ""), ("not-sent", ""), ("accepted", "queued"), ("accepted", "handled")] {
             let (mut chat, sample, _) = with_metrics();
@@ -703,10 +760,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn streaming_before_the_post_send_state_keeps_switches_and_thinking_available() {
+    fn streaming_after_send(text: &str) -> (BackendChat, history_load_tests::TestWire) {
         let (mut chat, sample, wire) = with_metrics();
-        let draft = DraftReceipt { revision: 1, text: "hello".into(), attachment_ids: vec![], reference_ids: vec![] };
+        let draft = DraftReceipt { revision: 1, text: text.into(), attachment_ids: vec![], reference_ids: vec![] };
         let send = chat.send("a", draft, ConversationMode::Build).unwrap();
         let (method, params, _) = wire.borrow_mut().pop_front().unwrap();
         chat.handle_event(reply(send, method, json!({"phase":"accepted","target":params["target"],"info":sample})));
@@ -720,6 +776,12 @@ mod tests {
         chat.handle_event(reply(ticket, method, json!({"domain":"capabilities","operation":"mode.get",
             "intentRevision":ticket,"target":params["target"],
             "payload":{"active":true,"backendId":"backend-1","mode":"build","yolo":false}})));
+        (chat, wire)
+    }
+
+    #[test]
+    fn streaming_before_the_post_send_state_keeps_switches_and_thinking_available() {
+        let (chat, wire) = streaming_after_send("hello");
         assert_eq!(chat.slash_mode_backend(), Some(("backend-1", 3)));
         assert!(chat.can_stop() && !chat.idle_confirmed);
         assert_eq!(chat.current_yolo(), Some(false));

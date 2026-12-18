@@ -4,6 +4,46 @@ use gpui::{AnyWindowHandle, App, Bounds, MouseButton, MouseDownEvent, MouseUpEve
 use pion_native_dev::agent_wire::AgentMethod;
 use std::cell::RefCell;
 
+#[test]
+fn memory_follows_confirmed_bot_and_discards_late_pages() {
+    gpui_platform::headless().run(|cx| {
+        let tickets = Rc::new(Cell::new(0));
+        for status in [false, true] {
+            tickets.set(0);
+            let panel = cx.new(|_| if status { BotPanel::status_panel(tickets.clone()) } else { BotPanel::new(tickets.clone(), true) });
+            let request = |ticket: u64, id: &str| BusinessRequest { ticket, method: AgentMethod::BusinessRequest,
+                params: json!({"domain":"bots","operation":if status { "status" } else { "memory" },"target":null,
+                    "args":if status { json!({"botId":id}) } else { json!({"botId":id,"offset":0,"query":null}) },"intentRevision":ticket}) };
+            panel.update(cx, |p, cx| {
+                p.set_scope(BusinessScope { target: None, epoch: 1, selection: 1, active: true }, cx);
+                assert_eq!(tickets.get(), 0);
+                let bot = |id: &str| BotOpen { id: id.into(), name: id.into(),
+                    target: ConversationTarget { cwd: id.into(), session_id: None, session_path: None } };
+                p.follow_bot(Some(&bot("a")), cx);
+                assert!(p.can_dispatch(&request(1, "a")));
+                p.facts = json!({"offset":20,"query":"old"});
+                if !status { p.show(Page::Fact, json!({"id":"old"})); }
+                p.follow_bot(Some(&bot("b")), cx);
+                p.receive(&Response { connection_epoch: 1, ticket: 1, id: 1, method: AgentMethod::BusinessRequest,
+                    result: Ok(json!({"payload":{"items":[{"content":"old"}]}})) }, cx);
+                assert!(p.page == p.follow_page.unwrap() && p.facts.is_null());
+                assert!(p.can_dispatch(&request(2, "b")));
+                if status {
+                    p.receive(&Response { connection_epoch: 1, ticket: 2, id: 2, method: AgentMethod::BusinessRequest,
+                        result: Ok(json!({"payload":{"emotion":{"emotion":"好奇"}}})) }, cx);
+                    assert_eq!(p.facts["emotion"]["emotion"], "好奇");
+                    p.refresh_status(std::time::Instant::now() + std::time::Duration::from_secs(3), cx);
+                    assert!(p.can_dispatch(&request(3, "b")));
+                }
+                p.follow_bot(None, cx);
+                assert!(p.facts.is_null());
+                assert!(p.page == Page::List && !p.can_dispatch(&request(2, "b")));
+            });
+        }
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}
+
 #[derive(Default)]
 struct Faces(RefCell<Vec<(bool, Bounds<Pixels>, gpui::Hsla)>>);
 impl gpui::Global for Faces {}

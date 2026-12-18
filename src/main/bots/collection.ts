@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Bot, BotChannel, BotDraft } from '../../shared/bots'
+import { botThinkingLevel, type Bot, type BotChannel, type BotDraft, type BotRun, type RoleProfile } from '../../shared/bots'
 import { writeAtomicJson } from '../atomic-json-file'
 import { PostgresRuntime } from '../postgres/runtime'
 import { BotRepository, readJson, type BotSummary, type Identity } from './repository'
@@ -97,11 +97,44 @@ export class BotCollection {
     return memory
   }
 
-  channel(sessionPath?: string): BotChannel | undefined {
+  private readonly activity = new Map<BotRepository, Map<string, BotRun>>()
+
+  async status(repo: BotRepository) {
+    const bot = await repo.read(), settings = bot.settings
+    const meta = (name: string) => readJson(join(repo.paths.runtime, name + '.json'), null)
+    const cognitive = settings.mode === 'cognition'
+    const roles = cognitive ? ['understanding', 'decision', 'action', 'memory'] as const : ['action'] as const
+    const runs = this.activity.get(repo)
+    const agents = roles.map(role => ({ role, model: (role === 'memory' ? settings.memoryProfile.model : settings.models[role]) ?? bot.model,
+      thinkingLevel: botThinkingLevel(settings, role), run: runs?.get(role) }))
+    const common = { cognitive, agents, lastError: await meta('last-error'), now: Date.now() }
+    if (!cognitive) {
+      const { enabled, state, lastDay } = await repo.soulPolicy()
+      return { ...common, daily: (await repo.memorySettings()).progress, soul: { enabled, state, lastDay },
+        collection: ['retain', 'daily'].map(role => runs?.get(role)).filter(Boolean) }
+    }
+    const saved = await readJson<Record<string, RoleProfile & { ended?: boolean; runId?: string }>>(join(repo.paths.runtime, 'work-sessions.json'), {})
+    const workers = Object.entries(saved).map(([session, w]) => ({ session, model: w.model, thinkingLevel: w.thinkingLevel,
+      closed: w.ended, runId: w.runId, run: runs?.get(session) }))
+    return { ...common, workers, emotion: await meta('emotion-state'), reflection: await meta('reflection'),
+      personality: await meta('personality'), cognition: await meta('cognition') }
+  }
+
+  channel(sessionPath?: string, pipe?: NodeJS.EventEmitter): BotChannel | undefined {
     const repo = sessionPath && this.sessions.get(sessionPath)
     if (!repo) return
     let profile: Bot
+    const runs = new Map<string, BotRun>()
+    this.activity.set(repo, runs)
+    pipe?.once('close', () => {
+      for (const run of runs.values()) if (run.status === 'running') run.status = 'disconnected'
+    })
     return async operation => {
+      if (operation.action === 'activity') {
+        const { run } = operation
+        runs.set(run.session ?? run.role, run)
+        return null
+      }
       if (operation.action === 'profile') {
         profile = await repo.read()
         if (profile.status !== 'active') throw new Error('智能体已归档')

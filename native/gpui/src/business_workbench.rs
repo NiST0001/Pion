@@ -18,7 +18,8 @@ const PLUGINS: usize = 7;
 const PREFERENCES: usize = 8;
 const BOTS: usize = 9;
 const MEMORY: usize = 10;
-const CREATION: usize = 11;
+const BOT_STATUS: usize = 11;
+const CREATION: usize = 12;
 mod creation;
 use creation::CreationDock;
 pub(crate) use creation::CreationLink;
@@ -36,7 +37,7 @@ impl Destination {
         }
     }
 }
-const DOMAINS: [&str; 12] = ["models", "capabilities", "tasks", "git", VERIFICATION_DOMAIN, "sessions", "usage", "plugins", "preferences", "bots", "bots", "creation"];
+const DOMAINS: [&str; 13] = ["models", "capabilities", "tasks", "git", VERIFICATION_DOMAIN, "sessions", "usage", "plugins", "preferences", "bots", "bots", "bots", "creation"];
 /// Global operations keep their wire identity independent of the selected conversation.
 pub(crate) fn global_request(request: &BusinessRequest) -> bool {
     match request.params["domain"].as_str() {
@@ -51,7 +52,7 @@ pub(crate) fn global_request(request: &BusinessRequest) -> bool {
 pub(crate) fn settings_read(request: &BusinessRequest) -> bool {
     matches!((request.params["domain"].as_str(), request.params["operation"].as_str()),
         (Some("creation"), Some("settings"))
-        | (Some("bots"), Some("list" | "banks" | "read" | "local" | "memory" | "detail"))
+        | (Some("bots"), Some("list" | "banks" | "read" | "local" | "status" | "memory" | "detail"))
         | (Some("models"), Some("snapshot" | "pageSnapshot" | "authState"))
         | (Some("preferences"), Some("read" | "session.read" | "about" | "about.page" | "diagnostics.read"))
         | (Some("capabilities"), Some("snapshot" | "policy.get" | "trust.get" | "question.get" | "mode.get"))
@@ -190,15 +191,17 @@ pub struct BusinessWorkbench {
     dock_git: Option<(bool, bool)>,
     dock_tasks: bool,
     dock_usage: bool,
-    dock_bots: [bool; 2],
+    dock_bots: [bool; 3],
     pub(crate) bots: Entity<crate::bots::BotPanel>,
     pub(crate) memory: Entity<crate::bots::BotPanel>,
+    pub(crate) bot_status: Entity<crate::bots::BotPanel>,
     pub(crate) creation: Entity<crate::creation::CreationPanel>,
     creation_scope: BusinessScope,
     creation_dock: CreationDock,
     plugins: Entity<PluginsPanel>,
     preferences: Entity<PreferencesPanel>,
     input_enabled: bool,
+    asset_drag: bool,
     refresh_pending: bool,
     focus: FocusHandle, focus_after_navigation: bool,
     topbar_inset: Pixels,
@@ -227,6 +230,7 @@ macro_rules! each {
         $this.plugins.update($cx, |$view, $inner| $body);
         $this.bots.update($cx, |$view, $inner| $body);
         $this.memory.update($cx, |$view, $inner| $body);
+        $this.bot_status.update($cx, |$view, $inner| $body);
         $this.creation.update($cx, |$view, $inner| $body);
         $this.preferences.update($cx, |$view, $inner| $body);
     }};
@@ -248,6 +252,7 @@ impl BusinessWorkbench {
         let plugins = cx.new(|cx| PluginsPanel::new(tickets.clone(), window, cx));
         let bots = cx.new(|_| crate::bots::BotPanel::new(tickets.clone(), false));
         let memory = cx.new(|_| crate::bots::BotPanel::new(tickets.clone(), true));
+        let bot_status = cx.new(|_| crate::bots::BotPanel::status_panel(tickets.clone()));
         let creation = cx.new(|_| crate::creation::CreationPanel::new(tickets.clone()));
         let creation_dock = CreationDock::new(tickets.clone(), creation.clone());
         let preferences = cx.new(|cx| PreferencesPanel::new(tickets, NativePalette::default(), window, cx));
@@ -259,7 +264,7 @@ impl BusinessWorkbench {
         }) }; }
         let subscriptions = vec![subscribe!(models, 0), subscribe!(capabilities, 1), subscribe!(tasks, 2), subscribe!(git, 3),
             subscribe!(verification, 4), subscribe!(sessions, 5), subscribe!(usage, 6), subscribe!(plugins, PLUGINS), subscribe!(preferences, PREFERENCES),
-            subscribe!(bots, BOTS), subscribe!(memory, MEMORY), Self::listen_creation(&creation, 0, cx),
+            subscribe!(bots, BOTS), subscribe!(memory, MEMORY), subscribe!(bot_status, BOT_STATUS), Self::listen_creation(&creation, 0, cx),
             cx.subscribe(&bots, |_, _, event: &crate::bots::BotOpen, cx| cx.emit(event.clone())),
             cx.subscribe(&preferences, |this, _, event: &PreferencesEvent, cx| {
                 // Confirmed display writes are already filtered by the pane's receipt
@@ -304,17 +309,17 @@ impl BusinessWorkbench {
             cx.subscribe(&capabilities, |this, _, event: &ModeChanged, cx| {
                 if this.destination == Some(Destination::Capabilities) && this.scope.active && event.scope == this.scope { cx.emit(event.clone()); }
             })];
-        Self { models, capabilities, tasks, git, verification, sessions, usage, plugins, preferences, input_enabled: true, refresh_pending: false, auth, destination: None, navigation_revision: 0,
+        Self { models, capabilities, tasks, git, verification, sessions, usage, plugins, preferences, input_enabled: true, asset_drag: false, refresh_pending: false, auth, destination: None, navigation_revision: 0,
             scope: BusinessScope { target: None, epoch: 0, selection: 0, active: false },
             creation, creation_dock, creation_scope: BusinessScope { target: None, epoch: 0, selection: 1, active: false },
             palette: NativePalette::default(), pending: BTreeMap::new(), _subscriptions: subscriptions,
-            switch_subscribed: false, dock_git: None, dock_tasks: false, dock_usage: false, dock_bots: [false; 2], bots, memory,
+            switch_subscribed: false, dock_git: None, dock_tasks: false, dock_usage: false, dock_bots: [false; 3], bots, memory, bot_status,
             focus: cx.focus_handle(),
             focus_after_navigation: false, topbar_inset: px(0.), sessions_scroll, task_return_to_live: false }
     }
     pub(crate) fn tasks(&self) -> Entity<RustTasksPanel> { self.tasks.clone() }
     pub(crate) fn usage(&self) -> Entity<UsagePanel> { self.usage.clone() }
-    pub(crate) fn set_bot_panes(&mut self, bots: [bool; 2], cx: &mut Context<Self>) {
+    pub(crate) fn set_bot_panes(&mut self, bots: [bool; 3], cx: &mut Context<Self>) {
         if self.dock_bots == bots { return; }
         self.dock_bots = bots;
         self.sync(cx);
@@ -410,12 +415,21 @@ impl BusinessWorkbench {
         self.plugins.update(cx, |pane, cx| pane.set_input_enabled(enabled, cx));
         self.bots.update(cx, |pane, cx| pane.set_input_enabled(enabled, cx));
         self.memory.update(cx, |pane, cx| pane.set_input_enabled(enabled, cx));
+        self.bot_status.update(cx, |pane, cx| pane.set_input_enabled(enabled, cx));
         self.sync_creation_input(cx);
         cx.notify();
     }
 
+    #[cfg(feature = "creation")]
+    pub(crate) fn set_asset_drag(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.asset_drag != active {
+            self.asset_drag = active;
+            self.sync_creation_input(cx);
+        }
+    }
+
     fn sync_creation_input(&self, cx: &mut Context<Self>) {
-        self.creation_dock.input(self.input_enabled, self.destination == Some(Destination::Creation), cx);
+        self.creation_dock.input(self.input_enabled || self.asset_drag, self.destination == Some(Destination::Creation), cx);
     }
 
     /// Pass the overlay height for Settings, or zero when the topbar reserves its own space.
@@ -581,7 +595,7 @@ impl BusinessWorkbench {
         let dock = self.dock_tasks && self.destination != Some(Destination::TaskHistory);
         tasks.active &= if dock { tasks.target.is_some() } else { self.destination == Some(Destination::TaskHistory) };
         self.tasks.update(cx, |pane, cx| pane.set_presentation(tasks, dock, cx));
-        for (view, visible) in [&self.bots, &self.memory].into_iter().zip(self.dock_bots) {
+        for (view, visible) in [&self.bots, &self.memory, &self.bot_status].into_iter().zip(self.dock_bots) {
             let mut scope = models_settings_scope(&self.scope);
             scope.active &= visible;
             view.update(cx, |pane, cx| pane.set_scope(scope, cx));
@@ -611,7 +625,8 @@ impl BusinessWorkbench {
         }
         if request.params["domain"] == "bots" {
             return request_matches(&self.scope, BOTS, request) &&
-                (self.bots.read(cx).can_dispatch(request) || self.memory.read(cx).can_dispatch(request));
+                (self.bots.read(cx).can_dispatch(request) || self.memory.read(cx).can_dispatch(request)
+                    || self.bot_status.read(cx).can_dispatch(request));
         }
         if self.dock_usage && request.params["domain"] == "usage" {
             return settings_read(request) && request_matches(&self.scope, 6, request) && self.usage.read(cx).can_dispatch(request);
@@ -645,7 +660,7 @@ impl BusinessWorkbench {
         match tab { 0 => receive!(models), 1 => receive!(capabilities), 2 => receive!(tasks), 3 => receive!(git),
             4 => receive!(verification), 5 => receive!(sessions), 6 => receive!(usage),
             PLUGINS => receive!(plugins), PREFERENCES => receive!(preferences),
-            BOTS => receive!(bots), MEMORY => receive!(memory),
+            BOTS => receive!(bots), MEMORY => receive!(memory), BOT_STATUS => receive!(bot_status),
             CREATION.. => self.creation_dock.receive(tab - CREATION, response, cx) };
         cx.notify();
     }
@@ -655,7 +670,7 @@ impl BusinessWorkbench {
         match tab { 0 => rejected!(models), 1 => rejected!(capabilities), 2 => rejected!(tasks), 3 => rejected!(git),
             4 => rejected!(verification), 5 => rejected!(sessions), 6 => rejected!(usage),
             PLUGINS => rejected!(plugins), PREFERENCES => rejected!(preferences),
-            BOTS => rejected!(bots), MEMORY => rejected!(memory),
+            BOTS => rejected!(bots), MEMORY => rejected!(memory), BOT_STATUS => rejected!(bot_status),
             CREATION.. => self.creation_dock.rejected(tab - CREATION, ticket, cx) };
         cx.notify();
     }
@@ -672,6 +687,7 @@ impl BusinessWorkbench {
         self.preferences.update(cx, |p, cx| p.owner_closed(epoch, cx));
         self.bots.update(cx, |p, cx| p.owner_closed(epoch, cx));
         self.memory.update(cx, |p, cx| p.owner_closed(epoch, cx));
+        self.bot_status.update(cx, |p, cx| p.owner_closed(epoch, cx));
         self.creation_dock.owner_closed(epoch, cx);
         if self.creation_scope.epoch == epoch && self.creation_scope.active {
             self.set_creation_scope(BusinessScope { active: false, ..self.creation_scope.clone() }, cx);

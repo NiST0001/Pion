@@ -100,6 +100,12 @@ it('直出图像保留多行描述、档位和参考图顺序，提交一次，�
   const result = await runJimeng(open, { ...job, ...ready }, 'confirm', guard, run)
   expect(run.mock.calls[2][0]).toEqual([...query, '--out', expect.any(String), '--json', '--full'])
   expect(await readFile(result.file!, 'utf8')).toBe('fixture')
+  const batch = await runJimeng(open, { ...job, ...ready }, 'confirm', guard, async args => {
+    const out = args[args.indexOf('--out') + 1]
+    for (const name of ['10.png', '2.png', 'receipt.json']) await writeFile(join(out, name), 'fixture')
+    return reply({ completed: true })
+  })
+  expect(batch.files).toEqual([expect.stringMatching(/2\.png$/), expect.stringMatching(/10\.png$/)])
 })
 
 it('视频参考参数、同步开关和种子保留类型及显式零值', async () => {

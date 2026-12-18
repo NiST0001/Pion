@@ -194,8 +194,12 @@ impl RootView {
 
     // Modal, picker, drag and window ownership gate deferred clicks and ACKs.
     pub(super) fn selection_overlay_clear(&self, window: &Window, cx: &App) -> bool {
+        !cx.has_active_drag() && self.overlay_clear_except_drag(window, cx)
+    }
+
+    fn overlay_clear_except_drag(&self, window: &Window, cx: &App) -> bool {
         window.is_visible() && window.is_window_active() && !self.dock.resizing() && self.project_modal.is_none() && self.session_modal.is_none()
-            && !cx.has_active_drag() && !self.sidebar.read(cx).project_dialog_open() && !self.media_dialog_open(cx)
+            && !self.sidebar.read(cx).project_dialog_open() && !self.media_dialog_open(cx)
             && gpui_base::active_focus_trap(window, cx).is_none() && {
                 let g = self.graphics.borrow();
                 let picker = g.picker.borrow();
@@ -273,10 +277,10 @@ impl RootView {
         self.settings_metadata = Some(metadata);
     }
 
-    pub(super) fn bot_panes(&self, window: &Window, cx: &App) -> [bool; 2] {
+    pub(super) fn bot_panes(&self, window: &Window, cx: &App) -> [bool; 3] {
         [self.sidebar.read(cx).bot_target() && !self.dock.home() && !self.full_page()
             && self.context_page.is_none() && window.is_visible(),
-         self.dock_page_exposed(TabId::Memory, window)]
+         self.dock_page_exposed(TabId::Memory, window), self.dock_page_exposed(TabId::BotStatus, window)]
     }
 
     pub(super) fn workbench_presented(&self, window: &Window, cx: &App) -> bool {
@@ -305,6 +309,9 @@ impl RootView {
         } else { Vec::new() };
         let allowed = clone || self.workbench_input_allowed(window, cx) || self.dock_git_allowed(window, cx)
             || (bots.contains(&true) || !creation.is_empty()) && self.workbench_overlay_clear(window, cx);
+        #[cfg(feature = "creation")]
+        let asset_drag = !creation.is_empty() && crate::creation::dragging_asset(window, cx)
+            && !self.graphics.borrow().sidebar.borrow().chat_requested() && self.overlay_clear_except_drag(window, cx);
         let presented = clone || self.workbench_presented(window, cx);
         let destination = self.context_page.or_else(|| self.settings_destination())
             .or(self.session_action_scope().map(|_| Destination::SessionAction))
@@ -319,11 +326,19 @@ impl RootView {
             if !clone { backend.retire_clone_drawer(cx); }
             backend.set_workbench_destination(destination, cx);
             backend.sync_workbench_dock(dock, tasks, usage, bots, cx);
+            if allowed { backend.set_workbench_input_enabled(true, cx); }
             if let Some(view) = backend.workbench() {
-                view.update(cx, |view, cx| view.set_creation_pages(&creation, cx));
+                view.update(cx, |view, cx| {
+                    #[cfg(feature = "creation")]
+                    view.set_asset_drag(asset_drag, cx);
+                    view.set_creation_pages(&creation, cx);
+                });
             }
-            backend.set_workbench_input_enabled(allowed, cx);
+            if !allowed { backend.set_workbench_input_enabled(false, cx); }
             backend.sync_workbench(presented, cx);
+            if bots[2] && allowed && let Some(view) = backend.workbench() {
+                view.read(cx).bot_status.clone().update(cx, |pane, cx| pane.refresh_status(Instant::now(), cx));
+            }
             if dock.is_some() && let Some(view) = backend.workbench() {
                 view.read(cx).git().update(cx, |pane, cx| pane.refresh_visible(refresh_git, Instant::now(), cx));
             }

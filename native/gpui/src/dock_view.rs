@@ -135,6 +135,7 @@ pub(crate) struct WorkspaceStyle {
 pub(crate) struct PaneSurfaces {
     pub bots: Option<Entity<crate::bots::BotPanel>>,
     pub memory: Option<Entity<crate::bots::BotPanel>>,
+    pub bot_status: Option<Entity<crate::bots::BotPanel>>,
     pub creation: Vec<(crate::creation::CreationPage, Entity<crate::creation::CreationPanel>)>,
     pub tasks: Option<Entity<pion_native_dev::p4_tasks::RustTasksPanel>>,
     pub metrics: Option<AnyElement>,
@@ -199,7 +200,8 @@ pub(crate) fn workspace(
             TabId::Tasks | TabId::Status if content.read(cx).viewing_child() => Some(div().into_any_element()),
             TabId::Tasks => surfaces.tasks.clone().map(|tasks| tasks.into_any_element()),
             TabId::Status => surfaces.metrics.take(),
-            TabId::Memory => Some(surfaces.memory.take().map(|panel| panel.into_any_element())
+            TabId::Memory | TabId::BotStatus => Some((if tab == TabId::Memory { surfaces.memory.take() }
+                else { surfaces.bot_status.take() }).map(|panel| panel.into_any_element())
                 .unwrap_or_else(|| empty_page(tab, split, fg, forced, style.oneiron).into_any_element())),
             TabId::Creation(page) => surfaces.creation.iter().find(|(id, _)| *id == page)
                 .map(|(_, pane)| pane.clone().into_any_element()),
@@ -286,6 +288,7 @@ fn body() -> Div {
 fn empty_page(tab: TabId, split: bool, fg: Rgba, forced: bool, oneiron: bool) -> Div {
     let message = match tab {
         TabId::Memory => "暂无本地记忆。",
+        TabId::BotStatus => "暂无智能体状态。",
         _ => unreachable!(),
     };
     div().w_full().px(px(24.)).pt(px(if split { 14. } else { 24. })).flex().flex_col()

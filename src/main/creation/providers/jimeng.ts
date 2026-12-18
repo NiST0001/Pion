@@ -178,8 +178,10 @@ export async function runJimeng(open: OpenProject, job: GenerationJob, action: '
     if (!completed) return { status, remote }
     remote.ready = 'true'
     if (!out) return { status, remote }
-    const files = (await readdir(out, { recursive: true, withFileTypes: true })).filter(f => f.isFile())
-    if (files.length !== 1) return { status, remote, error: `取回 ${files.length} 个文件，请核对 ${out}` }
-    return { status, remote, file: join(files[0].parentPath, files[0].name) }
+    const files = (await readdir(out, { recursive: true, withFileTypes: true }))
+      .filter(f => f.isFile() && !f.name.endsWith('.json'))
+      .map(f => join(f.parentPath, f.name)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+    if (!files.length) return { status, remote, error: `未取回原件，请核对 ${out}` }
+    return files.length === 1 ? { status, remote, file: files[0] } : { status, remote, files }
   } catch (error) { return { status, remote, error: (error as Error).message } }
 }

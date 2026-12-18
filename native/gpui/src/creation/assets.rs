@@ -4,6 +4,8 @@ use gpui::{ExternalPaths, Pixels, ScrollDelta, ScrollEvent, canvas, fill, point,
 use gpui_base::input::InputEvent;
 use std::{collections::BTreeSet, path::PathBuf};
 
+mod drag;
+pub(crate) use drag::dragging_asset;
 mod references;
 mod proxies;
 mod transfer;
@@ -282,6 +284,9 @@ impl CreationPanel {
         let target = id.clone();
         let trigger = focus.clone();
         let keyboard = id.clone();
+        let button = self.asset_source(button, asset, cx);
+        let folder = self.asset_folder().unwrap_or_else(|| primary_folder(asset));
+        let button = self.asset_destination(button, folder, cx);
         self.asset_feedback(button, key, selected, window, cx)
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                 this.open_asset_menu(Some(&target), &trigger, event.position, false, window, cx);
@@ -389,46 +394,45 @@ impl CreationPanel {
         let area = self.asset_grid_area(window, cx);
         let (search, query) = self.directory_search("asset-search", "搜索名称、路径、目录和标签", window, cx);
         let assets = rows(&self.data["project"]["assets"]);
-        let mut filters = if assets.is_empty() { style::actions() } else {
-            self.directory_kinds("assetKind", &[("", "全部"), ("image", "图像"), ("video", "视频"), ("audio", "音频")], window, cx)
-        };
-        let mut tools = style::settings_surface(self.palette, cx).when(!assets.is_empty(), |b| b.child(search));
-        for (key, title) in [("assetFolder", "目录"), ("assetTag", "标签")] {
-            if assets.is_empty() && key == "assetTag" { continue; }
-            let open = self.form["assetBrowse"] == key;
-            let selected = self.form[key].as_str();
-            let text = selected.map_or_else(|| title.to_owned(), |s| {
-                let name = if key == "assetFolder" {
-                    folder_titles(&self.data).find_map(|(id, name)| (id == s).then_some(name))
-                } else { None };
-                format!("{title} · {}", name.as_deref().unwrap_or(s))
-            });
-            let active = open || selected.is_some();
-            let toggle = self.action(key, &text, window, cx, move |this, _| {
-                this.form["assetBrowse"] = if open { Value::Null } else { json!(key) };
-            });
-            filters = filters.child(studio::active(toggle, active, self.palette, window, cx).when(active, |b| b.underline()));
+        let mut tools = style::settings_surface(self.palette, cx);
+        let mut folders = style::actions().child(studio::caption("目录", self.palette));
+        let current = self.form["assetFolder"].as_str();
+        for (id, name) in std::iter::once(("", "全部目录".to_owned())).chain(folder_titles(&self.data)) {
+            let selected = current.unwrap_or_default() == id;
+            let target = if id.is_empty() { Value::Null } else { json!(id) };
+            let button = self.action(format!("assetFolder:{id}"), &name, window, cx, move |this, _| {
+                this.form["assetFolder"] = target.clone();
+                this.form["assetBrowse"] = Value::Null;
+            }).max_w_full().truncate().selected(selected);
+            let folder = if id.is_empty() { "folder:" } else { id };
+            let button = self.asset_destination(button, folder.to_owned(), cx)
+                .drag_over::<drag::Drag>(|s, _, _, _| s.underline());
+            folders = folders.child(studio::active(button, selected, self.palette, window, cx));
         }
-        tools = tools.child(filters);
-        let facets = self.form["assetBrowse"].as_str().map(|key| {
-            let (key, values): (_, Vec<_>) = if key == "assetFolder" {
-                ("assetFolder", folder_titles(&self.data).collect())
-            } else {
-                ("assetTag", assets.iter().flat_map(tags).collect::<BTreeSet<_>>().into_iter().map(|t| (t, t.to_owned())).collect())
-            };
-            let mut choices = style::actions().child(self.action("all-asset-values", "全部", window, cx, move |this, _| {
-                this.form[key] = Value::Null; this.form["assetBrowse"] = Value::Null;
-            }));
-            for (value, name) in values {
-                let choice = value.to_owned();
-                choices = choices.child(self.action(format!("{key}:{value}"), &name, window, cx, move |this, _| {
-                    this.form[key] = json!(choice); this.form["assetBrowse"] = Value::Null;
-                }).selected(self.form[key] == value));
-            }
-            ((key == "assetTag") as usize, choices)
-        });
-        tools = tools.children(motion::drawer("asset-filters", facets, self.palette, window, cx));
+        tools = tools.child(div().id("asset-folders").w_full().max_h(px(144.)).overflow_y_scroll().child(folders));
         if assets.is_empty() { return page.child(tools).child(area); }
+
+        let open = self.form["assetBrowse"] == "assetTag";
+        let active = open || self.form["assetTag"].is_string();
+        let title = self.form["assetTag"].as_str().map_or_else(|| "标签".to_owned(), |tag| format!("标签 · {tag}"));
+        let toggle = self.action("assetTag", &title, window, cx, move |this, _| {
+            this.form["assetBrowse"] = if open { Value::Null } else { json!("assetTag") };
+        });
+        let filters = self.directory_kinds("assetKind", &[("", "全部"), ("image", "图像"), ("video", "视频"), ("audio", "音频")], window, cx)
+            .child(studio::active(toggle, active, self.palette, window, cx).when(active, |b| b.underline()));
+        let facets = open.then(|| {
+            let mut choices = style::actions().child(self.action("all-asset-values", "全部", window, cx, |this, _| {
+                this.form["assetTag"] = Value::Null; this.form["assetBrowse"] = Value::Null;
+            }));
+            for tag in assets.iter().flat_map(tags).collect::<BTreeSet<_>>() {
+                let choice = tag.to_owned();
+                choices = choices.child(self.action(format!("assetTag:{tag}"), tag, window, cx, move |this, _| {
+                    this.form["assetTag"] = json!(choice); this.form["assetBrowse"] = Value::Null;
+                }).selected(self.form["assetTag"] == tag));
+            }
+            (1, choices)
+        });
+        tools = tools.child(search).child(filters).children(motion::drawer("asset-filters", facets, self.palette, window, cx));
         let visible = matching_assets(&self.data, &self.form, &query);
         let mut actions = style::actions().child(format!("{} 项 · 已选 {}", visible.len(), selected.len()))
             .child(self.action("select-matching-assets", "全选结果", window, cx, move |this, _| {

@@ -3650,7 +3650,8 @@ export class AgentBridge {
 
     let backend!: BackendRecord
     let client!: RpcClient
-    const bot = this.host?.bots?.channel(sessionPath)
+    const bots = this.host?.bots
+    const bot = bots?.botIdForSession(sessionPath ?? '')
     const creation = this.host?.creation
     const clientOptions = {
       cliPath,
@@ -3667,7 +3668,7 @@ export class AgentBridge {
         ...(this.runtimeFactory ? { PION_POLICY_OWNER_REQUIRED: '1', PION_POLICY_CLIENT_ENTRY: join(dirname(cliPath), 'policy-client.mjs') } : {}),
         ...(capabilityStore ? { PION_CAPABILITY_SETTINGS_FILE: capabilityStore.filePath } : {}) },
       ...(this.runtimeFactory ? { onHostPipe: (stream: Duplex) =>
-        this.attachBackendPipe(stream, backend, client, key, cwd, bot, creation) } : {})
+        this.attachBackendPipe(stream, backend, client, key, cwd, bots?.channel(sessionPath, stream), creation) } : {})
     }
     client = this.runtimeFactory ? this.runtimeFactory.createClient(clientOptions) : new RpcClient(clientOptions)
     backend = {

@@ -16,6 +16,7 @@ mod dock;
 #[cfg(feature = "creation")] use picker::{AssetImport, Choose};
 #[cfg(feature = "creation")] mod hover;
 #[cfg(feature = "creation")] mod assets;
+#[cfg(feature = "creation")] pub(crate) use assets::dragging_asset;
 #[cfg(feature = "creation")] mod entities;
 #[cfg(feature = "creation")] mod providers;
 #[cfg(feature = "creation")] mod images;

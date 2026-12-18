@@ -314,7 +314,7 @@ impl BackendChat {
     }
 
     pub(super) fn retire_display(&mut self) {
-        self.send_previews.clear();
+        self.send_previews = Default::default();
         if let Some(receipt) = self.admission.attempt.take()
             && let Some(route) = self.sending_route.take() {
             self.parked_sends.insert(receipt.ticket, (route, receipt));

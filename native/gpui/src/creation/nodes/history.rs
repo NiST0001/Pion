@@ -139,6 +139,7 @@ impl CreationPanel {
             studio::media_well().w(px(62.)).h(px(48.)).flex_none().child(assets::waveform(rows(&asset["waveform"]), p.colors().muted, 34.))
         } else { self.thumb(label(&asset["thumbnail"]), 62., 48.) };
         let target = id(asset).to_owned();
+        let card = self.asset_source(card, asset, cx);
         let card = style::Projected(card.children(layer.as_ref().map(|face| face(15., lift))))
             .child(thumb).child(div().flex().flex_col().flex_1().min_w_0().text_size(px(16.)).text_color(ink)
                 .child(div().truncate().child(name)).child(studio::caption(&date, p).truncate()))

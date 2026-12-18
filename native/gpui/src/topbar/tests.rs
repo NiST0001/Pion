@@ -18,18 +18,18 @@ fn indicator_reflow_retires_old_absolute_projection_only_when_geometry_changes()
 fn profile_keyboard_reaches_all_peer_tabs() {
     assert_eq!(&PROFILE_TABS[..2], &[TabId::Chat, TabId::Tasks]);
     let order = model::reorder(PROFILE_TABS, PROFILE_TABS.len() - 1, 0);
-    for (key, tab) in ["1", "2", "3", "4", "5", "6", "7"].into_iter().zip(order) {
+    for (key, tab) in ["1", "2", "3", "4", "5", "6", "7", "8"].into_iter().zip(order) {
         assert_eq!(profile_key(order, TabId::Chat, key, true), Some(tab));
     }
     for (i, tab) in order.into_iter().enumerate() {
         assert_eq!(profile_step(order, tab, false), order[(i + 1) % order.len()]);
         assert_eq!(profile_step(order, tab, true), order[(i + order.len() - 1) % order.len()]);
     }
-    assert_eq!(profile_key(order, TabId::Chat, "8", true), None);
-    assert_eq!(profile_key(order, TabId::Chat, "left", false), Some(TabId::GitTree));
-    assert_eq!(profile_key(order, TabId::GitTree, "right", false), Some(TabId::Chat));
-    assert_eq!(profile_key(order, TabId::Review, "home", false), Some(TabId::GitTree));
-    assert_eq!(profile_key(order, TabId::Terminal, "end", false), Some(TabId::Terminal));
+    assert_eq!(profile_key(order, TabId::Chat, "9", true), None);
+    assert_eq!(profile_key(order, TabId::Chat, "left", false), Some(TabId::BotStatus));
+    assert_eq!(profile_key(order, TabId::BotStatus, "right", false), Some(TabId::Chat));
+    assert_eq!(profile_key(order, TabId::Review, "home", false), Some(TabId::BotStatus));
+    assert_eq!(profile_key(order, TabId::Terminal, "end", false), Some(TabId::GitTree));
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn split_and_close_keep_the_full_tab_strip_and_shortcuts() {
             });
             let split = layout(window, cx);
             for (i, slot) in split.slots[..PROFILE_TABS.len()].iter().enumerate() {
-                if PROFILE_TABS[i] == TabId::Memory { assert!(slot.is_empty()); continue; }
+                if PROFILE_TABS[i].bot_child() { assert!(slot.is_empty()); continue; }
                 assert_eq!(split.hit(slot.center()), Some(i));
             }
             assert_eq!(model::shortcut(tabs.read(cx).tab_order(), id, "1", true, false), Some(TabId::Chat));
@@ -332,7 +332,7 @@ fn branch_children_click_once_and_hold_to_split_without_reordering() {
                 position, pressed_button: Some(MouseButton::Left), ..Default::default()
             });
             let edge = point(px(1750.), px(490.));
-            for tab in std::iter::once(TabId::Memory).chain(CREATION_LINKS[1..].iter().map(|&(p, _)| TabId::Creation(p))) {
+            for tab in [TabId::Memory, TabId::BotStatus].into_iter().chain(CREATION_LINKS[1..].iter().map(|&(p, _)| TabId::Creation(p))) {
                 window.refresh();
                 window.draw(cx).clear(cx);
                 let view = bar.read(cx);

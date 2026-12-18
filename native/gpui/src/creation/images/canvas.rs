@@ -140,7 +140,8 @@ impl CreationPanel {
             let asset = &assets[i];
             let view = self.image_preview(asset, self.original_path(asset).as_deref(), &format!("{role}  #{}", i + 1), None)
                 .w(px(248.)).flex_grow(1.);
-            if i == index { motion::page("image-current", i, view, p, window, cx) } else { view }
+            let view = if i == index { motion::page("image-current", i, view, p, window, cx) } else { view };
+            self.asset_source(view.id(format!("preview-drag-{i}")), asset, cx)
         });
         content = content.child(div().w_full().flex().flex_wrap().flex_grow(1.).gap_3().children(views));
         let output = selected["id"].clone();

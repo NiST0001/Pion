@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -85,6 +86,23 @@ it.runIf(process.env.PION_BOT_RUNTIME_ROOT).each(['direct', 'cognition'] as cons
     expect(JSON.parse(await readFile(join(home, 'bot.json'), 'utf8')).botId).toBe(botId)
     const first = await bots.open(botId)
     expect(first.settings.mainThinkingLevel).toBe('high')
+    const pipe = new EventEmitter()
+    const channel = bots.channel(first.sessionPath!, pipe)!
+    const status = () => domain.execute('status', { botId }, context)
+    const run = { role: 'action', status: 'running', started: Date.now(), model: first.model } as const
+    await channel({ action: 'activity', run })
+    expect(await status()).toMatchObject({ agents: expect.arrayContaining([expect.objectContaining({ run })]) })
+    if (mode === 'cognition') {
+      await writeFile(join(home, 'runtime/emotion-state.json'), JSON.stringify({ emotion: '好奇', state: '专注' }))
+      await writeFile(join(home, 'runtime/work-sessions.json'), JSON.stringify({ w: { model: first.model, path: 'private' } }))
+      await channel({ action: 'activity', run: { ...run, role: 'worker', session: 'w', status: 'completed', tokens: 31 } })
+      const snapshot = await status()
+      expect(snapshot).toMatchObject({ workers: [{ session: 'w', run: { tokens: 31 } }], emotion: { emotion: '好奇' } })
+      expect(JSON.stringify(snapshot)).not.toContain('private')
+      expect(await domain.execute('memory', { botId }, context)).not.toHaveProperty('emotion')
+    }
+    pipe.emit('close')
+    expect(await status()).toMatchObject({ agents: expect.arrayContaining([expect.objectContaining({ run: expect.objectContaining({ status: 'disconnected' }) })]) })
     first.settings.mainThinkingLevel = 'off'
     await (await bots.get(botId)).save(first)
     await bots.shutdown()

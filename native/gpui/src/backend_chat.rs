@@ -53,6 +53,15 @@ const STATE_READ_FAILED: &str = "session state read failed";
 
 use crate::project_catalog::{CatalogReader, CatalogSession as SessionRow};
 
+/// Local display only. One SDK entry can replace one provisional row per batch.
+#[derive(Default)]
+struct SendPreviews {
+    rows: Vec<(u64, String)>,
+    start: (u64, Option<u64>),
+    matched: BTreeSet<String>,
+    checked: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub route: String,
@@ -290,9 +299,7 @@ pub struct BackendChat {
     history_continuations: BTreeMap<u64, Pending>,
     admission: Admission,
     sending_route: Option<String>,
-    // Local display only. These never enter SDK rows, history, or the draft journal.
-    send_previews: Vec<(u64, String)>,
-    preview_watermark: (u64, Option<u64>),
+    send_previews: SendPreviews,
     parked_sends: BTreeMap<u64, (String, SendReceipt)>,
     trust: TrustStatus,
     live: Option<LiveSource>,
@@ -341,7 +348,7 @@ impl BackendChat {
             draft_modes: BTreeMap::new(), draft_starts: BTreeMap::new(), undiscovered: BTreeSet::new(), history: BTreeMap::new(), read_ahead: None, history_executor: None, history_async_executor: None, history_work: BTreeMap::new(), live_history_work: None, tool_images: ToolImages::default(), outputs: Default::default(),
             pending: BTreeMap::new(), history_roots: BTreeMap::new(),
             history_continuations: BTreeMap::new(), admission: Admission::default(), sending_route: None,
-            send_previews: Vec::new(), preview_watermark: (0, None), parked_sends: BTreeMap::new(),
+            send_previews: SendPreviews::default(), parked_sends: BTreeMap::new(),
             trust: TrustStatus::Unavailable, live: None, queue: QueueProjection::default(), queue_remove: QueueMutation::default(), queue_edit: queue_edit::QueueEdits::default(),
             early_lifecycle: None, state_ticket: None, status_dirty: false, display_dirty_again: false, display_history_dirty: false, display_state_ticket: None, runtime_absent: false, expected_resume_backend: None,
             mode_ticket: None, runtime_mode: None, runtime_status: None, metrics: None, runtime_yolo: None,
@@ -834,13 +841,18 @@ impl BackendChat {
         let ticket = self.request(Method::ConversationSend, params, Some(scope.clone()))?;
         if !queue {
             self.reconcile_send_previews();
-            if self.send_previews.is_empty() {
-                self.preview_watermark = self.history().map_or((0, Some(0)), HistoryLive::publication_watermark);
+            if self.send_previews.rows.is_empty() {
+                let history = self.history();
+                self.send_previews = SendPreviews {
+                    start: history.map_or((0, Some(0)), HistoryLive::publication_watermark),
+                    checked: history.map(HistoryLive::display_revision),
+                    ..Default::default()
+                };
             }
             let text = if !draft.text.trim().is_empty() { draft.text.clone() }
                 else if !draft.attachment_ids.is_empty() { format!("图片 × {}", draft.attachment_ids.len()) }
                 else { format!("文件引用 × {}", draft.reference_ids.len()) };
-            self.send_previews.push((ticket, text));
+            self.send_previews.rows.push((ticket, text));
         }
         let admitted = self.admission.begin(SendReceipt { ticket, epoch: self.epoch,
             selection: scope.revision, target: scope.target, draft });

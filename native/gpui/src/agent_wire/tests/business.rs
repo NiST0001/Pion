@@ -145,6 +145,16 @@ fn business_request_has_exact_bounded_envelope_and_stays_interactive() {
     assert!(validate(&layout).is_ok());
     layout["args"]["change"]["type"] = json!("deleteFolder");
     assert!(validate(&layout).is_err());
+    for change in [
+        json!({"type":"createFolder","cwd":"/other","id":"f","name":"资料"}),
+        json!({"type":"createFolder","cwd":"/other","id":"child","name":"草稿","parentId":"f"}),
+        json!({"type":"renameFolder","id":"child","name":"归类"}),
+        json!({"type":"moveFolder","id":"child"}),
+        json!({"type":"deleteFolder","id":"child"}),
+    ] {
+        layout["args"]["change"] = change;
+        assert!(validate(&layout).is_ok(), "{layout}");
+    }
     layout["args"]["change"] = json!({"type":"archiveSession","path":"/saved.jsonl","sessionId":"id"});
     assert!(validate(&layout).is_ok());
     layout["args"]["change"]["archived"] = json!(false);

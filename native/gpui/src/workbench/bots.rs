@@ -1,4 +1,4 @@
-//! The two dock panes share controls and the host's business transport. Bot
+//! The dock panes share controls and the host's business transport. Bot
 //! conversation selection goes back to Root, never to a second chat client.
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 use gpui::{ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, ScrollHandle, Window, div, prelude::*, px};
@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 pub(crate) struct BotOpen { pub id: String, pub target: ConversationTarget, pub name: String }
 pub(crate) struct ShowBotPage;
 #[derive(Clone, Copy, PartialEq)]
-enum Page { List, Profile, Memories, Fact }
+enum Page { List, Profile, Memories, Status, Fact }
 enum Field { Line(Entity<InputState>), Body(Entity<TextareaState>) }
 
 pub(crate) struct BotPanel {
     wire: BusinessPanelState,
-    memory: bool,
+    follow_page: Option<Page>,
     enabled: bool,
     palette: NativePalette,
     scroll: ScrollHandle,
@@ -36,7 +36,7 @@ pub(crate) struct BotPanel {
     picker: PanelPicker<&'static str>,
     focus: BTreeMap<&'static str, FocusHandle>,
     error: Option<String>,
-    debug: bool,
+    status_read: Option<std::time::Instant>,
     refresh: bool,
 }
 impl EventEmitter<BusinessRequest> for BotPanel {}
@@ -48,16 +48,27 @@ fn rows(v: &Value) -> &[Value] { v.as_array().map(Vec::as_slice).unwrap_or_defau
 
 impl BotPanel {
     pub fn new(tickets: Rc<Cell<u64>>, memory: bool) -> Self {
-        Self { wire: BusinessPanelState::new("bots", tickets.clone()), memory, enabled: true, palette: NativePalette::default(),
+        Self { wire: BusinessPanelState::new("bots", tickets.clone()), follow_page: memory.then_some(Page::Memories), enabled: true, palette: NativePalette::default(),
             scroll: ScrollHandle::new(), page: Page::List, bots: Rc::from([]), models: models::ModelDirectory::new(tickets), plugins: vec![], projects: vec![],
             saved_projects: Value::Null, template: Value::Null, default_directory: String::new(), create_directory: None,
             selected: Value::Null, form: Value::Null, facts: Value::Null, fields: Default::default(),
-            picker: Default::default(), focus: Default::default(), error: None, debug: false, refresh: false }
+            picker: Default::default(), focus: Default::default(), error: None, status_read: None, refresh: false }
     }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) { self.palette = palette; cx.notify(); }
     pub fn set_input_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.enabled = enabled;
         if !enabled { self.picker.retire(); }
+        cx.notify();
+    }
+    pub(crate) fn follow_bot(&mut self, bot: Option<&BotOpen>, cx: &mut Context<Self>) {
+        if self.selected["botId"].as_str() == bot.map(|b| b.id.as_str()) { return; }
+        let scope = self.wire.scope().clone();
+        self.wire.set_scope(BusinessScope { active: false, ..scope.clone() });
+        self.selected = bot.map_or(Value::Null, |b| json!({"botId":b.id,"name":b.name}));
+        self.facts = Value::Null;
+        self.status_read = None;
+        self.show(bot.and(self.follow_page).unwrap_or(Page::List), Value::Null);
+        self.set_scope(scope, cx);
         cx.notify();
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
@@ -79,7 +90,8 @@ impl BotPanel {
         if self.refresh && !self.wire.busy() {
             self.refresh = false;
             if self.page == Page::Memories { self.read_page(self.offset(), cx); }
-            else { self.send(if self.memory { "banks" } else { "list" }, json!({}), cx); }
+            else if self.page == Page::Status { self.read_status(cx); }
+            else if self.follow_page.is_none() { self.send("list", json!({}), cx); }
         }
     }
     fn send(&mut self, op: &str, args: Value, cx: &mut Context<Self>) {
@@ -159,6 +171,7 @@ impl BotPanel {
                     self.form["pluginIds"] = data["pluginIds"].take();
                 }
                 "read" => self.edit_profile(data["bot"].take(), cx),
+                "status" => self.facts = data,
                 "memory" | "update" | "remember" | "forget" => {
                     self.facts = data;
                     self.show(Page::Memories, Value::Null);
@@ -235,27 +248,13 @@ impl BotPanel {
             self.send(op, args, cx);
         }
     }
-    fn list(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        if !self.memory {
-            let mut body = div().size_full().flex().items_center().justify_center();
-            if self.template.is_object() {
-                let hint = if self.bots.iter().any(|b| b["status"] == "active") { "从左侧选择智能体，继续对话" }
-                    else { "新建智能体，开始第一段对话" };
-                body = body.child(style::settings_hint(hint, self.palette));
-            }
-            return body;
-        }
-        let mut body = style::settings_page(self.palette).child(style::actions()
-            .child(self.action("banks-refresh", "刷新", window, cx, |p,cx| p.send("banks", json!({}), cx))));
-        for bot in self.bots.iter() {
-            let selected = bot.clone();
-            let action = self.action(format!("bank-{}", label(&bot["botId"])), "查看记忆", window, cx, move |p,cx| {
-                p.selected = selected.clone(); p.debug = false; p.facts = Value::Null; p.read_page(0,cx);
-            });
-            body = body.child(style::settings_card(label(&bot["name"]), &mode_label(bot), self.palette, cx)
-                .child(style::actions().child(action)));
-        }
-        body
+    fn list(&self) -> Div {
+        let body = div().size_full().flex().items_center().justify_center();
+        let hint = if self.follow_page.is_some() { "请先在「智能体」中选择一个智能体" }
+            else if !self.template.is_object() { return body; }
+            else if self.bots.iter().any(|b| b["status"] == "active") { "从左侧选择智能体，继续对话" }
+            else { "新建智能体，开始第一段对话" };
+        body.child(style::settings_hint(hint, self.palette))
     }
     fn memories(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let offset = self.offset();
@@ -269,11 +268,10 @@ impl BotPanel {
                 })).child(self.action("all-facts", "全部", window, cx, |p,cx|
                     p.send("memory", json!({"botId": p.selected["botId"], "offset":0}), cx))));
         }
-        let mut actions = style::actions().child(self.action("banks", "返回", window, cx, |p,_| p.show(Page::List, Value::Null)))
+        let mut actions = style::actions()
             .child(self.action("refresh", "刷新", window, cx, |p,cx| p.read_page(p.offset(),cx)))
             .when(self.facts["cognitive"] == true, |a| a.child(self.action("new-fact", "新增记忆", window, cx,
-                |p,_| p.show(Page::Fact, json!({"content":"","weight":50,"confidence":100})))))
-            .child(self.action("bot-debug", if self.debug { "收起状态" } else { "状态与调试" }, window, cx, |p,_| p.debug = !p.debug));
+                |p,_| p.show(Page::Fact, json!({"content":"","weight":50,"confidence":100})))));
         if offset > 0 { actions = actions.child(self.action("prev", "上一页", window, cx, move |p,cx| p.read_page(offset.saturating_sub(20),cx))); }
         let items = rows(&self.facts["items"]);
         if self.facts["hasMore"] == true {
@@ -281,12 +279,6 @@ impl BotPanel {
             actions = actions.child(self.action("next", "下一页", window, cx, move |p,cx| p.read_page(next,cx)));
         }
         let mut body = style::settings_page(self.palette).child(header.child(actions));
-        if self.debug {
-            for (key, title) in [("emotion","情绪与状态"),("personality","人格"),("reflection","反思"),("cognition","理解与决策"),("daily","每日补收"),("soul","SOUL 提炼"),("lastError","最近错误")] {
-                let value = &self.facts[key];
-                if !value.is_null() { body = body.child(style::settings_card(title, "", self.palette, cx).child(serde_json::to_string_pretty(value).unwrap())); }
-            }
-        }
         for (i, item) in items.iter().enumerate() {
             let id = item["id"].clone();
             let detail = if item["weight"].is_number() { format!("权重 {} · 置信度 {}",item["weight"],item["confidence"]) }
@@ -315,7 +307,7 @@ impl BotPanel {
         }
         card = if self.form["factType"] == "observation" { card.child(label(&self.form["content"]).to_owned()) }
             else { card.child(self.field("/content", "内容", true, window, cx)) };
-        if self.selected["mode"] == "cognition" || self.facts["cognitive"] == true {
+        if self.facts["cognitive"] == true {
             card = card.child(self.field("/weight", "权重（0–100）", false, window, cx))
                 .child(self.field("/confidence", "置信度（0–100）", false, window, cx));
         }
@@ -335,19 +327,21 @@ mod embeddings;
 mod models;
 #[path = "bots/profile.rs"]
 mod profile;
+#[path = "bots/status.rs"]
+mod status;
 #[path = "bots/sidebar.rs"]
 mod sidebar;
-use sidebar::mode_label;
 pub(crate) use sidebar::bot_card;
 impl Render for BotPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = match self.page {
-            Page::List => self.list(window,cx), Page::Profile => self.profile(window,cx),
+            Page::List => self.list(), Page::Profile => self.profile(window,cx),
+            Page::Status => self.status(window, cx),
             Page::Memories => self.memories(window,cx), Page::Fact => self.fact_form(window,cx),
         };
-        if self.page == Page::List && !self.memory { return body.into_any_element(); }
+        if self.page == Page::List { return body.into_any_element(); }
         if let Some(error) = &self.error { body = body.child(error.clone()); }
-        div().id(if self.memory { "bot-memory-scroll" } else { "bot-profiles-scroll" }).size_full().flex().flex_col()
+        div().id(match self.page { Page::Status => "bot-status-scroll", Page::Memories | Page::Fact => "bot-memory-scroll", _ => "bot-profiles-scroll" }).size_full().flex().flex_col()
             .overflow_y_scroll().track_scroll(&self.scroll).child(style::scroll_body(px(0.), body)).into_any_element()
     }
 }

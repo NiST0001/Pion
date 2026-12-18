@@ -45,7 +45,10 @@ fn edit_reference(form: &mut Value, id: &Value, add: bool) {
     let look = current_look(form);
     if let Some(ids) = inherited { look["assetIds"] = ids; }
     let refs = look["assetIds"].as_array_mut().unwrap();
-    if add { refs.push(id.clone()); return; }
+    if add {
+        if !refs.contains(id) { refs.push(id.clone()); }
+        return;
+    }
     refs.retain(|v| v != id);
     if look["coverId"] == *id || (base_cover && look["coverId"].is_null()) {
         if variant { look["coverId"] = json!(""); } else { remove_key(look, "coverId"); }
@@ -173,6 +176,7 @@ impl CreationPanel {
                         .p(px(10.)).text_left().child(cover)
                         .child(div().w_full().truncate().text_size(px(18.)).text_color(rgb(p.colors().text)).child(title))
                         .child(div().w_full().truncate().text_size(px(15.)).text_color(rgb(p.colors().muted)).child(detail));
+                    let card = if field.is_some() { view.asset_source(card, item, cx) } else { card };
                     style::selection_feedback(card, key, view.wire.scope().epoch, enabled, 15., p, window, cx)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.ready() { return; }
@@ -391,7 +395,8 @@ impl CreationPanel {
                 if open && asset_name.to_lowercase().contains(&query) { choices.push(i); }
                 continue;
             }
-            let mut row = style::actions().child(self.thumb(label(&asset["thumbnail"]), 76., 60.))
+            let thumb = self.thumb(label(&asset["thumbnail"]), 76., 60.).id(format!("entity-ref-{name}-{id}"));
+            let mut row = style::actions().child(self.asset_source(thumb, asset, cx))
                 .child(format!("#{} · {} · {asset_name}", i + 1, kind_name(label(&asset["kind"]))));
             if multi && asset["kind"] == "image" {
                 let primary = cover == id;
@@ -414,6 +419,16 @@ impl CreationPanel {
                 else { remove_key(&mut current_look(&mut this.form)["values"], &property); }
             })));
         }
+        let field = name.to_owned();
+        let media_kind = kind.to_owned();
+        let body = self.asset_receiver(body, cx, move |this, ids, _, _, cx| {
+            if multi {
+                for key in ids { edit_reference(&mut this.form, &json!(key), true); }
+            } else if let [key] = ids && studio::find(&this.data["project"]["assets"], key).is_some_and(|a| a["kind"] == media_kind) {
+                current_look(&mut this.form)["values"][&field] = json!(key);
+            }
+            cx.notify();
+        });
         if !open { return body; }
         if choices.is_empty() { return body.child(style::settings_hint("暂无其他匹配素材。", self.palette)); }
         body.child(self.entity_grid(choices, Some(name.to_owned()), cx))

@@ -246,6 +246,7 @@ impl CreationPanel {
             .child(div().flex_1().min_w_0().flex().flex_col().text_left()
                 .child(div().truncate().text_size(px(16.)).text_color(rgb(p.colors().text)).child(name))
                 .child(div().truncate().text_size(px(14.)).text_color(rgb(p.colors().muted)).child(detail)));
+        let card = self.asset_source(card, asset, cx);
         let card = self.video_asset_source(card, asset, cx);
         self.asset_feedback(card, button_id, selected, window, cx)
             .on_click(cx.listener(move |this, _, _, cx| {

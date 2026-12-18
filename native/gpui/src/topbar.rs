@@ -463,11 +463,12 @@ impl TopbarView {
         if self.oneiron.enabled {
             if self.oneiron.memory_open || rendered && self.oneiron.memory_shown > 0. {
                 links.push(OneironNav::Tab(TabId::Memory));
+                if self.dock.profile() { links.push(OneironNav::Tab(TabId::BotStatus)); }
             }
             links.extend(self.oneiron.creation.links(rendered).iter().map(|&(page, _)| OneironNav::Creation(page)));
         }
         links.extend(self.tab_order().iter().copied()
-            .filter(|&id| !self.oneiron.enabled || id != TabId::Memory).map(OneironNav::Tab));
+            .filter(|&id| !self.oneiron.enabled || !id.bot_child()).map(OneironNav::Tab));
         links
     }
 
@@ -705,7 +706,7 @@ impl TopbarView {
 
     // Branch children can split and swap panes, but stay beside their parent.
     fn drag_target(&self, source: TabId, target: Target) -> Target {
-        let child = |id: TabId| id.creation().is_some() || self.oneiron.enabled && id == TabId::Memory;
+        let child = |id: TabId| id.creation().is_some() || self.oneiron.enabled && id.bot_child();
         match target {
             Target::Slot(i) if child(source) || child(self.slot_tab(i)) => Target::Neither,
             _ => target,

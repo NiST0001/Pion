@@ -316,9 +316,10 @@ impl Render for RootView {
             && !cx.has_active_drag() && !self.dock.resizing()
             && (full_page || self.context_page.is_some() || self.dock.projection().dividers().is_empty());
         let page_order = match page {
-            super::page_motion::Page::Tab(TabId::Memory) if creation_available => 2,
+            super::page_motion::Page::Tab(TabId::Memory) => 2,
+            super::page_motion::Page::Tab(TabId::BotStatus) => 3,
             super::page_motion::Page::Chat | super::page_motion::Page::Tab(_) =>
-                (if creation_available { 10 } else { 2 }) + self.topbar.read(cx).selected_slot(),
+                (if creation_available { 11 } else { 4 }) + self.topbar.read(cx).selected_slot(),
             _ => page.order(),
         };
         let (page_offset, workspace_moving) = self.page_motion.advance_in_order(page, page_order,
@@ -426,6 +427,7 @@ impl Render for RootView {
             let surfaces = dock_view::PaneSurfaces {
                 bots: workbench.as_ref().filter(|_| bot_directory).map(|view| view.read(cx).bots.clone()),
                 memory: workbench.as_ref().map(|view| view.read(cx).memory.clone()),
+                bot_status: workbench.as_ref().map(|view| view.read(cx).bot_status.clone()),
                 creation: workbench.as_ref().map(|view| view.read(cx).creation_panes()).unwrap_or_default(),
                 tasks: workbench.as_ref().map(|view| view.read(cx).tasks()),
                 metrics,

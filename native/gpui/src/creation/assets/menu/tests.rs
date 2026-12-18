@@ -290,6 +290,29 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         assert_eq!(panel.read(cx).page(), CreationPage::Images);
         assert_eq!(panel.read(cx).selected, "sea");
 
+        panel.update(cx, |p, cx| {
+            p.switch_page(CreationPage::Assets, "", None);
+            p.data["project"]["assets"][2]["folderId"] = json!("video:a");
+            p.form["assetIds"] = json!({"sky":true,"sea":true});
+            p.scroll.set_offset(Default::default());
+            cx.notify();
+        });
+        draw(cx);
+        let start = card(0).center();
+        let end = card(2).center();
+        win.update(cx, |_, window, cx| {
+            let button = MouseButton::Left;
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position:start, click_count:1, ..Default::default() }), cx);
+            window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position:end, pressed_button:Some(button), ..Default::default()
+            }), cx);
+            assert!(crate::creation::dragging_asset(window, cx));
+            window.draw(cx).clear(cx);
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position:end, ..Default::default() }), cx);
+            assert!(!cx.has_active_drag());
+        }).unwrap();
+        finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sky","sea"],"link":"video:a"}), json!({}), cx);
+
         // The hit area extends to the bottom of an empty library, even before any grid rows exist.
         panel.update(cx, |p, _| {
             p.switch_page(CreationPage::Assets, "", None);

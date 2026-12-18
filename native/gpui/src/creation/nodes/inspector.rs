@@ -51,9 +51,11 @@ impl CreationPanel {
         let name = if pinned { "固定" } else { "自动" };
         let title = find(assets, output).map(|a| format!("输出 · {name} · {}", label(&a["name"])))
             .unwrap_or_else(|| "输出 · 选素材".into());
-        self.node_picker(layer, ASSET, &title, choices, window, cx, |this, asset, cx| {
+        let picker = self.node_picker(layer, ASSET, &title, choices, window, cx, |this, asset, cx| {
             this.node_edit(Some(json!({"op":"set", "id":this.selected, "assetId":asset})), cx);
-        })
+        });
+        let Some(asset) = find(assets, output) else { return picker };
+        self.asset_source(div().id("node-output-drag").child(picker), asset, cx).into_any_element()
     }
 
     fn node_connections(&self, node: &Value, layer: Option<&studio::Surface>, window: &mut Window, cx: &mut Context<Self>) -> Div {

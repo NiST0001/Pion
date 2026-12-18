@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { join } from 'node:path'
 import type { Bot, BotOperation, BotTurnEntry, Fact, MemoryChange } from '../../shared/bots'
-import { type BotRepository, readJson } from '../bots/repository'
+import type { BotRepository } from '../bots/repository'
 import { digest } from '../bots/postgres-schema'
 import { transaction } from '../postgres/runtime'
 import { collectDaily, type RetainStatus } from './maintenance'
@@ -101,7 +100,7 @@ export class BotMemory {
     return null
   }
 
-  execute(bot: Bot, operation: Exclude<BotOperation, { action: 'profile' }>) {
+  execute(bot: Bot, operation: Exclude<BotOperation, { action: 'profile' | 'activity' }>) {
     if (operation.action === 'pauseDaily') { this.dailyPaused = true; return Promise.resolve(null) }
     if (operation.action === 'daily') this.dailyPaused = false
     return this.request(async () => {
@@ -167,18 +166,13 @@ export class BotMemory {
   manage(operation: string, input: MemoryInput) {
     return this.request(async () => {
       const bot = await this.repo.read(), offset = input.offset ?? 0, limit = 20
-      const meta = async (name: string) => readJson(join(this.repo.paths.runtime, `${name}.json`), null)
-      const info = { cognitive: bot.settings.mode === 'cognition', emotion: await meta('emotion-state'), reflection: await meta('reflection'), personality: await meta('personality'),
-        cognition: await meta('cognition'), lastError: await meta('last-error') }
       if (bot.settings.mode === 'direct') {
         if (!bot.embedding) throw new Error('请先配置 LM Studio 嵌入模型')
         const run = (command: Record<string, unknown>) => this.ordinary.run(bot, command)
         if (operation === 'detail') return { item: await run({ action: 'get', id: input.id }) }
         if (operation === 'update' || operation === 'forget') await run({ action: operation, id: input.id,
           expectedEtag: input.etag, ...(operation === 'update' ? { content: input.content } : {}) })
-        const settings = await this.repo.memorySettings()
-        const { enabled, state, lastDay } = await this.repo.soulPolicy()
-        return { ...info, daily: settings.progress, soul: { enabled, state, lastDay }, ...await run({ action: 'list', offset, limit }) as object }
+        return { cognitive: false, ...await run({ action: 'list', offset, limit }) as object }
       }
       const target = [...params(bot), input.id]
       if (operation === 'forget') {
@@ -193,7 +187,7 @@ export class BotMemory {
         const query = input.query?.trim() ?? ''
         const { rows } = await db.query(`SELECT ${fields} FROM ${table} WHERE ${scope} AND strpos(lower(content),lower($4))>0
           ORDER BY weight DESC,id LIMIT $5 OFFSET $6`, [...params(bot), query, limit + 1, offset])
-        return { ...info, query, items: rows.slice(0, limit), offset, hasMore: rows.length > limit }
+        return { cognitive: true, query, items: rows.slice(0, limit), offset, hasMore: rows.length > limit }
       })
     })
   }

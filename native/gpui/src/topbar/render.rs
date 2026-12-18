@@ -148,14 +148,18 @@ impl Render for TopbarView {
             };
             self.oneiron.memory_shown = memory;
             if oneiron && !memory_open {
-                let i = index(PROFILE_TABS, TabId::Memory);
-                self.tab_hover[i] = ScalarTransition::default();
-                self.tab_hover_displayed[i] = 0.;
+                for id in [TabId::Memory, TabId::BotStatus] {
+                    let i = index(PROFILE_TABS, id);
+                    self.tab_hover[i] = ScalarTransition::default();
+                    self.tab_hover_displayed[i] = 0.;
+                }
             }
             let pitch = if compact { 82. } else { 100. };
             let slots = Rc::new(RefCell::new(Slots::default()));
             let (creation_width, mut creation_links) = self.creation_links(&slots, pitch, immediate, now, window, cx);
-            let strip_width = (order.len() - 1) as f32 * pitch + oneiron::child_width(TabId::Memory.title(), compact, memory) + creation_width;
+            let strip_width = order.iter().map(|id| if id.bot_child() {
+                oneiron::child_width(id.title(), compact, memory)
+            } else { pitch }).sum::<f32>() + creation_width;
             let mut tabs = div().id("workspace-tabs").flex().flex_1().min_w_0().h_full()
                 .when(oneiron, |row| row.max_w(px(strip_width)))
                 .when(profile || oneiron, |row| row.role(Role::TabList).aria_label("工作区页签")
@@ -174,12 +178,12 @@ impl Render for TopbarView {
             let count = order.len();
             let mut visual: Vec<_> = order.iter().copied().enumerate().collect();
             if oneiron {
-                visual.retain(|&(_, id)| id != TabId::Memory || memory > 0.);
-                visual.sort_by_key(|&(_, id)| id != TabId::Memory);
+                visual.retain(|&(_, id)| !id.bot_child() || memory > 0.);
+                visual.sort_by_key(|&(_, id)| match id { TabId::Memory => 0, TabId::BotStatus => 1, _ => 2 });
             }
             let last = visual.last().map(|&(i, _)| i);
             for (i, id) in visual {
-                let child = oneiron && id == TabId::Memory;
+                let child = oneiron && id.bot_child();
                 if !child && !creation_links.is_empty() {
                     tabs = tabs.children(creation_links.drain(..));
                 }
@@ -228,7 +232,9 @@ impl Render for TopbarView {
                 } else if oneiron && !forced {
                     oneiron::selected_title_ink(base_ink, selection)
                 } else { base_ink };
-                let title = if child {
+                let title = if child && id == TabId::BotStatus {
+                    oneiron::child_title(title, if compact { 22. } else { 24. })
+                } else if child {
                     let (title, branch) = oneiron::memory_title(title, if compact { 22. } else { 24. }, text_ink.opacity(memory));
                     memory_branch = Some(branch);
                     title
@@ -258,7 +264,7 @@ impl Render for TopbarView {
                     .when(dragging == Some(id), |b| b.cursor_grabbing())
                     // Selection uses color; font weight distinguishes keyboard focus.
                     .focus_visible(|s| s.font_weight(gpui::FontWeight::SEMIBOLD))
-                    .accessibility_label(if child { "智能体，记忆" } else { label })
+                    .accessibility_label(if child { if id == TabId::Memory { "智能体，记忆" } else { "智能体，状态" } } else { label })
                     .when(visible, |b| b.child(lamp_slot))
                     .when(destination == Some(i), |b| b.child(div().absolute().top(px(13.)).left(px(4.)).right(px(4.))
                         .h(px(4.)).bg(guide_ink)))

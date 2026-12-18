@@ -18,7 +18,7 @@ export interface AgentHostWindow {
 export interface AgentHostServices {
   /** Host-owned opt-in for scoped events from already-owned inactive backends. */
   readonly nativeScopedEvents?: boolean
-  readonly bots?: Pick<import('../main/bots/collection').BotCollection, 'channel' | 'sessionDirectory'>
+  readonly bots?: Pick<import('../main/bots/collection').BotCollection, 'channel' | 'sessionDirectory' | 'botIdForSession'>
   /** Caller identity belongs to the backend owning FD3, independent of the foreground tab. */
   readonly creation?: {
     enabled(): boolean

@@ -275,6 +275,9 @@ impl CreationPanel {
                 button = self.video_asset_source(button, t, cx).accessibility_label(format!("{label} · {detail}"))
                     .tooltip(move |_, cx| cx.new(|_| StatusHint(detail.into(), forced)).into());
             }
+            if let Some(asset) = find(&self.data["project"]["assets"], super::label(version)) {
+                button = self.asset_source(button, asset, cx);
+            }
             bar = compare::choice(bar, item, button);
         }
         bar

@@ -588,15 +588,17 @@ impl HistoryLive {
         (self.serial, self.disk.source_total())
     }
 
-    // Count only freshly published SDK users. Expanding the front of a window
+    // Return only freshly published SDK users. Expanding the front of a window
     // can allocate new render keys for old rows; those are not new arrivals.
-    pub(super) fn new_user_publications(&self, (serial, total): (u64, Option<u64>)) -> usize {
-        self.published.iter().filter(|entry| {
-            if entry.role != Role::User { return false; }
-            let EntryId::Sdk(id) = &entry.id else { return false; };
-            self.keys.get(&entry.id).is_some_and(|row| row.key > serial && (row.from_live
+    pub(super) fn new_user_publications(&self, (serial, total): (u64, Option<u64>)) -> impl Iterator<Item = &str> {
+        self.published.iter().filter_map(move |entry| {
+            if entry.role != Role::User { return None; }
+            let EntryId::Sdk(id) = &entry.id else { return None; };
+            let row = self.keys.get(&entry.id)?;
+            (row.key > serial && (row.from_live
                 || total.is_some_and(|start| self.disk.physical_position(id).is_some_and(|at| at >= start))))
-        }).count()
+                .then_some(id.as_str())
+        })
     }
     pub(super) fn transport_ticket(&self) -> u64 { self.disk.transport_ticket() }
     pub fn entries(&self) -> &[Entry] {

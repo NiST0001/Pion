@@ -731,10 +731,12 @@ impl Workspace {
             }
             // Runtime metadata is sampled by the matched selection/start/resume
             // receipts. Publication never schedules retries from a stale/error state.
-            if self.chat.draft_selection_ready() && scoped_draft.zip(editor.as_ref())
-                .is_some_and(|(s, editor)| s.route == route && self.drafts.can_retry(s, editor))
+            if self.chat.draft_selection_ready()
+                && let Some((s, editor)) = scoped_draft.zip(editor.as_ref())
+                && s.route == route
+                && let Some(label) = self.drafts.recovery_action(s, editor)
             {
-                actions.push((WorkspaceAction::RetryDraft, "重试草稿操作".into()));
+                actions.push((WorkspaceAction::RetryDraft, label.into()));
             }
             if retry_start {
                 actions.push((WorkspaceAction::RetryDraftStart, "重新打开会话".into()));

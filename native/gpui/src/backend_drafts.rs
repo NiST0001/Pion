@@ -575,6 +575,13 @@ impl BackendDrafts {
         })
     }
 
+    pub(crate) fn recovery_action(&self, s: &Selection, editor: &DraftReceipt) -> Option<&'static str> {
+        let label = if self.rewind_frozen(s) { "继续恢复撤销的消息" }
+            else if self.transaction_pending_for(s) { "继续草稿交接" }
+            else { return None; };
+        self.can_retry(s, editor).then_some(label)
+    }
+
     pub fn can_retry(&self, s: &Selection, editor: &DraftReceipt) -> bool {
         !self.stopped && !self.is_pending() && self.visible.as_ref() == Some(s)
             && self.source(s).is_some_and(|a|

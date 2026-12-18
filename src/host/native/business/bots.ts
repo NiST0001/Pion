@@ -15,7 +15,7 @@ export function createBotsDomain(bots: BotCollection, visibility: Pick<ProviderV
   models: () => Promise<BotModel[]>, extensions: () => Promise<string[]>,
   listProjects: (current: () => void) => Promise<{ cwd: string; title: string }[]>): NativeBusinessDomain {
   return {
-    domain: 'bots', operations: ['list', 'banks', 'local', 'plugins', 'projects', 'read', 'create', 'save', 'copy', 'archive', 'open', 'memory', 'detail', 'remember', 'update', 'forget'],
+    domain: 'bots', operations: ['list', 'banks', 'local', 'plugins', 'projects', 'read', 'create', 'save', 'copy', 'archive', 'open', 'status', 'memory', 'detail', 'remember', 'update', 'forget'],
     async execute(operation, args, context) {
       const input = args as Input
       try {
@@ -54,6 +54,7 @@ export function createBotsDomain(bots: BotCollection, visibility: Pick<ProviderV
           return { bot, items: await bots.list() }
         }
         const repo = await bots.get(input.botId)
+        if (operation === 'status') return await bots.status(repo)
         if (operation === 'read') return { bot: await repo.read() }
         if (operation === 'archive') return { bot: await repo.archive(input.archived), items: await bots.list() }
         if (operation === 'copy') {

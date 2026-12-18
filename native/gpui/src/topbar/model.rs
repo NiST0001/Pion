@@ -14,6 +14,7 @@ pub enum TabId {
     Chat,
     Tasks,
     Memory,
+    BotStatus,
     Status,
     Projects,
     Review,
@@ -23,6 +24,8 @@ pub enum TabId {
 }
 
 impl TabId {
+    pub(crate) fn bot_child(self) -> bool { matches!(self, Self::Memory | Self::BotStatus) }
+
     pub(crate) fn creation(self) -> Option<CreationPage> {
         if let Self::Creation(page) = self { Some(page) } else { None }
     }
@@ -32,6 +35,7 @@ impl TabId {
             Self::Chat => "chat",
             Self::Tasks => "tasks",
             Self::Memory => "memory",
+            Self::BotStatus => "botStatus",
             Self::Status => "status",
             Self::Projects => "projects",
             Self::Review => "review",
@@ -54,6 +58,7 @@ impl TabId {
             Self::Chat => "对话",
             Self::Tasks => "任务",
             Self::Memory => "记忆",
+            Self::BotStatus => "状态",
             Self::Status => "统计",
             Self::Projects => "项目",
             Self::Review => "审查",

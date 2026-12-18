@@ -95,6 +95,33 @@ async function fixture() {
   return { root, a, b, people, grant, open, send, restart, committed, enabled: () => host.domain.enabled() }
 }
 
+it('重新打开工程沿即梦原编号自动取回苹果，图像目录只入库一次', async () => {
+  const { a, send, open, restart, committed } = await fixture()
+  const visual = vi.mocked(runVisual).mockReset()
+  const remote = { threadId: 'thread', runId: 'apple' }
+  visual.mockResolvedValueOnce({ status: 'submitted', remote })
+    .mockResolvedValueOnce({ status: 'submitted', remote: { ...remote, ready: 'true' } })
+    .mockImplementationOnce(async (view, job) => ({ status: 'submitted', remote, file: await saveImage(view, job) }))
+  const image = { provider: 'jimeng-novel', model: 'fixture', kind: 'image', prompt: '苹果', assetIds: [] }
+  await send('generate.confirm', { ...target(a), image })
+  await restart()
+  const delivered = deferred<void>()
+  committed.mockImplementationOnce(() => delivered.resolve())
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await open(a.id)
+    await open(a.id)
+    await vi.advanceTimersByTimeAsync(5000)
+    await delivered.promise
+    const project = await open(a.id)
+    expect(project.jobs).toMatchObject([{ status: 'done', outputId: project.assets[0].id }])
+    expect(project.assets).toMatchObject([{ folderId: 'image', jobId: project.jobs[0].id }])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(visual.mock.calls.map(([, , action]) => action)).toEqual(['confirm', 'status', 'confirm'])
+    expect(visual.mock.calls[2][1]).toMatchObject({ status: 'submitted', remote })
+  } finally { vi.useRealTimers(); visual.mockReset() }
+})
+
 it('素材库保留空文件夹，撤销、重做、打包后仍可按目录导入', async () => {
   const { root, a, open, restart, send } = await fixture()
   const name = '远景', folder = { id: `folder:${name}`, name }
@@ -117,6 +144,18 @@ it('素材库保留空文件夹，撤销、重做、打包后仍可按目录导�
   const imported = await send<Library>('assets.import', { ...target(unpacked.project), folderId: folder.id, paths })
   expect(imported.project.assets.map(asset => asset.folder)).toEqual([name, name])
   expect(imported.assetFolders.filter(f => f.id === folder.id)).toEqual([folder])
+  const [source] = imported.project.assets
+  const ids = [source.id]
+  const linked = await send<Library>('assets.update', { ...target(imported.project), ids, link: 'image' })
+  const moved = await send<Library>('assets.move', { ...target(linked.project), ids, from: 'image', folderId: 'folder:' })
+  expect(moved.project.assets[0]).toMatchObject({ folder: name, links: ['folder:'] })
+  const copy = await send<Library>('assets.copy', { ...target(moved.project), ids, folderId: 'image' })
+  const duplicate = copy.project.assets[2]
+  expect(duplicate).toMatchObject({ name: source.name, folderId: 'image' })
+  expect(duplicate.id).not.toBe(source.id)
+  expect(duplicate.path).not.toBe(source.path)
+  expect(duplicate.links).toBeUndefined()
+  expect((await send<Library>('undo', target(copy.project))).project.assets).toEqual(moved.project.assets)
 })
 
 it('专属目录按身份隔离，同一原件可跨图像、视频和画布链接，撤销与打包保留归属', async () => {

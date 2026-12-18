@@ -177,25 +177,32 @@ impl BackendChat {
         target.session_path.is_some() && self.selection().is_some_and(|scope| &scope.target == target)
     }
 
-    pub(crate) fn send_previews(&self) -> &[(u64, String)] { &self.send_previews }
+    pub(crate) fn send_previews(&self) -> &[(u64, String)] { &self.send_previews.rows }
 
     pub(crate) fn reconcile_send_previews(&mut self) {
-        if self.send_previews.is_empty() { return; }
+        if self.send_previews.rows.is_empty() { return; }
         let Some(history) = self.history().filter(|h| !h.can_newer()) else { return; };
         // The final SDK page also resolves a stopped input with no visible append.
         if self.turn_runtime_settled() && !history.needs_source_refresh() && !history.pending()
             && let Some(root) = history.completed_read_ticket()
-            && self.send_previews.last().is_some_and(|(ticket, _)| *ticket < root) {
-            self.send_previews.clear();
+            && self.send_previews.rows.last().is_some_and(|(ticket, _)| *ticket < root) {
+            self.send_previews = SendPreviews::default();
             return;
         }
-        let watermark = history.publication_watermark();
-        if watermark.0 == self.preview_watermark.0 { return; }
-        // Replace provisional slots as the authoritative transcript grows. Never
-        // transfer a preview's text, key or timestamp to a real SDK message.
-        let count = history.new_user_publications(self.preview_watermark);
-        self.preview_watermark = watermark;
-        self.send_previews.drain(..count.min(self.send_previews.len()));
+        let batch = &self.send_previews;
+        let revision = history.display_revision();
+        if batch.checked.is_some_and(|old| old == revision || history.assistant_delta(old).is_some()) { return; }
+        // A cold page can allocate a key before the live receipt proves which
+        // user it belongs to. Keep the pre-send key floor across that join.
+        let matches: Vec<_> = history.new_user_publications(batch.start)
+            .filter(|id| !batch.matched.contains(*id)).take(batch.rows.len()).map(str::to_owned).collect();
+        let total = history.source_total();
+        let batch = &mut self.send_previews;
+        batch.checked = Some(revision);
+        batch.start.1 = batch.start.1.or(total);
+        batch.rows.drain(..matches.len());
+        if batch.rows.is_empty() { *batch = SendPreviews::default(); }
+        else { batch.matched.extend(matches); }
     }
 
     pub(super) fn finish_send(&mut self, ticket: u64, value: Option<Value>, current: bool, rejection: Option<SendFailure>) -> Option<BackendEvent> {
@@ -214,7 +221,7 @@ impl BackendChat {
         };
         if !current || !matches!(outcome, SendOutcome::Accepted(_))
             || value.as_ref().is_some_and(|v| matches!(v["diverted"].as_str(), Some("queued" | "handled"))) {
-            self.send_previews.retain(|(id, _)| *id != ticket);
+            self.send_previews.rows.retain(|(id, _)| *id != ticket);
         }
         // The parent owns the current draft comparison, not this transport slot.
         if self.admission.attempt.as_ref().is_some_and(|active| active.ticket == ticket) {

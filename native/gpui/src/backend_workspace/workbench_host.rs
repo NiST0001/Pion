@@ -175,7 +175,7 @@ impl Workspace {
         view.update(cx, |view, cx| view.set_destination(destination, cx));
     }
 
-    pub(crate) fn sync_workbench_dock(&mut self, git: Option<(bool, bool)>, tasks: bool, usage: bool, bots: [bool; 2], cx: &mut App) {
+    pub(crate) fn sync_workbench_dock(&mut self, git: Option<(bool, bool)>, tasks: bool, usage: bool, bots: [bool; 3], cx: &mut App) {
         self.workbench.dock_usage = usage;
         self.workbench.dock_bots = bots.contains(&true);
         if let Some(view) = self.workbench() {
@@ -207,6 +207,9 @@ impl Workspace {
         let live = self.chat.slash_mode_backend().filter(|_| self.chat.saved_runtime_active()).map(|(id, _)| id);
         let started = self.workbench.task_backend_ready(live);
         let Some(view) = self.workbench() else { return; };
+        for pane in [view.read(cx).memory.clone(), view.read(cx).bot_status.clone()] {
+            pane.update(cx, |pane, cx| pane.follow_bot(self.active_bot(), cx));
+        }
         let creation = self.creation_scope();
         if view.read(cx).creation_scope() != &creation {
             view.update(cx, |workbench, cx| workbench.set_creation_scope(creation, cx));

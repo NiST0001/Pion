@@ -4,7 +4,7 @@ import { clampThinkingLevel, getSupportedThinkingLevels, type AssistantMessage, 
 import { defineTool, type AgentSession, type ExtensionContext, type ExtensionFactory, type ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { botThinkingLevel } from '../../shared/bots'
-import type { Bot, BotChannel, BotModel, BotTurnEntry, Fact, MemoryChange, Stage } from '../../shared/bots'
+import type { Bot, BotChannel, BotModel, BotRun, BotTurnEntry, Fact, MemoryChange, Stage } from '../../shared/bots'
 import { DEFAULT_SUBAGENT_SETTINGS } from '../../shared/subagents'
 import { writeAtomicJson } from '../atomic-json-file'
 import { emptyUsage, type createSubagentRunner, type SubagentResult } from '../agent/subagents'
@@ -20,10 +20,12 @@ import { registerLocalModels } from './local-models'
 import { pluginDispatcher } from './plugins'
 
 const coding = new Set(['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', 'powershell'])
-function dialogue(ctx: ExtensionContext, after?: string | null) {
+function turnEntries(ctx: ExtensionContext, after?: string | null) {
   const branch = ctx.sessionManager.getBranch()
-  const entries = after ? branch.slice(branch.findIndex(e => e.id === after) + 1) : branch
-  return entries.flatMap(entry => {
+  return after ? branch.slice(branch.findIndex(e => e.id === after) + 1) : branch
+}
+function dialogue(ctx: ExtensionContext, after?: string | null) {
+  return turnEntries(ctx, after).flatMap(entry => {
     const turn = dialogueEntry(entry)
     return turn && entry.type === 'message' ? [{ ...turn, time: entry.message.timestamp }] : []
   })
@@ -48,7 +50,14 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
   const plugins = pluginDispatcher(bot.cwd, agentDir, extensions, enabled)
   const preparePlugins = () => session().getActiveToolNames().includes(plugins.tool.name)
     ? plugins.prepare(bot.pluginIds) : Promise.resolve('')
-  const workers = managedSessions(paths, () => bot, models, runChild, preparePlugins)
+  const start = (details: Omit<BotRun, 'started' | 'status'>) => {
+    const started = Date.now()
+    const publish = (run: BotRun) => { void call({ action: 'activity', run }).catch(() => {}) }
+    publish({ ...details, started, status: 'running' })
+    return (status: BotRun['status'], tokens?: number, error?: string) =>
+      publish({ ...details, started, status, tokens, error, ended: Date.now() })
+  }
+  const workers = managedSessions(paths, () => bot, models, runChild, preparePlugins, start)
   const tasks: string[] = [], memories: Fact[] = []
   const recall = async (query: string) => {
     const found = await call({ action: 'recall', query }) as Fact[]
@@ -78,6 +87,7 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
     let foreground: AbortSignal | undefined
     let source: { understanding: string; decision: string } | undefined
     let codingTools: string[] | undefined
+    let actionDone: ReturnType<typeof start> | undefined
     let answeredBy: SubagentResult['answeredBy']
     let previousModel = actionModel(), previousLevel = botThinkingLevel(bot.settings, 'action')
 
@@ -89,8 +99,13 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
       const selected = select(models(), model)
       const requested = botThinkingLevel(settings, role)
       const level = requested ? clampThinkingLevel(selected, requested) : getSupportedThinkingLevels(selected)[0]
+      const done = start({ role, model, thinkingLevel: level, reflection: !foreground && role !== 'memory' })
       const result = await runChild({ name: role, model, task: JSON.stringify(payload), botStage: { systemPrompt, read, memory: role === 'memory', images } },
-        foreground ?? controller.signal, () => {}, { ...DEFAULT_SUBAGENT_SETTINGS, defaultThinkingLevel: level })
+        foreground ?? controller.signal, () => {}, { ...DEFAULT_SUBAGENT_SETTINGS, defaultThinkingLevel: level }).catch(error => {
+          done('failed', undefined, String(error))
+          throw error
+        })
+      done(result.status, result.usage?.totalTokens, result.status === 'failed' ? result.text : undefined)
       if (role === 'action') answeredBy = result.answeredBy
       if (result.usage) pi.appendUsage({ kind: `bot_${role}`, provider: result.answeredBy?.provider ?? model.provider,
         model: result.answeredBy?.model ?? model.id, usage: result.usage })
@@ -103,8 +118,13 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
       return writeAtomicJson(file('last-error'), { text, time: Date.now() })
     }
     async function collect(entries?: BotTurnEntry[]) {
-      const result = await call(entries ? { action: 'retain', entries } : { action: 'daily' }) as {
+      const done = start({ role: entries ? 'retain' : 'daily', model: bot.settings.memoryProfile.model })
+      const result = await call(entries ? { action: 'retain', entries } : { action: 'daily' }).catch(error => {
+        done('failed', undefined, String(error))
+        throw error
+      }) as {
         meter: { provider: string; model: string; usage: Usage; kind?: string }[]; error?: string }
+      done(result.error ? 'failed' : 'completed', result.meter.reduce((n, item) => n + item.usage.totalTokens, 0), result.error)
       for (const usage of result.meter) pi.appendUsage({ kind: entries ? 'bot_retain' : 'bot_daily', ...usage })
       if (result.error) throw new Error(result.error)
     }
@@ -194,7 +214,12 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
         pi.setActiveTools([...enabled.filter(name => !coding.has(name)), ...available.filter(name => bot.tools.includes(name))])
         if (bot.embedding && event.prompt) await recall(event.prompt)
         const identity = { name: bot.name, instructions: bot.instructions, rules: bot.rule, projects: bot.projects }
+        const beginAction = () => {
+          const actual = session().model ?? model
+          actionDone = start({ role: 'action', model: { provider: actual.provider, id: actual.id }, thinkingLevel: session().thinkingLevel })
+        }
         if (!cognitive) {
+          beginAction()
           input = JSON.stringify({ rules: bot.rule, soul: bot.soul, projects: bot.projects, memories })
           return { systemPrompt: `${event.systemPrompt}\n${bot.instructions}\n个人工具箱：${join(paths.files, 'tools')}` }
         }
@@ -211,18 +236,25 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
         source = { understanding, decision }
         await writeAtomicJson(file('cognition'), { ...source, time: Date.now(), recalled: memories.map(({ id, revision }) => ({ id, revision })) })
         input = JSON.stringify({ ...identity, ...source, memorySearchResults: memories, currentTime: new Date(), outputFormat: get('action')?.outputSchema })
+        beginAction()
         return { systemPrompt: prompt('action') }
       } catch (error) { ctx.abort(); await report(ctx, error); throw error }
     })
     pi.on('agent_settled', async (event, ctx) => {
       await workers.close()
+      const replies = actionDone ? turnEntries(ctx, priorLeaf).flatMap(e =>
+        e.type === 'message' && e.message.role === 'assistant' ? [e.message] : []) : []
+      const answer = replies.at(-1)
+      if (actionDone) {
+        actionDone(event.aborted || answer?.stopReason === 'aborted' ? 'aborted' : answer?.stopReason === 'stop' ? 'completed' : 'failed',
+          answer && replies.reduce((n, m) => n + m.usage.totalTokens, 0), answer?.errorMessage ?? (answer?.stopReason === 'length' ? '达到输出长度上限' : undefined))
+        actionDone = undefined
+      }
       const completed = !!input && !event.aborted && bot.embedding
       foreground = undefined
       input = ''
       if (!cognitive) scheduleDaily(ctx)
-      if (!completed) return
-      const last = ctx.sessionManager.getBranch().findLast(e => e.type === 'message' && e.message.role === 'assistant')
-      if (last?.type !== 'message' || last.message.role !== 'assistant' || last.message.stopReason !== 'stop') return
+      if (!completed || answer?.stopReason !== 'stop') return
       idle(ctx)
       const history = dialogue(ctx, priorLeaf), user = history.findIndex(m => m.role === 'user')
       if (user < 0) return

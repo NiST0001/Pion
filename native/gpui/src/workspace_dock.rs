@@ -10,10 +10,9 @@ type Insets = [[f32; 2]; 2];
 
 const TABS: [TabId; 3] = [TabId::Chat, TabId::Memory, TabId::Status];
 pub(crate) const PROFILE_PANES: [TabId; 4] = [TabId::Tasks, TabId::Review, TabId::Terminal, TabId::GitTree];
-pub(crate) const ALL_TABS: [TabId; 7] = [TabId::Chat, TabId::Tasks, TabId::Memory, TabId::Status,
-    TabId::Review, TabId::Terminal, TabId::GitTree];
-// Creation routes join a group only on first use. The fixed strip and old
-// profiles retain exactly their original seven keys.
+pub(crate) const ALL_TABS: [TabId; 8] = [TabId::Chat, TabId::Tasks, TabId::Memory, TabId::Status,
+    TabId::Review, TabId::Terminal, TabId::GitTree, TabId::BotStatus];
+// Creation routes join a group only on first use.
 pub(crate) fn dock_tabs() -> impl Iterator<Item = TabId> {
     ALL_TABS.into_iter().chain(crate::topbar::CREATION_LINKS.map(|(page, _)| TabId::Creation(page)))
 }
@@ -344,10 +343,10 @@ impl DockLayout {
         let mut seen = Vec::with_capacity(ALL_TABS.len());
         let node = Node::from_json(value.get("root")?, &mut seen, MAX_DIVIDERS)?;
         let layout = Self(node);
-        // A saved six-tab workspace keeps its pane tree and active tabs.
+        // Older profiles keep their pane tree and active tabs.
         if layout.dividers().len() > MAX_DIVIDERS { return None; }
-        if !seen.contains(&TabId::Tasks) && seen.len() == ALL_TABS.len() - 1
-            && seen.iter().all(|tab| ALL_TABS.contains(tab)) {
+        if (!seen.contains(&TabId::BotStatus) || !seen.contains(&TabId::Tasks)) && ALL_TABS.iter()
+            .filter(|&&tab| !matches!(tab, TabId::BotStatus | TabId::Tasks)).all(|tab| seen.contains(tab)) {
             return Some(layout.with_profile_tabs());
         }
         let valid_tabs = ALL_TABS.iter().all(|tab| seen.contains(tab))
@@ -621,6 +620,8 @@ mod tests {
     fn task_tab_upgrades_old_profile_and_roundtrips_its_split() {
         let layout = DockLayout::default().with_profile_tabs();
         let mut old = layout.to_json(None);
+        old["root"]["tabs"].as_array_mut().unwrap().retain(|v| v != "botStatus");
+        assert_eq!(DockLayout::from_json(&old), Some(layout.clone()));
         old["root"]["tabs"].as_array_mut().unwrap().retain(|v| v != "tasks");
         let restored = DockLayout::from_json(&old).unwrap();
         assert_eq!(restored, layout);
