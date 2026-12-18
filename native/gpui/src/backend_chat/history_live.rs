@@ -61,6 +61,7 @@ struct HistoryToolImages {
 struct PublishedKey {
     key: u64,
     unique_disk_user: bool,
+    from_live: bool,
 }
 
 pub struct HistoryLive {
@@ -582,6 +583,21 @@ impl HistoryLive {
         self.disk.loaded() && !self.closed && (!self.active || self.groups_retired) && self.disk.completed_read_ticket().is_none()
     }
     pub fn display_revision(&self) -> u64 { self.display_revision }
+
+    pub(super) fn publication_watermark(&self) -> (u64, Option<u64>) {
+        (self.serial, self.disk.source_total())
+    }
+
+    // Count only freshly published SDK users. Expanding the front of a window
+    // can allocate new render keys for old rows; those are not new arrivals.
+    pub(super) fn new_user_publications(&self, (serial, total): (u64, Option<u64>)) -> usize {
+        self.published.iter().filter(|entry| {
+            if entry.role != Role::User { return false; }
+            let EntryId::Sdk(id) = &entry.id else { return false; };
+            self.keys.get(&entry.id).is_some_and(|row| row.key > serial && (row.from_live
+                || total.is_some_and(|start| self.disk.physical_position(id).is_some_and(|at| at >= start))))
+        }).count()
+    }
     pub(super) fn transport_ticket(&self) -> u64 { self.disk.transport_ticket() }
     pub fn entries(&self) -> &[Entry] {
         &self.published

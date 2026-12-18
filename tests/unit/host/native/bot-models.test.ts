@@ -7,6 +7,22 @@ import { modelPairUnion } from '../../../../src/host/native/business/models'
 import { BotCollection } from '../../../../src/main/bots/collection'
 import { localModels, localProvider } from '../../../../src/main/bots/local-models'
 import { ProviderVisibilityStore } from '../../../../src/main/provider-visibility'
+import { botSettings, botThinkingLevel } from '../../../../src/shared/bots'
+
+it('inherits main thinking only for roles using the main model without their own override', () => {
+  for (const mode of ['direct', 'cognition'] as const) {
+    const settings = botSettings(mode)
+    expect(botThinkingLevel(settings, 'action')).toBeNull()
+    settings.mainThinkingLevel = 'high'
+    expect(botThinkingLevel(settings, 'action')).toBe('high')
+    expect(botThinkingLevel(settings, 'memory')).toBe('high')
+    expect(botThinkingLevel(settings, 'worker')).toBe('high')
+    settings.thinkingLevels.action = 'off'
+    settings.models.decision = { provider: 'other', id: 'second' }
+    expect(botThinkingLevel(settings, 'action')).toBe('off')
+    expect(botThinkingLevel(settings, 'decision')).toBeNull()
+  }
+})
 
 it('lists all LM Studio embedding keys without loading them or inferring a width from a chat model', async () => {
   const models = [

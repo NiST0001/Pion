@@ -312,6 +312,20 @@ mod tests {
                         let request = &view.pending.as_ref().unwrap().params;
                         assert_eq!(request["operation"], operation);
                         assert_eq!(request["args"], json!({"confirmed":true,"selectionEpoch":9,"selectionIntent":4}));
+                        if action == Delete {
+                            let failed = reply(json!({"operation":"delete","phase":"pre-mutation-rejected","displayCurrent":true,
+                                "selectionEpoch":9,"selectionIntent":4}));
+                            view.set_scope(BusinessScope { active: false, ..scope.clone() }, cx);
+                            assert!(view.delete_notice(failed.ticket, Some(&failed)).is_some());
+                            open(view, Delete, None, cx);
+                            assert_eq!(view.pending.as_ref().unwrap().ticket, failed.ticket);
+                            view.receive(&failed, cx);
+                            assert_eq!(view.pending.as_ref().unwrap().params["operation"], "snapshot");
+                            view.receive(&reply(snapshot.clone()), cx);
+                            view.confirm_action(window, cx);
+                            assert_eq!(view.pending.as_ref().unwrap().params["operation"], "delete");
+                            assert!(view.delete_notice(failed.ticket, Some(&failed)).is_none());
+                        }
                         view.rejected(tickets.get(), cx);
                     }
                     open(view, Rewind, None, cx);

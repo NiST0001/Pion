@@ -65,6 +65,14 @@ async function harness(validateDestination?: (cwd: string, guard: () => void) =>
 }
 
 describe('exact native session source leases', () => {
+  it('offers deletion without starting a writer for the selected saved file', async () => {
+    const h = await harness()
+    const lease = h.captureNativeSessionIntent(target, 7, () => {})
+    h.captureNativeSessionIntent.mockReturnValue({ ...lease, noActiveWriter: true })
+    expect(h.source.availableMutations!(h.context, () => {})).toEqual(['rename', 'copy', 'fork', 'delete'])
+    expect(h.invoke).not.toHaveBeenCalled()
+  })
+
   it('deletion retains a typed local draft with null SDK identity for explicit Root adoption', async () => {
     const h = await harness()
     const result = await h.source.capture('delete', args, h.context, () => {}).invoke()

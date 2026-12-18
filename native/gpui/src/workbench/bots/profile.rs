@@ -101,6 +101,7 @@ impl BotPanel {
             .when(new, |card| card.child(self.directory_row(window, cx)))
             .child(self.field("/description", "简介", false, window, cx))
             .child(self.pick("/model", "主模型", true, window, cx))
+            .child(self.pick("/settings/mainThinkingLevel", "思考等级", false, window, cx))
             .child(self.field("/instructions", "指令", true, window, cx))
             .child(self.field("/rule", "RULE.md", true, window, cx));
         if !cognitive {

@@ -101,13 +101,14 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
     return work
   }
   const saved = ['rename', 'copy', 'fork'] as const
+  const persisted = [...saved, 'delete'] as const
   const mutations: readonly NativeP4SessionMutation[] = Object.freeze([
     ...saved, 'revert', 'delete', ...(ports.validateDestination ? ['migrate' as const] : [])
   ])
   return {
     mutations,
     availableMutations(context, assertCurrent) {
-      try { return capture(context, assertCurrent).bridge.noActiveWriter ? saved : mutations }
+      try { return capture(context, assertCurrent).bridge.noActiveWriter ? persisted : mutations }
       catch { context.assertCurrent(); assertCurrent(); return [] }
     },
     forkPoints(context, assertCurrent) {

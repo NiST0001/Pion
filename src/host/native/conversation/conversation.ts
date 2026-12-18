@@ -4,7 +4,7 @@ import { parseNativeP4Slash, type NativeP4CommandResult } from '../../../shared/
 import { QueuedMessageTargetError, type ImageContent, type SessionInfo } from '../../../shared/types'
 import {
   parseNativeConversationParams, sameTarget as same,
-  type NativeConversationMethod, type NativeConversationTarget, type NativeConversationResponse,
+  type NativeConversationMethod, type NativeConversationTarget, type NativeConversationResponse, type NativeSendAccepted,
   type NativeConversationErrorCode, type NativeConversationParameters, type NativeExistingConversationTarget
 } from '../../../shared/desktop-protocol/native-conversation'
 import type { NativeInputIds } from '../media/text-references'
@@ -16,7 +16,7 @@ export interface NativeConversationSendLease {
   info: SessionInfo
   mode: 'build' | 'plan'
   /** Reuse AgentBridge.send/queue under the captured backend/client identity. */
-  dispatch(kind: 'send' | 'queue', message: string, images: ImageContent[], accepted: () => void, onInvoked?: () => void): Promise<void>
+  dispatch(kind: 'send' | 'queue', message: string, images: ImageContent[], accepted: NativeSendAccepted, onInvoked?: () => void): Promise<void>
   /** Private composition capability; legacy ports retain conservative unknown delivery. */
   tracksSendInvocation?: boolean
 }
@@ -34,7 +34,7 @@ export interface NativeConversationDependencies {
    * Forward onAccepted and onInvoked to Bridge send/queue. Invocation records
    * the original RPC call, independently of provider-request completion.
    * Other callers must not mutate the active backend outside this service's lane. */
-  invoke(method: string, params: unknown, onAccepted?: () => void, onInvoked?: () => void): Promise<unknown>
+  invoke(method: string, params: unknown, onAccepted?: NativeSendAccepted, onInvoked?: () => void): Promise<unknown>
   /** The actual Bridge prompt/steer call reports invocation; local queue acceptance also owns input. */
   tracksSendInvocation?: boolean
   assertCurrent(): void
@@ -415,7 +415,8 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
         invoked = true
         if (recovery?.staged) delete recovery.discard
       }
-      const onAccepted = () => { onInvoked(); accepted = true }
+      let diverted: NativeConversationResponse['diverted']
+      const onAccepted: NativeSendAccepted = reason => { onInvoked(); accepted = true; diverted = reason }
       if (!(sendLease ? sendLease.tracksSendInvocation : tracksSendInvocation)) onInvoked()
       try {
         if (sendLease) await sendLease.dispatch(p.kind, sendMessage, images, onAccepted, onInvoked)
@@ -437,7 +438,9 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       try { consumeReferences?.(referenceIds) } catch { /* Cleanup never changes SDK acceptance. */ }
       // Actual dispatch acceptance survives display/selection retirement. The
       // connection/UI fences its own late response; no further mutation follows.
-      return response(actualTarget, 'accepted', undefined, liveInfo)
+      const result = response(actualTarget, 'accepted', undefined, liveInfo)
+      if (diverted) result.diverted = diverted
+      return result
     } catch (error) {
       if (invoked) {
         recordDiagnostic(selection, 'send', 'unknown', 'dispatch-unknown')

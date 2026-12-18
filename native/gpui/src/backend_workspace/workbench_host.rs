@@ -236,8 +236,8 @@ impl Workspace {
         }) })
     }
 
-    pub(crate) fn workbench_request(&mut self, request: &BusinessRequest, allowed: bool, cx: &mut App) {
-        let Some(view) = self.workbench().cloned() else { return; };
+    pub(crate) fn workbench_request(&mut self, request: &BusinessRequest, allowed: bool, cx: &mut App) -> bool {
+        let Some(view) = self.workbench().cloned() else { return false; };
         let creation = request.params["domain"] == "creation";
         let scope = if creation { self.creation_scope() } else { self.workbench_scope(self.workbench.presented) };
         let pane = view.read(cx);
@@ -246,7 +246,7 @@ impl Workspace {
         let row_history_ok = request.params["domain"] != "tasks" || request.params["operation"] != "history.read"
             || view.read(cx).row_history_target(cx).is_some_and(|target| self.chat.row_history_current(target)
                 && request.params["args"]["historyTarget"] == target.wire(scope.selection));
-        if self.workbench.flights.contains(&request.ticket) { return; }
+        if self.workbench.flights.contains(&request.ticket) { return false; }
         // Durable rewind recovery uses its dedicated owner lane.
         let rewind = request.params["domain"] == "sessions" && request.params["operation"].as_str()
             .is_some_and(|op| op == "revert" || op.starts_with("revert."));
@@ -257,8 +257,10 @@ impl Workspace {
         {
             self.workbench.flights.insert(request.ticket);
             self.dirty |= self.chat.workbench_request_admitted(request);
+            true
         } else {
             view.update(cx, |workbench, cx| workbench.rejected(request.ticket, cx));
+            false
         }
     }
 
@@ -322,11 +324,21 @@ impl Workspace {
                     self.models.provider_visibility_changed();
                     view.read(cx).bots.clone().update(cx, |pane, cx| pane.provider_visibility_changed(cx));
                 }
+                if let Some(notice) = view.read(cx).sessions().read(cx).delete_notice(response.ticket, Some(response)) {
+                    self.workbench_notice(notice);
+                }
                 if let Ok(reply) = &response.result && reply["domain"] == "sessions"
                     && matches!(reply["operation"].as_str(), Some("rename" | "copy" | "fork" | "delete"))
                     && reply["payload"]["phase"] == "accepted" {
                     let deleted = reply["operation"] == "delete";
-                    if deleted { self.chat.retire_deleted_row(&reply["target"]); }
+                    if deleted {
+                        let target = &reply["target"];
+                        self.chat.retire_deleted_row(target);
+                        if let (Some(cwd), Some(path)) = (target["cwd"].as_str(), target["sessionPath"].as_str()) {
+                            self.favorites.set(&mut self.owner.borrow_mut(), &self.chat.tickets(), cwd, path, false);
+                        }
+                        self.dirty = true;
+                    }
                     if let Some(cwd) = reply["target"]["cwd"].as_str()
                         && (!deleted || !self.take_after_delete(reply, content, window, cx)) {
                         self.chat.refresh_session_files(cwd);
@@ -335,6 +347,9 @@ impl Workspace {
                 view.update(cx, |workbench, cx| workbench.receive(response, cx));
             }
             OwnerEvent::Rejected { ticket } if self.workbench.flights.remove(ticket) => {
+                if let Some(notice) = view.read(cx).sessions().read(cx).delete_notice(*ticket, None) {
+                    self.workbench_notice(notice);
+                }
                 view.update(cx, |workbench, cx| workbench.rejected(*ticket, cx));
             }
             OwnerEvent::Closed { epoch } if *epoch == self.chat.epoch() => {

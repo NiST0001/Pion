@@ -138,6 +138,16 @@ describe('AgentBridge notification payloads', () => {
     expect(JSON.stringify(h.completed.mock.calls)).not.toMatch(/active name|private/)
   })
 
+  it('reports native completions even when the selected backend stays active behind another page', async () => {
+    const { active, send } = await fixture(true)
+    active.start()
+    active.emit({ type: 'agent_end', messages: [assistant()] })
+    active.emit({ type: 'agent_settled' })
+    expect(send).toHaveBeenCalledWith(IPC_EVENTS.AgentUnreadSessions, { entries: [
+      expect.objectContaining({ sessionPath: active.record.sessionPath, sessionId: 'active-id', completionCount: 1 })
+    ] })
+  })
+
   it('projects only admitted root finals on G1 and drops preview text on the next unread failure', async () => {
     const h = await fixture(true)
     const channel = IPC_EVENTS.AgentUnreadSessions

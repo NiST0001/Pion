@@ -37,7 +37,10 @@ export interface NativeConversationParameters {
 export type NativeConversationErrorCode = 'stale-selection' | 'operation-pending' | 'project-untrusted'
   | 'native-command' | 'empty-message' | 'scope-unverified' | 'preparation-failed' | 'dispatch-unknown'
   | 'cancelled' | 'owner-retired' | 'backend-quarantined' | 'resume-unknown' | 'model-unavailable' | 'sdk-host-patch-required'
+export type NativeSendAccepted = (diverted?: NativeConversationResponse['diverted']) => void
 export interface NativeConversationResponse {
+  /** Accepted without an immediate transcript append. */
+  diverted?: 'queued' | 'handled'
   target: NativeConversationTarget
   phase: 'accepted' | 'not-sent' | 'unknown'
   info?: SessionInfo

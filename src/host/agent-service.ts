@@ -91,7 +91,7 @@ import { createNativeGeneratedImageService } from './native/media/generated-imag
 import { createNativeDraftService } from './native/conversation/draft-service'
 import { NativeSystemUrlOpener } from './native/system/system-url'
 import { createNativeQueueService, queueBridgeRequest } from './native/conversation/queue'
-import { sameTarget, type NativeConversationTarget } from '../shared/desktop-protocol/native-conversation'
+import { sameTarget, type NativeConversationTarget, type NativeSendAccepted } from '../shared/desktop-protocol/native-conversation'
 import type { ImageContent, QueuedMessageEditResult } from '../shared/types'
 import { describeAgentSdkPaths } from './agent-sdk-paths'
 import { createNodeAgentRuntime } from './agent-runtime'
@@ -410,7 +410,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   let nativeConversationUsed = false
   const legacyMutations = new Set(['agent.start', 'agent.stop', 'agent.send', 'agent.queue', 'agent.abort',
     'agent.mode.set', 'agent.yolo.set', 'session.switch', 'session.new'])
-  const invokeConversation = async (method: string, params: unknown, onAccepted?: () => void, onInvoked?: () => void): Promise<unknown> => {
+  const invokeConversation = async (method: string, params: unknown, onAccepted?: NativeSendAccepted, onInvoked?: () => void): Promise<unknown> => {
     owner.assertCurrent()
     const p = params as Record<string, unknown>
     // Preserve the actual RPC acceptance receipt inside the conversation ledger.

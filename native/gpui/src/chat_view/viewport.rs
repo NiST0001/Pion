@@ -131,8 +131,7 @@ impl HistoryViewport {
     pub(super) fn accepts_physical_scroll(&self) -> bool { self.input_enabled || self.measuring_visible }
 
     pub(super) fn wheel_owns_scroll(&self) -> bool {
-        self.accepts_physical_scroll() && !self.following && self.placement.is_none()
-            && self.merge_placement.is_none() && self.reading_placement.is_none()
+        self.accepts_physical_scroll() && !self.following && self.placement.is_none() && self.reading_placement.is_none()
     }
 
     pub(super) fn retire(&mut self) {

@@ -14,6 +14,7 @@ pub(super) struct Arrival {
     // Absent for legacy snapshots: the sole evidence is one unread session.
     first_generation: Option<u64>,
     completion_count: u64,
+    history_floor: u64,
     pub(super) preview: Option<SharedString>,
 }
 
@@ -114,7 +115,7 @@ impl Arrival {
                 (!text.is_empty()).then(|| SharedString::from(text.to_owned()))
             })
         } else { None };
-        Some(Self { generation, cwd, session_id, first_generation, completion_count, preview })
+        Some(Self { generation, cwd, session_id, first_generation, completion_count, history_floor: 0, preview })
     }
 
     fn prefix(&self) -> CompletionPrefix {
@@ -140,7 +141,10 @@ impl Arrival {
 }
 
 impl UnreadSessions {
-    pub fn observe(&mut self, value: &Value) {
+    #[cfg(test)]
+    pub fn observe(&mut self, value: &Value) { self.observe_at(value, 0); }
+
+    pub(crate) fn observe_at(&mut self, value: &Value, history_floor: u64) {
         let entries = value.get("entries").and_then(Value::as_array);
         let versioned = entries.is_some();
         if self.versioned && !versioned { return; }
@@ -150,7 +154,10 @@ impl UnreadSessions {
         for item in items {
             let Some(path) = exact_path(if versioned { &item["sessionPath"] } else { item }) else { return; };
             let arrival = if versioned {
-                let Some(arrival) = Arrival::from_wire(item) else { return; };
+                let Some(mut arrival) = Arrival::from_wire(item) else { return; };
+                // Repeated full snapshots must not move an earlier arrival past its own refresh.
+                arrival.history_floor = self.arrivals.as_ref().and_then(|old| old.get(&path))
+                    .filter(|old| old.generation == arrival.generation).map_or(history_floor, |old| old.history_floor);
                 if arrivals.contains_key(&path) || !generations.insert(arrival.generation) { return; }
                 if self.arrivals.as_ref().and_then(|old| old.get(&path)).is_some_and(|old| !arrival.accepts_after(old)) {
                     return;
@@ -181,6 +188,10 @@ impl UnreadSessions {
         });
     }
 
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        self.summary.as_ref().is_some_and(|s| s.entries.contains_key(path))
+    }
+
     pub fn summary(&self) -> Option<UnreadSummary> { self.summary.clone() }
 
     pub(crate) fn receipt_for(&self, cwd: &str, path: &str, id: Option<&str>) -> Option<UnreadReceipt> {
@@ -190,6 +201,13 @@ impl UnreadSessions {
             || self.read_here.get(path).is_some_and(|r| r.generation == entry.generation) { return None; }
         Some(UnreadReceipt { path: path.into(), cwd: entry.cwd.clone(), session_id: entry.session_id.clone(),
             prefix: entry.prefix() })
+    }
+
+    pub(crate) fn read_painted_tail(&mut self, target: &ConversationTarget, root: u64) -> bool {
+        let Some(path) = target.session_path.as_deref() else { return false; };
+        let Some(entry) = self.summary.as_ref().and_then(|s| s.entries.get(path)) else { return false; };
+        if entry.first_generation.is_none() || root <= entry.history_floor { return false; }
+        self.receipt_for(&target.cwd, path, target.session_id.as_deref()).is_some_and(|receipt| self.read(receipt))
     }
 
     pub(crate) fn can_read(&self, receipt: &UnreadReceipt) -> bool {
@@ -248,6 +266,22 @@ mod tests {
         assert!(unread.read(receipt));
         unread.observe(&json!(["/data/a", "/data/b"]));
         assert_eq!(unread.summary().unwrap().count, 1);
+    }
+
+    #[test]
+    fn only_a_tail_requested_after_the_completion_can_read_it() {
+        let mut unread = UnreadSessions::default();
+        let target = ConversationTarget { cwd: "/p".into(), session_path: Some("/s".into()), session_id: Some("a".into()) };
+        let snapshot = |n| json!({"entries":[{"sessionPath":"/s","cwd":"/p","sessionId":"a",
+            "generation":n,"firstGeneration":1,"completionCount":n}]});
+        unread.observe_at(&snapshot(1), 7);
+        unread.observe_at(&snapshot(1), 10);
+        assert!(!unread.read_painted_tail(&target, 7));
+        assert!(unread.read_painted_tail(&target, 8));
+        unread.observe_at(&snapshot(2), 12);
+        assert!(!unread.read_painted_tail(&target, 11));
+        assert_eq!(unread.summary().unwrap().count, 1);
+        assert!(unread.read_painted_tail(&target, 13));
     }
 
     #[test]

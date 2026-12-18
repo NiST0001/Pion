@@ -314,6 +314,7 @@ impl BackendChat {
     }
 
     pub(super) fn retire_display(&mut self) {
+        self.send_previews.clear();
         if let Some(receipt) = self.admission.attempt.take()
             && let Some(route) = self.sending_route.take() {
             self.parked_sends.insert(receipt.ticket, (route, receipt));
@@ -411,8 +412,12 @@ impl BackendChat {
         // An extra registration here would supersede the reserved catalog click.
         if self.preserves_catalog_draft() { return Ok(()); }
         if !self.available() { return Err("allocated draft no longer selected"); }
-        // Outside the reservation, keep the existing persisted-key journal handoff.
-        self.activate(Some((route.to_owned(), target.clone())))
+        // The journal renews the selection, but the allocated draft is still
+        // showing the same Send while its first real user entry loads.
+        let previews = std::mem::take(&mut self.send_previews);
+        let result = self.activate(Some((route.to_owned(), target.clone())));
+        self.send_previews = previews;
+        result
     }
     /// Workspace keeps the old model projection only while this exact auxiliary registration is live.
     pub(crate) fn allocated_draft_registration_pending(&self, selection: &Selection) -> bool {

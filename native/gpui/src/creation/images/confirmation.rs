@@ -25,7 +25,7 @@ pub(super) fn original_details(asset: &Value) -> String {
 pub(super) fn cost(job: &Value) -> Option<String> {
     match stage(job) {
         "submit" => Some("费用未知 · Codex 可能消耗图片额度".into()),
-        providers::JIMENG => Some("费用未知 · 按即梦短剧账号扣除积分".into()),
+        providers::JIMENG => Some("费用未知 · 按即梦账号扣除积分".into()),
         providers::EVO => Some("费用未知 · 按 EvoLink API 计费".into()),
         _ => job["quote"].as_str().map(|s| format!("历史报价：{s}")),
     }

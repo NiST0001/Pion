@@ -128,6 +128,64 @@ fn streaming_wrap_eases_from_the_painted_position_and_yields_to_reading() {
 }
 
 #[test]
+fn streaming_tail_leaves_manual_scroll_in_charge_through_wraps_and_reversal() {
+    use gpui::{ScrollDelta, ScrollEvent, div};
+    struct Probe(gpui::ScrollHandle);
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().id("stream").track_scroll(&self.0).overflow_hidden().h(px(320.)).w_full()
+                .child(div().h(px(2000.)).flex_none())
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        let mut chat = ChatView::default();
+        chat.set_route(false, "stream");
+        let mut reply = row(2, false, None);
+        reply.text = "First".into();
+        chat.set_backend_chat(false, "stream", vec![reply.clone()], BackendHistory::Ready, String::new(), true);
+        let scroll = chat.backend_scroll.entry((false, "stream".into())).or_default().clone();
+        let handle = &scroll.handle;
+        let win = cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Probe(handle.clone()))).unwrap();
+        gpui::AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            handle.set_offset(point(px(0.), px(-640.)));
+            scroll.smooth.set_animation_enabled(true);
+            for (i, dy) in [3., -3.].into_iter().enumerate() {
+                let before = handle.offset();
+                {
+                    let mut state = chat.history_viewport.borrow_mut();
+                    state.input_enabled = true;
+                    let scope = state.gesture.scope;
+                    assert!(state.record_input(scope));
+                    let gesture = state.gesture;
+                    state.measured = Some(HistoryGeometry { ready: true, viewport: handle.bounds(), offset: before,
+                        max_y: handle.max_offset().y, gesture, top: None, bottom: None,
+                        merge_rows: vec![(MergeRowKey::Message(2), px(-300.))],
+                        reading: Some(HistoryReadingMeasurement { gesture, anchor: None, at_bottom: false,
+                            following: false, clip: handle.bounds() }) });
+                }
+                let wheel = ScrollEvent { delta: ScrollDelta::Lines(point(0., dy)), ..Default::default() };
+                assert!(scroll.smooth.host_wheel(&wheel, window));
+                if i == 1 {
+                    reply.sdk_id = Some("saved".into());
+                    chat.set_backend_chat(false, "stream", vec![reply.clone()], BackendHistory::Ready, String::new(), true);
+                }
+                assert!(chat.patch_assistant_tail(2, "First\nnext line"));
+                assert_eq!(chat.history_viewport.borrow().merge_placement.is_some(), i == 1);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                assert!(chat.advance_status(0.1, true, false, None).1);
+                let shift = handle.offset().y - before.y;
+                assert!(shift.as_f32() * dy > 0.);
+                let state = chat.history_viewport.borrow();
+                assert!(!state.following);
+                if let Some(merge) = &state.merge_placement { assert_eq!(merge.rows[0].1, px(-300.) + shift); }
+            }
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
 fn streaming_long_row_keeps_its_scroll_extent_and_remeasures_in_place() {
     let mut user = row(0, true, Some("user".into()));
     user.text = "Question".into();

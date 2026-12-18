@@ -497,6 +497,21 @@ impl RustSessionsPanel {
             }
         } else { ClonePhase::Notice(INVALID_MUTATION_RECEIPT.into()) };
     }
+    // The confirmation closes at dispatch; its ticket still owns the result.
+    pub(crate) fn delete_notice(&self, ticket: u64, response: Option<&Response>) -> Option<&'static str> {
+        let request = self.pending.as_ref().filter(|r| r.ticket == ticket && r.params["operation"] == "delete")?;
+        let target = self.state.scope().target.as_ref()?;
+        if request.params["target"] != target.wire(self.state.scope().selection) { return None; }
+        let Some(response) = response else { return Some("删除未提交，请重试。"); };
+        let payload = response.result.as_ref().map_or(&Value::Null, |r| &r["payload"]);
+        match payload["phase"].as_str() {
+            Some("accepted") if payload["partial"] == true => Some("会话已删除，部分清理未完成。"),
+            Some("accepted") => None,
+            Some("pre-mutation-rejected") => Some("会话删除未执行，请检查运行状态后重试。"),
+            _ => Some("未确认删除结果，请刷新会话列表后重试。"),
+        }
+    }
+
     pub fn receive(&mut self, response: &Response, cx: &mut Context<Self>) {
         let Some(reply) = self.state.receive(response) else { return; };
         if self.clone_flight == Some(response.ticket) {
@@ -537,7 +552,7 @@ impl RustSessionsPanel {
                         if receipt.created_target().is_some() {
                             self.result = Some(receipt); self.open_pending = false;
                         } else { self.notice = Some(INVALID_MUTATION_RECEIPT.into()); }
-                    } else {
+                    } else if reply.operation != "delete" {
                         cx.emit(ActionFinished(self.state.scope().clone()));
                     }
                 }

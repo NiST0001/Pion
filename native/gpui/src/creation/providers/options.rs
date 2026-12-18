@@ -131,7 +131,7 @@ impl CreationPanel {
                 }).h(px(28.)).px_2().text_size(px(14.));
                 chips = chips.child(studio::active(chip, open || !current.is_null(), self.palette, window, cx));
                 if !open { continue; }
-            } else { line = line.child(option_name(key).to_owned()); }
+            } else { line = line.child(spec["labels"][key].as_str().unwrap_or_else(|| option_name(key)).to_owned()); }
             for value in values {
                 let active = current == value;
                 let raw = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
@@ -141,7 +141,10 @@ impl CreationPanel {
                     .map(|r| label(&r[0]).to_owned()).collect();
                 let field = key.to_owned();
                 let target = value.clone();
-                let button = self.action_on(layer, format!("option-{service}-{key}-{raw}"), &caption(key, value), window, cx, move |this, cx| {
+                let title = spec["labels"][format!("{key}:{raw}")].as_str().map(str::to_owned).unwrap_or_else(|| caption(key, value));
+                let required = !node && !video && spec["defaults"][key].is_string();
+                let button = self.action_on(layer, format!("option-{service}-{key}-{raw}"), &title, window, cx, move |this, cx| {
+                    if active && required { return; }
                     let apply = |state: &mut Value| {
                         if let Some(options) = state.get_mut("options").and_then(Value::as_object_mut) {
                             for key in &reset { options.remove(key); }

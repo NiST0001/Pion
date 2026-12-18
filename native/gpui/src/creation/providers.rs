@@ -6,7 +6,7 @@ pub(super) use options::{accepts_video, option_caption, option_name, reset_video
 
 pub(super) const JIMENG: &str = "jimeng-novel";
 pub(super) const EVO: &str = "evolink";
-pub(super) const VIDEO: &[(&str, &str)] = &[(JIMENG, "即梦短剧"), (EVO, "EvoLink")];
+pub(super) const VIDEO: &[(&str, &str)] = &[(JIMENG, "即梦"), (EVO, "EvoLink")];
 pub(super) const IMAGE: &[(&str, &str)] = &[("codex", "Codex"), VIDEO[0], VIDEO[1]];
 
 pub(super) fn title(key: &str) -> &str {
@@ -65,7 +65,7 @@ impl CreationPanel {
         Some(self.catalog(provider)?.filter(move |s| provider != EVO || s["family"] == family))
     }
 
-    // Recompute demand after an in-flight read. Never query a partially typed model ID.
+    // Recompute demand after an in-flight read for the latest selection.
     fn image_query(&self) -> Option<(&'static str, Option<String>)> {
         if self.page != CreationPage::Images || !self.ready() || self.jobs_visible() || self.hover.models.busy() { return None; }
         let provider = match label(&self.form["provider"]) { JIMENG => JIMENG, EVO => EVO, _ => return None };

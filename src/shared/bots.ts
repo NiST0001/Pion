@@ -5,6 +5,7 @@ export type Stage = 'understanding' | 'decision' | 'action'
 export interface RoleProfile { model: BotModel | null; thinkingLevel: ThinkingLevel | null }
 export interface BotSettings {
   mode: 'direct' | 'cognition'
+  mainThinkingLevel: ThinkingLevel | null
   models: Record<Stage, BotModel | null>
   reflection?: 'quiet' | 'proactive'
   thinkingLevels: Record<Stage, ThinkingLevel | null>
@@ -12,9 +13,14 @@ export interface BotSettings {
   workerProfile: RoleProfile & { mode: 'fixed' | 'auto' }
   memoryProfile: RoleProfile
 }
+export function botThinkingLevel(settings: BotSettings, role: Stage | 'memory' | 'worker') {
+  const { model, thinkingLevel } = role === 'memory' ? settings.memoryProfile : role === 'worker' ? settings.workerProfile
+    : { model: settings.models[role], thinkingLevel: settings.thinkingLevels[role] }
+  return thinkingLevel ?? (model ? null : settings.mainThinkingLevel)
+}
 export function botSettings(mode: BotSettings['mode']): BotSettings {
   const stage = () => ({ prompt: '', outputSchema: '' })
-  return { mode, models: { understanding: null, decision: null, action: null },
+  return { mode, mainThinkingLevel: null, models: { understanding: null, decision: null, action: null },
     thinkingLevels: { understanding: null, decision: null, action: null },
     customStages: { enabled: false, stages: { understanding: stage(), decision: stage(), action: stage() } },
     workerProfile: { mode: 'fixed', model: null, thinkingLevel: null }, memoryProfile: { model: null, thinkingLevel: null } }

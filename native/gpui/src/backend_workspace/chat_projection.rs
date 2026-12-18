@@ -30,6 +30,7 @@ struct ChatRowsKey {
     epoch: u64,
     selection: u64,
     display_revision: Option<u64>,
+    previews: Vec<u64>,
     active: bool,
     interactive: bool,
     panel_active: bool,
@@ -410,7 +411,11 @@ impl Workspace {
                 let _ = self.open_picker(navigation, route, content, cx);
             }
         }
+        self.chat.reconcile_send_previews();
         let history = self.chat.history();
+        let previews = if self.chat.route() == Some(route) && !history.is_some_and(|h| h.can_newer()) {
+            self.chat.send_previews()
+        } else { &[] };
         let history_state = if let Some(browser) = history {
             if browser.loaded() || browser.is_context_preview() { BackendHistory::Ready }
             else if browser.pending() { BackendHistory::Loading }
@@ -427,6 +432,7 @@ impl Workspace {
             route: route.to_owned(), current_route: self.chat.route().map(str::to_owned),
             epoch: self.chat.epoch(), selection: self.chat.selection_revision(),
             display_revision: history.map(|view| view.display_revision()), active: self.active,
+            previews: previews.iter().map(|(ticket, _)| *ticket).collect(),
             interactive: self.chat.interactive(), panel_active: self.chat.panel_active(),
             ready: self.owner.borrow().state() == OwnerState::Ready,
             show_duration: self.show_duration, show_cost: self.show_cost, loaded: history.is_some_and(|view| view.loaded()),
@@ -444,7 +450,9 @@ impl Workspace {
         let publication = content.read(cx).backend_publication(route);
         // Rebinding retires tickets before it renews images, tools and file cards.
         // Keep the displayed document intact through that gap, including its heights.
-        let retained = history.is_some_and(|h| h.showing_retained_page())
+        let retained = previews.is_empty() && history.is_some_and(|h| h.showing_retained_page())
+            && !publication.as_ref().and_then(|(rows, _)| rows.upgrade())
+                .is_some_and(|rows| rows.base.last().is_some_and(|r| r.user && r.render_key.is_none()))
             && matches!(publication, Some((_, BackendHistory::Ready)));
         let mounted = self.projected_chat.as_mut().filter(|cache|
             publication.is_some_and(|(rows, stage)| cache.rows.ptr_eq(&rows) && stage == &history_state));
@@ -464,7 +472,7 @@ impl Workspace {
         let document = if rows_changed && !patched {
         let mut admitted_image_keys = BTreeSet::new();
         let mut notes = std::collections::HashMap::new();
-        let rows = history.map_or_else(Vec::new, |view| {
+        let mut rows = history.map_or_else(Vec::new, |view| {
             // Both lookups use the published EntryId, including live-only rows.
             let has_newer = view.can_newer();
             // Local folds follow the document, while input and RPCs use the current selection.
@@ -560,6 +568,12 @@ impl Workspace {
             }
             rows
         });
+        // Presentation only: no SDK key, clock, history actions or fabricated receipts.
+        rows.extend(previews.iter().map(|(_, text)| BackendRow {
+            user: true, text: text.clone(), latest_page: true, render_key: None, sdk_id: None,
+            message_time: None, turn_time: None, turn_files: None, user_images: None,
+            tool_group: None, reasoning_summary: None,
+        }));
         self.tool_image_display.retain(|key, _| admitted_image_keys.contains(key));
         // Rendering a newly ready thumbnail fills this cache during projection.
         let mut row_key = row_key;

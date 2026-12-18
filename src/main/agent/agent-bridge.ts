@@ -16,7 +16,7 @@ import { generatedImageBridgeReceipt, type GeneratedImageBranchReader, type Gene
 import type { NativeP4TaskScope } from '../../shared/desktop-protocol/native-p4-tasks'
 import type { NativeP4ModelsLease } from '../../host/native/business/models'
 import type { NativeSessionPreferencesLease } from '../../host/native/business/preferences'
-import type { NativeConversationTarget, NativeExistingConversationTarget } from '../../shared/desktop-protocol/native-conversation'
+import type { NativeConversationTarget, NativeExistingConversationTarget, NativeSendAccepted } from '../../shared/desktop-protocol/native-conversation'
 import type { NativeConversationStartLease } from '../../host/native/conversation/conversation'
 import type { NativeRuntimeDiagnostics } from '../../shared/desktop-protocol/native-command-diagnostics'
 import { projectRuntimeStderr, unavailableStderr } from './native-diagnostics'
@@ -534,7 +534,7 @@ export class AgentBridge {
   private async dispatchPrompt(
     backend: BackendRecord, runId: string, message: string, images?: ImageContent[],
     lease = this.reserveDispatch(backend), onInvoke?: () => void, beforeInvoke?: () => void,
-    onAccepted?: () => void
+    onAccepted?: NativeSendAccepted
   ): Promise<void> {
     this.assertDispatchLease(lease)
     if (capabilityNeedsApplication(backend)) throw new Error('能力开关尚未应用，输入保持未发送')
@@ -564,7 +564,7 @@ export class AgentBridge {
       if (backend.capability) backend.capability.runPending = true
       try { void client.prompt(message, images).then(accept, reject) } catch (error) { reject(error) }
       const disposition = await pending
-      onAccepted?.()
+      onAccepted?.(disposition === 'handled' ? 'handled' : undefined)
       if (!this.backendStillOwned(backend) || backend.client !== client) return
       this.runStore.update(runId, (run) => {
         run.dispatchedAt ??= Date.now()
@@ -617,7 +617,7 @@ export class AgentBridge {
 
   private async dispatchSteering(
     backend: BackendRecord, message: string, images: ImageContent[], marker: symbol, runId?: string,
-    onAccepted?: () => void, onInvoked?: () => void
+    onAccepted?: NativeSendAccepted, onInvoked?: () => void
   ): Promise<void> {
     if (backend.capability?.applyPromise) throw new Error('能力开关应用中，未插入消息')
     const client = backend.client
@@ -632,7 +632,7 @@ export class AgentBridge {
       onInvoked?.()
       try { void client.steer(message, images).then(accept, reject) } catch (error) { reject(error) }
       const disposition = await receipt
-      onAccepted?.()
+      onAccepted?.(disposition === 'handled' ? 'handled' : undefined)
       if (disposition !== 'handled' || !this.backendStillOwned(backend) || backend.client !== client) return
       if (runId) {
         backend.companionRunIds = backend.companionRunIds?.filter((id) => id !== runId)
@@ -3327,8 +3327,10 @@ export class AgentBridge {
     backend.queueSettledRunId = settledRunId
     backend.queueSettledGeneration = this.dispatchLifecycle(backend).generation
     const settledSessionPath = nativeUnread ? unread?.sessionPath : backend.sessionPath ? resolve(backend.sessionPath) : undefined
-    // Mark sessions finished elsewhere as unread until the user opens them.
-    if ((terminal === 'completed' || terminal === 'failed') && settledSessionPath && settledSessionPath !== this.activeSessionPath) {
+    // GPUI owns visibility and read receipts. The selected backend can be behind
+    // another tab, an inactive window, or a manually scrolled transcript.
+    if ((terminal === 'completed' || terminal === 'failed') && settledSessionPath
+      && (nativeUnread || settledSessionPath !== this.activeSessionPath)) {
       if (unread && unread.runId === settledRunId && backend.activeRunId == null
         && this.canPublishNativeScopedEvent(backend, client, capability, capabilityEpoch)
         && unread.cwd === backend.cwd && unread.sessionPath === backend.sessionPath) {
@@ -4134,7 +4136,7 @@ export class AgentBridge {
 
   /** Prompt when idle, steer when mid-run. Starts only this session's backend. */
   async send(message: string, images: ImageContent[] = [], assertPrepared?: () => void,
-    onAccepted?: () => void, onInvoked?: () => void): Promise<void> {
+    onAccepted?: NativeSendAccepted, onInvoked?: () => void): Promise<void> {
     assertPrepared?.()
     const backend = assertPrepared ? this.getActiveBackend() : await this.ensureActiveBackend()
     assertPrepared?.()
@@ -4208,7 +4210,7 @@ export class AgentBridge {
   }
 
   private enqueueCapturedBackend(backend: BackendRecord, state: Awaited<ReturnType<BackendRecord['client']['getState']>> | null,
-    message: string, images: ImageContent[], onAccepted?: () => void): RunOperation {
+    message: string, images: ImageContent[], onAccepted?: NativeSendAccepted): RunOperation {
     if (!this.backendStillOwned(backend)) throw new Error('Agent 会话已关闭')
     const idle = capabilityNeedsApplication(backend) && capabilityBackendIdle(backend)
       && !backend.localFollowUps?.length && !backend.pendingRunIds.length
@@ -4216,7 +4218,7 @@ export class AgentBridge {
     backend.localFollowUps ??= []
     backend.localFollowUps.push({ runId: run.id, text: message, images })
     if (idle) backend.capability!.idleInputRunId = run.id
-    onAccepted?.()
+    onAccepted?.('queued')
     this.pushQueueSnapshot(backend)
     this.dispatchNextLocalFollowUp(backend)
     return run
@@ -4230,7 +4232,7 @@ export class AgentBridge {
 
   /** Tab appends immediately during a reply; idle Tab starts one new reply. */
   async queue(message: string, images: ImageContent[] = [], assertPrepared?: () => void,
-    onAccepted?: () => void, onInvoked?: () => void): Promise<void> {
+    onAccepted?: NativeSendAccepted, onInvoked?: () => void): Promise<void> {
     assertPrepared?.()
     const backend = assertPrepared ? this.getActiveBackend() : await this.ensureActiveBackend()
     assertPrepared?.()
@@ -5009,15 +5011,15 @@ export class AgentBridge {
       }
       return state
     }
-    const idle = (): void => {
-      guard()
-      if (backend!.busy || backend!.compacting || backend!.awaitingRetry || backend!.activeRunId
-        || backend!.pendingRunIds.length || backend!.controlDispatchPromises?.size
-        || backend!.localQueueDispatchPromise || backend!.runCompletionPromise
-        || backend!.checkpointCreatePromise || backend!.checkpointRefreshPromise || backend!.subagentsModePending
-        || (backend!.localFollowUps?.length ?? 0) || (backend!.companionRunIds?.length ?? 0)
-        || (backend!.directSteering?.length ?? 0) || (backend!.rawQueue?.steering.length ?? 0)
-        || (backend!.rawQueue?.followUp.length ?? 0) || backend!.localQueueDispatching
+    const idle = (check = guard): void => {
+      check()
+      if (backend && (backend.busy || backend.compacting || backend.awaitingRetry || backend.activeRunId
+        || backend.pendingRunIds.length || backend.controlDispatchPromises?.size
+        || backend.localQueueDispatchPromise || backend.runCompletionPromise
+        || backend.checkpointCreatePromise || backend.checkpointRefreshPromise || backend.subagentsModePending
+        || (backend.localFollowUps?.length ?? 0) || (backend.companionRunIds?.length ?? 0)
+        || (backend.directSteering?.length ?? 0) || (backend.rawQueue?.steering.length ?? 0)
+        || (backend.rawQueue?.followUp.length ?? 0) || backend.localQueueDispatching)
         || this.runStore.hasUnsettledSessionRuns(sessionPath)
         || this.getPendingToolPermissionRequests().some(item => item.sessionPath === sessionPath)
         || this.getPendingExtensionUiRequests().some(item => item.sessionPath === sessionPath)) throw new Error('Native session source pending')
@@ -5063,13 +5065,14 @@ export class AgentBridge {
         if (mutationUsed) throw new Error('Native session mutation lease already used')
         mutationUsed = true
         const replacesSource = operation === 'delete' || operation === 'migrate'
-        const check = replacesSource ? guard : branchCurrent
+        // Delete follows the selected file, including a cold retry after its writer exited.
+        const check = operation === 'delete' ? selected : operation === 'migrate' ? guard : branchCurrent
         const guarded = { ...hooks, assertCurrent: () => { check(); hooks.assertCurrent() },
           beforeMutation: () => { check(); hooks.beforeMutation() } }
         if (replacesSource) {
-          const state = await read()
-          idle(); hooks.assertCurrent()
-          if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) throw new Error('Native session source pending')
+          const state = backend ? await read(check) : undefined
+          idle(check); hooks.assertCurrent()
+          if (state && (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0)) throw new Error('Native session source pending')
           ownsMutation = true
           if (operation === 'delete') await this.deleteSession(sessionPath, guarded)
           else {
@@ -5118,9 +5121,11 @@ export class AgentBridge {
     hooks.assertCurrent()
     this.assertHistoryAvailable()
     const source = hooks.source.sessionPath
-    const backend = this.getActiveBackend()
-    if (!source || !hooks.source.sessionId || !backend || backend.sessionPath !== source
-      || resolve(backend.cwd) !== hooks.source.cwd || !this.usageLedger) throw new Error('Actual archived native source required')
+    if (!source || !hooks.source.sessionId || !this.usageLedger) throw new Error('Actual archived native source required')
+    const backend = operation === 'delete' ? this.sessionBackend(source) : this.getActiveBackend()
+    if ((!backend && operation === 'migrate') || (backend && (backend.sessionPath !== source || resolve(backend.cwd) !== hooks.source.cwd))) {
+      throw new Error('Actual archived native source required')
+    }
     const targetCwd = destination === undefined ? undefined : resolve(destination)
     if (operation === 'migrate' && (!destination || targetCwd !== destination || targetCwd === hooks.source.cwd)) throw new Error('Distinct exact migration destination required')
     const targetDir = targetCwd ? this.sessionDirFor(targetCwd) : undefined
@@ -5130,14 +5135,17 @@ export class AgentBridge {
     if (removals.has(source) || (targetPath && removals.has(targetPath))) throw new Error('Native session file pending')
     removals.add(source)
     if (targetPath) removals.add(targetPath)
-    backend.historyMutation = true
-    backend.busy = true
     try {
-      // The common barrier waits original stop, process exit and all stdio close.
-      hooks.assertCurrent()
-      hooks.beforeMutation()
-      this.markSubagentBackendGone(backend, false)
-      await this.stopHistoryWriter(backend)
+      if (backend) {
+        backend.historyMutation = true
+        backend.busy = true
+        hooks.assertCurrent()
+        // Stopping the writer alone leaves the file intact. Delete marks
+        // invocation in mutateSessionFile, after the source is verified.
+        if (operation === 'migrate') hooks.beforeMutation()
+        this.markSubagentBackendGone(backend, false)
+        await this.stopHistoryWriter(backend)
+      }
       await mutateSessionFile({
         source, target: targetPath && targetCwd ? { cwd: targetCwd, path: targetPath } : undefined,
         hooks, ledger: this.usageLedger, preferences: this.sessionModelPreferences,
@@ -5163,8 +5171,10 @@ export class AgentBridge {
       // settled UI operation releases its navigation and dispatch reservations.
       removals.delete(source)
       if (targetPath) removals.delete(targetPath)
-      backend.historyMutation = false
-      backend.busy = false
+      if (backend) {
+        backend.historyMutation = false
+        backend.busy = false
+      }
     }
   }
 
@@ -7125,7 +7135,7 @@ export class AgentBridge {
 
   /** First Send must never replace its prepared backend or enqueue a capability reload. */
   dispatchNativePrepared(target: NativeConversationTarget, backendId: string, kind: 'send' | 'queue',
-    message: string, images?: ImageContent[], onAccepted?: () => void, onInvoked?: () => void): Promise<void> {
+    message: string, images?: ImageContent[], onAccepted?: NativeSendAccepted, onInvoked?: () => void): Promise<void> {
     const backend = this.requireNativeActiveBackend(target, backendId)
     const client = backend.client
     const assertPrepared = () => {
@@ -7133,7 +7143,7 @@ export class AgentBridge {
         throw new Error('Native draft backend changed')
       }
     }
-    const accepted = () => { this.nativeDrafts.delete(backend.key); onAccepted?.() }
+    const accepted: NativeSendAccepted = diverted => { this.nativeDrafts.delete(backend.key); onAccepted?.(diverted) }
     const invoked = () => { this.nativeDrafts.delete(backend.key); onInvoked?.() }
     return kind === 'send' ? this.send(message, images, assertPrepared, accepted, invoked)
       : this.queue(message, images, assertPrepared, accepted, invoked)

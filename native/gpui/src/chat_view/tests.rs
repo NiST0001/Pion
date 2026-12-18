@@ -470,7 +470,8 @@ fn transcript_wheel_uses_retained_handle_and_host_clock_without_extra_input() {
         .split("/// Wheel/keyboard/scrollbar receipts").next().unwrap();
     assert!(wheel.contains("state.record_input(input.scope)"));
     assert!(wheel.contains("state.directed_input(&input.handle, edge, stroke)"));
-    assert!(wheel.contains("state.input_enabled && !preedit && !cx.reduce_motion() && input.smooth.host_wheel(event, window)"));
+    assert!(wheel.contains("!state.accepts_physical_scroll()"));
+    assert!(wheel.contains("!preedit && !cx.reduce_motion() && input.smooth.host_wheel(event, window)"));
     let advance = include_str!("activity.rs").split("pub fn advance_status(").nth(1).unwrap().split("pub fn replay_status").next().unwrap();
     assert!(advance.contains("smooth.advance_host("));
     assert!(advance.contains("state.measure_edge_input(handle)"));

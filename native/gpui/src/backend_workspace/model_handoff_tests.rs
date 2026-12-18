@@ -44,6 +44,11 @@ fn send(w: &mut Workspace, content: &Entity<MainView>, sidebar: &Entity<SidebarV
     assert!(matches!(w.project_chat(content, A, cx), Some(Admit::Ready | Admit::StopAndSend)));
     w.composer(&BackendComposerEvent::Send { queue: false, route: A.into(), draft: draft.clone() }, content, sidebar, window, cx);
     assert!(w.chat.mutation_pending());
+    w.project_chat(content, A, cx);
+    let rows = content.read(cx).backend_publication(A).unwrap().0.upgrade().unwrap();
+    assert_eq!(rows.base.len(), 1);
+    assert!(rows.base[0].user && rows.base[0].sdk_id.is_none());
+    assert_eq!(rows.base[0].text, draft.text);
 }
 
 fn exercise(w: &mut Workspace, ordering: &str, content: &Entity<MainView>, sidebar: &Entity<SidebarView>,
@@ -76,7 +81,9 @@ fn exercise(w: &mut Workspace, ordering: &str, content: &Entity<MainView>, sideb
         w.picked_files(&picked, content, window, cx);
         assert!(w.media.is_busy(), "the held setter leaves attachment preparation eligible");
         w.dirty = true;
-        assert!(matches!(w.project_chat(content, A, cx), Some(Admit::Waiting)));
+        // The picked file is still being prepared. Only the current text is sendable.
+        assert!(matches!(w.project_chat(content, A, cx), Some(Admit::Ready)));
+        assert_eq!(content.read(cx).backend_draft_receipt(A, cx).as_ref(), Some(&draft));
         w.media.retire(); // No attachment dispatch; exercise the original draft's Send.
         send(w, content, sidebar, &draft, window, cx);
         assert!(w.models.apply_pending());
@@ -113,6 +120,7 @@ fn exercise(w: &mut Workspace, ordering: &str, content: &Entity<MainView>, sideb
             barrier(w, 2);
             pump(w, |w| !w.models.pending());
             assert_eq!(w.chat.route(), Some(B));
+            assert!(w.chat.send_previews().is_empty());
             assert!(w.models.controls().is_none());
             assert!(model(w, w.chat.selection().unwrap()).is_none());
             return;
@@ -133,6 +141,7 @@ fn exercise(w: &mut Workspace, ordering: &str, content: &Entity<MainView>, sideb
     pump(w, |w| w.model_selection().is_some());
     let renewed = w.chat.selection().unwrap().clone();
     assert_eq!(renewed.revision, a.revision + 1);
+    assert_eq!(w.chat.send_previews()[0].1, draft.text, "a registration alone cannot publish an SDK user");
     assert_eq!(w.model_scope.as_ref(), Some(&renewed));
     assert_eq!(model(w, &renewed), Some("p/two · api"));
     assert_eq!(w.models.search(), Some(opening));

@@ -8,8 +8,8 @@
 | --- | --- | --- |
 | Codex 文生图 | 无参考图，走 `images/generations`，单张新 PNG | 无视频、音频、批量候选或远端任务查询 |
 | Codex 参考图编辑 | 按任务卡顺序取工程 PNG/JPEG 原件，走 `images/edits` | 至多 5 张，单张至多 8 MiB，合计至多 16 MiB、1600 万像素；无 URL、遮罩、`input_fidelity` 或原地覆盖 |
-| 即梦短剧图像 | `jimeng-novel generate-image --no-canvas`，可加有序参考图、画幅比例、分辨率和推理档位 | 使用当前 CLI 账号的模型 ID 和该模型接受的参数 |
-| 即梦短剧视频 | `generate-video --no-canvas`，支持文字、图片、视频、音频参考，另可指定整数秒、同步音频和随机种子 | 单图、双图均按普通参考传递；具体能力随模型而定 |
+| 即梦图像 | `jimeng-novel generate-image --no-canvas`，可加有序参考图、画幅比例、分辨率和推理档位 | 使用当前 CLI 账号的模型 ID 和该模型接受的参数 |
+| 即梦视频 | `generate-video --no-canvas`，支持文字、图片、视频、音频参考，另可指定整数秒、同步音频和随机种子 | 单图、双图均按普通参考传递；具体能力随模型而定 |
 | EvoLink 图像 | GPT Image、Midjourney、Nano Banana、Seedream、Wan、MiniMax、Grok、Qwen、Krea、Z-Image | 具体版本、比例、参考数量与质量按[模型家族](#模型家族与可选项)切换。Midjourney 多图一起取回 |
 | EvoLink 视频 | Seedance、Wan、HappyWan、Kling、HappyHorse、MiniMax、Hailuo、PixVerse、Magi、Gemini Omni、Veo、Grok | 文生、首尾帧与多素材参考按模型 ID 或输入组合区分。预演 MP4 选择接受视频的模型 |
 | 配音、配乐、音效 | `local` 本地编排，可关联本机原件或选择已导入版本 | 无远端音频生成。视频里的「同步音频」开关独立 |
@@ -38,7 +38,7 @@
 
 [字段映射](../../src/main/creation/providers/mapping.ts)直接将已确认的任务快照转换为命令参数或 HTTP 请求。每个生成片段一次请求，省略未设置项，保留显式 `false` 和种子 `0`、`-1`。该步骤无需额外调用语言模型。
 
-| 工程字段 | [即梦短剧](../../src/main/creation/providers/jimeng.ts) | [EvoLink](../../src/main/creation/providers/evolink/request.ts) |
+| 工程字段 | [即梦](../../src/main/creation/providers/jimeng.ts) | [EvoLink](../../src/main/creation/providers/evolink/request.ts) |
 | --- | --- | --- |
 | `model`、`prompt` | `--model`、`--prompt` | `model`、`prompt` |
 | `ratio` | `--ratio` | 图像 `size` 或 Midjourney 的 `--ar`，视频按能力使用 `aspect_ratio` |
@@ -62,7 +62,7 @@ EvoLink 的多模态参考在工程内按类型从 1 编号：例如视频、图
 - **手选优先**：图像按选图顺序；多素材视频先在素材栏选中原件，再到对应层点「＋ 参考 · 素材名」。编排时先取片段手选，再按时间取每镜手选及镜内各帧已加入参考的主图、附加参考。同一素材 ID 只取第一次。整份清单只要有一项，就停止自动补图，实体文字仍会展开。选了六张不同的关键帧图且无其他手选时，卡片应只列这六张。
 - **自动补图**：清单为空时，按引用的造型依次取主参考图、参考素材里的图片、图片字段，去重后列入卡片。声音样本和视频不会自动加入。关键帧点「仅本机预演」后，多素材模式也会从自动补图中剔除这张主图，即使它兼作实体封面。同帧描述、选角及其他附加素材仍有效；在别处明确选了同一张图，仍会提交。点「加入参考」可恢复。
 - **预演视频**：画面保持到下一张已加入参考的图或切点；缺图处留黑，「首图延至切点」可填满镜头开头。渲染只取本片段的参考画面，省去其他片段、字幕和声音。监视器的「分镜预演」还显示仅供本机看的帧，提交前请核对已加入参考的画面和展开描述。
-- **另附原件**：在素材栏选择角色参考图、原图、声音或视频，点片段的「＋ 另附原件」。`director.animaticAssetIds` 只用于预演视频模式，按选择顺序去重，接在 MP4 后面。角色说明照常展开，单选实体不会额外上传其文件。编排时按 EvoLink 目录检查素材数量与组合；即梦短剧按所选 CLI 模型的实际能力提交。
+- **另附原件**：在素材栏选择角色参考图、原图、声音或视频，点片段的「＋ 另附原件」。`director.animaticAssetIds` 只用于预演视频模式，按选择顺序去重，接在 MP4 后面。角色说明照常展开，单选实体不会额外上传其文件。编排时按 EvoLink 目录检查素材数量与组合；即梦按所选 CLI 模型的实际能力提交。
 
 ### 配音选声
 
@@ -79,25 +79,25 @@ EvoLink 的多模态参考在工程内按类型从 1 编号：例如视频、图
 3. `generate.prepare` 只在本机建稿；`generate.status` 可联网核对已有任务。生成请求与原件（含元数据）只在用户点[图像页「生成」](../../native/gpui/src/creation/images/canvas.rs)、确认片段或节点、提交已有草案时外发。取回、关联原件和取消本地草案也由用户操作。取消本地草案只移除本地记录。
 
 - **Codex**：先在「设置 → 提供商」完成 `openai-codex` OAuth 登录。创作工程复用[生图文件事务](../feature-contracts.md#生图与参考文件事务)，检查目标、请求参数和参考图后才经 `ModelRuntime` 取凭据；无需聊天会话，无 API key 或付费 API 回退。默认请求 `gpt-image-2`，用户明确选择时可请求实验性 `gpt-image-2.5-flare` 或 `gpt-image-2.5-sunburst`。实际版本未报告，订阅权益待验。尺寸和质量默认 `auto`，仅为请求值。
-- **即梦短剧**：在本机安装并登录 `jimeng-novel`。Oneiron 按 `PATH`、`~/.local/bin` 查找命令。「检查服务能力」只读本机版本。图像页和视频属性栏自动联网读取账号目录，调用 `model list --type image|video`，按原始 `modelId` 选取；也可手填 ID。图像页选中型号后，目录中缺少参数时自动调用 `model describe --model-id <ID>` 补充比例、分辨率和推理档。未提供枚举时沿用手填。目录可见性、账号权益与余额需分别核实。
+- **即梦**：在本机安装并登录 `jimeng-novel`。Oneiron 按 `PATH`、`~/.local/bin` 查找命令。「检查服务能力」只读本机版本。图像页和视频属性栏自动联网读取账号目录，调用 `model list --type image|video`，按原始 `modelId` 选取。图像页默认选中目录首个型号，选中型号后缺少参数时自动调用 `model describe --model-id <ID>` 补充比例、分辨率和推理档。按网页参数名称、默认值和可用组合点选，省去未提供的项目。目录可见性、账号权益与余额需分别核实。
 - **EvoLink**：在启动 Oneiron 的环境中设置 `EVOLINK_API_KEY`，然后重启。「检查服务能力」只显示是否已配置。图像页和视频属性栏自动读取[本地目录](../../src/main/creation/providers/evolink/catalog.ts)，无需密钥或联网。按 [EvoLink 官方手册](https://evolink.ai/docs/)与账号实际可用范围选择。密钥只用于服务请求，工程中省去密钥和临时下载链接。
 
 ### 模型与时长
 
 - 模型列表随页面按输出类型筛选。图像页只列图像模型；视频生成片段只列视频模型，含文生视频、图生视频和多模态参考。切页或切换服务后，旧目录只在原页面和服务下显示。图像、视频和节点页共用任务记录。
 - `providers.models {provider,kind}` 接受 `jimeng-novel` 或 `evolink`，类型为 `image` 或 `video`。视频[属性面板](../../native/gpui/src/creation/video/models.rs)按服务缓存目录，点 ↻ 刷新。可搜索名称、ID、家族和规格，展开「参数」调整细项。所选服务、模型和规格按片段保存。切换服务或型号时清掉旧规格及专属选项。同步音频按型号显示默认、开、关。视频可选模型支持的画幅；留空时优先取视频最简比例，规格不匹配时用自适应或服务默认。
-- 新建视频生成片段默认使用即梦短剧。选定 EvoLink 模型后按目录选择分辨率和时长档位。「缩至」「延至」取相邻档，拖动时按 Alt 暂停吸附。自由编辑的片段在预览和提交时也需对应整数秒。
+- 新建视频生成片段默认使用即梦。选定 EvoLink 模型后按目录选择分辨率和时长档位。「缩至」「延至」取相邻档，拖动时按 Alt 暂停吸附。自由编辑的片段在预览和提交时也需对应整数秒。
 - 每档直接换算 `round(秒 × fps / fpsDen)`，编排时找回与片段时长匹配的原档位。例如 30000/1001 fps 下，15 秒对应 450 帧，仍请求 15 秒。自由编辑的时长须符合服务规格。
 
 ## 确认、恢复和取回
 
 **Codex**：图像页点「生成」直接发送描述与参考原图；已有草案在任务卡点「确认提交生成」。两种操作都可能消耗额度，无预报价。成功写入 `assets/<任务 ID>.png`，遇到同名文件保留原件；完整暂存文件发布失败时按报错中的恢复路径检查。中断、额度错误或保存失败均可能已消耗额度，先核对文件和账号记录，避免自动重发、降档、换路径或切换服务。
 
-**即梦短剧和 EvoLink**：图像页点「生成」直接提交，剪辑台点「确认生成」提交当前视频片段。已有草案在「生成任务」确认。同一服务有多项待提交时，先点「选择此项」或「全选本组」，再用组底按钮确认。[确认区](../../native/gpui/src/creation/images/confirmation.rs)汇总所选上传份数、请求时长和 EvoLink 多图预计张数。Seedance 的付费草稿在提交后按 480p 视频计费，本机建稿免费。
+**即梦和 EvoLink**：图像页点「生成」直接提交，剪辑台点「确认生成」提交当前视频片段。已有草案在「生成任务」确认。同一服务有多项待提交时，先点「选择此项」或「全选本组」，再用组底按钮确认。[确认区](../../native/gpui/src/creation/images/confirmation.rs)汇总所选上传份数、请求时长和 EvoLink 多图预计张数。Seedance 的付费草稿在提交后按 480p 视频计费，本机建稿免费。
 
-1. **提交已有草案**：即梦短剧点「确认提交并消耗积分」，EvoLink 点「确认上传并付费生成」。按项保存提交状态、执行一次。服务受理后记录原任务编号，状态为 `submitted`。
-2. **核对原任务**：即梦短剧按 `thread_id`、`run_id` 和已返回的空间执行 `query-result --no-canvas`；EvoLink 用任务 ID 查 `GET /v1/tasks/{id}`，有进度时显示百分比。尚在运行可稍后再查。查询只更新任务，原件就绪后仍等用户取回。
-3. **取回**：点「确认取回原件」。即梦短剧按原编号加 `--out`；EvoLink 重查原任务后下载结果，下载地址无需 API 密钥。图像和视频先进入工程 `Cache/` 下的独立目录，再按媒体类型导入。多图任务按结果顺序全部入库并关联同一任务，`outputId` 指向首张，`outputIds` 保留全部。服务链接可能过期，请尽快保存。
+1. **提交已有草案**：即梦点「确认提交并消耗积分」，EvoLink 点「确认上传并付费生成」。按项保存提交状态、执行一次。服务受理后记录原任务编号，状态为 `submitted`。
+2. **核对原任务**：即梦按 `thread_id`、`run_id` 和已返回的空间执行 `query-result --no-canvas`；EvoLink 用任务 ID 查 `GET /v1/tasks/{id}`，有进度时显示百分比。尚在运行可稍后再查。查询只更新任务，原件就绪后仍等用户取回。
+3. **取回**：点「确认取回原件」。即梦按原编号加 `--out`；EvoLink 重查原任务后下载结果，下载地址无需 API 密钥。图像和视频先进入工程 `Cache/` 下的独立目录，再按媒体类型导入。多图任务按结果顺序全部入库并关联同一任务，`outputId` 指向首张，`outputIds` 保留全部。服务链接可能过期，请尽快保存。
 4. **手动关联**：已就绪或结果未知的直出任务，以及本地声音草案，可填写本机文件的完整路径并点「关联本机原件」。请核对文件与任务是否对应。
 5. **入库与选版**：[生成服务](../../src/main/creation/generation.ts)入库后才记为 `done`。换轨后仍按原片段 ID 回填。所在轨道可编辑且选版和预演状态与建稿时相同时，尝试切到新版；已改选时只追加版本。片段已移除或所在轨道锁定时，结果保留在素材库。已探测的文件时长与请求值有差异时卡片提示，配音只对照建稿时的本地编排。
 
@@ -113,4 +113,4 @@ EvoLink 的多模态参考在工程内按类型从 1 编号：例如视频、图
 
 ## 本地样例与验证边界
 
-[即梦短剧](../../tests/unit/creation/generation/jimeng.test.ts)、[EvoLink](../../tests/unit/creation/generation/evolink.test.ts)与 [Codex](../../tests/unit/creation/generation/codex.test.ts)使用本地模拟回执。[模型家族](../../tests/unit/creation/generation/model-families.test.ts)核对各路由的请求字段、类型和互斥选项。[分镜](../../tests/unit/creation/generation/storyboard.test.ts)与[选角和请求对照](../../tests/unit/creation/generation/request-parity.test.ts)核对片段编排和参考顺序。真实账号的目录、上传、生成效果、扣费、任务恢复及交付需另行授权核验。
+[即梦](../../tests/unit/creation/generation/jimeng.test.ts)、[EvoLink](../../tests/unit/creation/generation/evolink.test.ts)与 [Codex](../../tests/unit/creation/generation/codex.test.ts)使用本地模拟回执。[模型家族](../../tests/unit/creation/generation/model-families.test.ts)核对各路由的请求字段、类型和互斥选项。[分镜](../../tests/unit/creation/generation/storyboard.test.ts)与[选角和请求对照](../../tests/unit/creation/generation/request-parity.test.ts)核对片段编排和参考顺序。真实账号的目录、上传、生成效果、扣费、任务恢复及交付需另行授权核验。

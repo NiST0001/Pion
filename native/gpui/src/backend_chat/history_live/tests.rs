@@ -288,9 +288,12 @@ fn actual_user_append_joins_history_before_during_and_after_streaming() {
         assert!(users(&h).is_empty()); // No row from send acceptance or agent_start.
         if history_first { read(&mut h, 1, "first", vec![row(0)]); }
         let first_key = h.render_key(&first);
+        let before_append = h.publication_watermark();
+        if history_first { assert_eq!(h.new_user_publications((0, Some(0))), 1); }
         let append = json!({"type":"message_end","message":user(0)});
         push(&mut h, 2, append.clone());
         let key = h.render_key(&first).unwrap();
+        assert_eq!(h.new_user_publications(before_append), usize::from(!history_first));
         assert_eq!(first_key.unwrap_or(key), key);
         assert_eq!(users(&h), [(first.clone(), key)]);
         assert_eq!(h.domain_event(1, 1, &event(2, append.clone())), Err(LiveError::Stale));

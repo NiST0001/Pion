@@ -95,8 +95,10 @@ pub(super) fn workbench(
             this.bot_panes(window, cx).contains(&true) && (read || this.workbench_overlay_clear(window, cx))
         } else if read { this.workbench_presented(window, cx) }
             else { (this.workbench_input_allowed(window, cx) || dock_allowed) && !this.workbench_child_open(cx) };
-        if let Some(backend) = &mut this.backend && backend.workbench() == Some(&view) {
-            backend.workbench_request(event, allowed, cx);
+        if let Some(backend) = &mut this.backend && backend.workbench() == Some(&view)
+            && backend.workbench_request(event, allowed, cx)
+            && event.params["domain"] == "sessions" && event.params["operation"] == "delete" {
+            this.close_session_modal(window, cx);
         }
     }).detach();
     cx.subscribe_in(view, window, |this: &mut RootView, _, event: &crate::p4_capabilities::ModeChanged, window, cx| {

@@ -46,7 +46,7 @@ pub(crate) struct ReadingRowsVersion {
 }
 
 impl ReadingRowsVersion {
-    fn complete(chat: &BackendChat) -> Option<Self> {
+    pub(crate) fn complete(chat: &BackendChat) -> Option<Self> {
         let history = chat.history().filter(|h| h.loaded() && !h.is_context_preview())?;
         Some(Self { selection: chat.selection_revision(), root: history.completed_read_ticket()?,
             display_revision: history.display_revision() })

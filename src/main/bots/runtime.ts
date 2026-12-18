@@ -1,8 +1,9 @@
 import { ONEIRON_TOOLS } from '../../shared/capabilities'
 import { dirname, join } from 'node:path'
-import { getSupportedThinkingLevels, type AssistantMessage, type ImageContent, type Usage } from '@earendil-works/pi-ai'
+import { clampThinkingLevel, getSupportedThinkingLevels, type AssistantMessage, type ImageContent, type Usage } from '@earendil-works/pi-ai'
 import { defineTool, type AgentSession, type ExtensionContext, type ExtensionFactory, type ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
+import { botThinkingLevel } from '../../shared/bots'
 import type { Bot, BotChannel, BotModel, BotTurnEntry, Fact, MemoryChange, Stage } from '../../shared/bots'
 import { DEFAULT_SUBAGENT_SETTINGS } from '../../shared/subagents'
 import { writeAtomicJson } from '../atomic-json-file'
@@ -78,15 +79,16 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
     let source: { understanding: string; decision: string } | undefined
     let codingTools: string[] | undefined
     let answeredBy: SubagentResult['answeredBy']
-    let previousModel = actionModel(), previousLevel = bot.settings.thinkingLevels.action
+    let previousModel = actionModel(), previousLevel = botThinkingLevel(bot.settings, 'action')
 
     // Each private stage has its own in-memory SDK session. Only the ordinary
     // understanding stage gets the parent's read tools; action keeps its SID.
     const stage = async (role: Stage | 'memory', systemPrompt: string, payload: object, read = false, images?: ImageContent[]) => {
       const settings = bot.settings, memory = settings.memoryProfile
       const model = (role === 'memory' ? memory.model : settings.models[role]) ?? bot.model
-      const level = (role === 'memory' ? memory.thinkingLevel : settings.thinkingLevels[role])
-        ?? getSupportedThinkingLevels(select(models(), model))[0]
+      const selected = select(models(), model)
+      const requested = botThinkingLevel(settings, role)
+      const level = requested ? clampThinkingLevel(selected, requested) : getSupportedThinkingLevels(selected)[0]
       const result = await runChild({ name: role, model, task: JSON.stringify(payload), botStage: { systemPrompt, read, memory: role === 'memory', images } },
         foreground ?? controller.signal, () => {}, { ...DEFAULT_SUBAGENT_SETTINGS, defaultThinkingLevel: level })
       if (role === 'action') answeredBy = result.answeredBy
@@ -174,11 +176,13 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
         if (cognitive) await workers.beginTurn()
         else await preparePlugins()
         await register(models())
-        const model = actionModel(), level = bot.settings.thinkingLevels.action
+        const model = actionModel(), level = botThinkingLevel(bot.settings, 'action')
         const changed = previousModel.provider !== model.provider || previousModel.id !== model.id
         if (changed && !await pi.setModel(select(models(), model))) throw new Error('智能体模型切换失败')
-        if (cognitive && (changed || level !== previousLevel)) {
-          pi.setThinkingLevel(level ?? getSupportedThinkingLevels(select(models(), model))[0])
+        if (level !== previousLevel || (changed && (cognitive || level))) {
+          const settings = session().settingsManager
+          pi.setThinkingLevel(level ?? (cognitive ? getSupportedThinkingLevels(select(models(), model))[0]
+            : settings.getModelThinkingLevel(model.provider, model.id) ?? settings.getDefaultThinkingLevel() ?? 'medium'))
         }
         previousModel = model
         previousLevel = level
@@ -248,7 +252,8 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
     async selection(runtime: ModelRuntime) {
       await register(runtime)
       const model = select(runtime, actionModel())
-      return { model, thinkingLevel: cognitive ? bot.settings.thinkingLevels.action ?? getSupportedThinkingLevels(model)[0] : undefined }
+      const level = botThinkingLevel(bot.settings, 'action')
+      return { model, thinkingLevel: level ? clampThinkingLevel(model, level) : cognitive ? getSupportedThinkingLevels(model)[0] : undefined }
     }
   }
 }

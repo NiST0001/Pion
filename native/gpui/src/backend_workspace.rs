@@ -430,6 +430,9 @@ impl Workspace {
                     self.drafts.send(&s, draft, || chat.submit(route, draft.clone(), mode, *queue))
                 } else { Err("missing draft identity") };
                 if result.is_ok() {
+                    if !queue && let Some(offer) = self.history_bottom_offer(content.read(cx)) {
+                        self.return_to_history_bottom(&offer, content, cx);
+                    }
                     self.retire_inline_references(cx);
                     self.retire_model_display();
                     self.model_recovery = None;
@@ -1210,7 +1213,7 @@ impl Workspace {
         if let OwnerEvent::Domain(Incoming::Event { connection_epoch, channel, value, .. }) = &event
             && *connection_epoch == self.chat.epoch() && channel == "pion:agent-unread-sessions"
         {
-            self.unread.observe(value);
+            self.unread.observe_at(value, self.chat.tickets().get());
             // A newer completion can extend the selected prefix while history is still in flight.
             if self.unread_selection.as_ref().is_some_and(|(_, receipt, _)| !self.unread.can_read(receipt)) {
                 self.unread_selection = None;

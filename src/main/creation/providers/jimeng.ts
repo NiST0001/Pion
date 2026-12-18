@@ -17,7 +17,14 @@ const mapping: Mapping = {
 
 type Runner = (args: string[]) => Promise<{ exitCode?: number; stdout: string }>
 interface Model {
-  modelId: string; name: string; kind?: string
+  modelId: string; name: string; kind?: string; type?: string
+  defaultResolution?: string; defaultEffort?: string; ratioOptional?: boolean
+  parameterConfig?: {
+    default_combination?: Record<string, string>
+    dimensions?: { key: string; label?: string; default_value?: string
+      option_list?: { value: string; label: string; disabled?: boolean }[] }[]
+    available_combinations?: { option_values: Record<string, string> }[]
+  }
   ratios?: string[]; resolutions?: string[]; efforts?: string[]
   durations?: number[] | { min: number; max: number }; supportsGenerateAudio?: boolean
 }
@@ -51,9 +58,9 @@ async function command(run: Runner, args: string[], guard?: CreationGuard) {
   guard?.()
   const { stdout, exitCode } = await run([...args, '--json', '--full'])
   let reply: Receipt
-  try { reply = JSON.parse(stdout) } catch { throw new Error('即梦短剧 CLI 未返回有效回执') }
+  try { reply = JSON.parse(stdout) } catch { throw new Error('即梦 CLI 未返回有效回执') }
   if (exitCode !== 0 || reply.status === 'error' || !reply.data) {
-    throw new Error(`即梦短剧操作未完成：${reply.error?.code ?? exitCode ?? '中断'}`)
+    throw new Error(`即梦操作未完成：${reply.error?.code ?? exitCode ?? '中断'}`)
   }
   return { ...reply, data: reply.data }
 }
@@ -65,18 +72,59 @@ export async function jimengCapabilities(run?: Runner) {
   } catch (error) { return { available: false, error: (error as Error).message } }
 }
 
+// The web catalog uses numeric ratio codes, while generate-image accepts display ratios.
+// An original-aspect choice is represented by omitting --ratio.
+function imageOptions(item: Partial<Model>, spec: VisualModelSpec) {
+  const config = item.parameterConfig
+  const defaults: Record<string, string> = {}
+  const labels: Record<string, string> = {}
+  const values = new Map<string, Map<string, string>>()
+  for (const [key, list, fallback] of [
+    ['ratio', 'ratios', undefined], ['resolution', 'resolutions', item.defaultResolution], ['effort', 'efforts', item.defaultEffort]
+  ] as const) {
+    const field = config?.dimensions?.find(d => d.key === key)
+    const choices = new Map<string, string>()
+    if (field?.label) labels[key] = field.label
+    for (const option of field?.option_list ?? []) {
+      if (option.disabled) continue
+      const value = key === 'ratio' ? option.value === '0' && item.ratioOptional ? '' : option.label : option.value
+      if (value && spec[list] && !spec[list].includes(value)) continue
+      choices.set(option.value, value)
+      if (option.label !== value) labels[`${key}:${value}`] = option.label
+    }
+    if (field?.option_list?.length) spec[list] = [...choices.values()]
+    const raw = config?.default_combination?.[key] ?? field?.default_value ?? fallback
+    const initial = raw == null ? spec[list]?.[0] : choices.get(raw) ?? raw
+    if (initial != null && spec[list]?.includes(initial)) defaults[key] = initial
+    values.set(key, choices)
+  }
+  const pairs = config?.available_combinations
+  if (pairs?.length) {
+    for (const [ratioCode, ratio] of values.get('ratio')!) {
+      for (const [resolutionCode, resolution] of values.get('resolution')!) {
+        if (!pairs.some(({ option_values: v }) => v.ratio === ratioCode && v.resolution === resolutionCode)) {
+          (spec.conflicts ??= []).push(['ratio', ratio, 'resolution', resolution])
+        }
+      }
+    }
+  }
+  if (Object.keys(defaults).length) spec.defaults = defaults
+  if (Object.keys(labels).length) spec.labels = labels
+}
+
 // Read the selected account model explicitly. Never reuse the EvoLink spec of a similarly named model.
 export async function jimengModels(kind: VisualKind, guard: CreationGuard, run?: Runner, model?: string): Promise<VisualModelSpec[]> {
   const args = model ? ['model', 'describe', '--model-id', model] : ['model', 'list', '--type', kind]
   const { data } = await command(run ?? await localRunner(), args, guard)
   const models = model ? [data] : data.models ?? []
   return models.flatMap(item => {
-    if (!item.modelId || item.kind?.toLowerCase() !== kind || model && item.modelId !== model) return []
+    if (!item.modelId || (item.kind ?? item.type)?.toLowerCase() !== kind || model && item.modelId !== model) return []
     const spec: VisualModelSpec = { provider: binary, model: item.modelId, name: item.name, mode: kind }
     for (const key of ['ratios', 'resolutions', 'efforts'] as const) {
       const list = item[key]
       if (Array.isArray(list)) spec[key] = list.map(String)
     }
+    if (kind === 'image') imageOptions(item, spec)
     if (kind === 'video') {
       const times = item.durations
       if (Array.isArray(times)) spec.durations = times.map(Number).filter(v => Number.isInteger(v) && v > 0)
@@ -102,7 +150,7 @@ export async function runJimeng(open: OpenProject, job: GenerationJob, action: '
   run?: Runner): Promise<Result> {
   const remote = { ...job.remote }
   const submit = job.status === 'draft' && action === 'confirm'
-  if (!submit && (!remote.threadId || !remote.runId)) return { status: 'unknown', error: '缺少即梦短剧原任务编号，请核对账号记录' }
+  if (!submit && (!remote.threadId || !remote.runId)) return { status: 'unknown', error: '缺少即梦原任务编号，请核对账号记录' }
   let status: Result['status'] = submit ? 'draft' : 'submitted'
   try {
     const runner = run ?? await localRunner()
@@ -110,8 +158,8 @@ export async function runJimeng(open: OpenProject, job: GenerationJob, action: '
       const args = jimengArgs(open, job)
       status = 'unknown'
       const { data, context } = await command(runner, args, guard)
-      if (data.submissionStatus === 'failed' || data.submissionStatus === 'rejected') return { status: 'failed', error: '即梦短剧拒绝了生成请求' }
-      if (!data.thread_id || !data.run_id) throw new Error('即梦短剧未返回完整任务编号，请核对账号记录')
+      if (data.submissionStatus === 'failed' || data.submissionStatus === 'rejected') return { status: 'failed', error: '即梦拒绝了生成请求' }
+      if (!data.thread_id || !data.run_id) throw new Error('即梦未返回完整任务编号，请核对账号记录')
       remote.threadId = String(data.thread_id)
       remote.runId = String(data.run_id)
       if (context?.teamId != null) remote.teamId = String(context.teamId)
@@ -123,9 +171,9 @@ export async function runJimeng(open: OpenProject, job: GenerationJob, action: '
     if (out) args.push('--out', out)
     const { data } = await command(runner, args, guard)
     if (data.thread_id && String(data.thread_id) !== remote.threadId || data.run_id && String(data.run_id) !== remote.runId) {
-      throw new Error('即梦短剧回执与原任务编号不符')
+      throw new Error('即梦回执与原任务编号不符')
     }
-    if (['failed', 'error', 'cancelled', 'canceled'].includes(data.status ?? '')) return { status: 'failed', error: '即梦短剧任务失败或已取消' }
+    if (['failed', 'error', 'cancelled', 'canceled'].includes(data.status ?? '')) return { status: 'failed', error: '即梦任务失败或已取消' }
     const completed = data.completed ?? ['success', 'completed', 'succeeded'].includes(data.status ?? '')
     if (!completed) return { status, remote }
     remote.ready = 'true'

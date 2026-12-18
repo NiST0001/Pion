@@ -68,7 +68,7 @@ node scripts/dev-native.mjs --with-creation        # 直接指定含创作版
 - [监看与导出](../../src/main/creation/render.ts)：直接播放分别输出 RGBA 画面和 PCM 混音，预渲染使用 H.264/AAC MP4。监看需 `colorspace`、`showinfo`。导出默认 `libx264`，另可选 `libx265`、`mpeg4`、`prores_ks`，需本机编码器与目标容器兼容。字幕烧录用 `drawtext` 和本机字体 `Noto Sans CJK SC`，[Hald LUT](creation-exchange.md) 用 `haldclut`。
 - [素材代理](../../src/main/creation/proxies.ts)：普通视频使用 H.264 MP4，透明视频使用 MOV 中的 RGBA PNG，各声流使用 AAC。带 Alpha 标记的 VP8/VP9 WebM 原件需对应的 `libvpx` 或 `libvpx-vp9` 解码器。旧工程缺解码提示时重新导入或重连，旧代理清除后重建。
 - [本机录音](../../src/main/creation/recording.ts)：仅在窗口点「开始录音」后调用 FFmpeg 的 `pulse` 默认输入，需 PulseAudio 兼容服务和麦克风访问权限。按视频采样率录制 PCM 16 位 WAV，到时自动停止，核对波形和时长后加入新音轨。
-- [生成服务](creation-providers.md)：即梦短剧按 `PATH`、`~/.local/bin` 查找 `jimeng-novel`，EvoLink 从启动环境读取 `EVOLINK_API_KEY`，Codex 使用 SDK OAuth。安装程序无登录、上传或消费步骤。
+- [生成服务](creation-providers.md)：即梦按 `PATH`、`~/.local/bin` 查找 `jimeng-novel`，EvoLink 从启动环境读取 `EVOLINK_API_KEY`，Codex 使用 SDK OAuth。安装程序无登录、上传或消费步骤。
 
 本机安装未捆绑 FFmpeg 工具链、即梦 CLI 或上述字幕字体。Oneiron 的 MIT 许可只覆盖相应项目代码。另行分发时按实际 FFmpeg 构建选项及链接库核对 LGPL/GPL、编解码专利、字体与素材权利；Node、Rust、SDK 和其他依赖仍需[随包许可审查](licenses/gpui-license-closure.md)。
 

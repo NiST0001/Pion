@@ -193,7 +193,11 @@ impl BackendChat {
         let replaced = self.live.as_ref().is_none_or(|old| old.backend != source.backend);
         let changed = replaced || self.live.as_ref().is_some_and(|old| old.revision != source.revision);
         if replaced || self.streaming == Some(false) { self.last_reply_at = None; }
-        if replaced { self.runtime_status = None; self.invalidate_idle(); }
+        if replaced {
+            if self.live.is_some() { self.send_previews.clear(); }
+            self.runtime_status = None;
+            self.invalidate_idle();
+        }
         else if let Some(old) = &self.live { source.active = old.active; }
         self.live = Some(source);
         if changed { self.mark_runtime_changed(); }
@@ -652,6 +656,51 @@ mod tests {
         assert_eq!(wire.borrow_mut().pop_front().unwrap().0, Method::Sessions);
         assert_eq!(chat.selection(), Some(&selected));
         assert_eq!(chat.catalog.session(&selected.target).unwrap().label, "自动标题");
+    }
+
+    #[test]
+    fn send_preview_yields_to_sdk_publication_on_either_side_of_ack() {
+        for early in [true, false] {
+            let (mut chat, sample, _) = with_metrics();
+            let draft = DraftReceipt { revision: 1, text: "hello".into(), attachment_ids: vec![], reference_ids: vec![] };
+            let ticket = chat.send("a", draft, ConversationMode::Build).unwrap();
+            assert_eq!(chat.send_previews(), &[(ticket, "hello".to_owned())]);
+            let ack = reply(ticket, Method::ConversationSend, json!({"phase":"accepted",
+                "target":chat.selection().unwrap().target.wire(chat.selection_revision()), "info":sample}));
+            let append = push(3, "pion:agent-event", json!({"type":"message_end", "_pionLive":{
+                "backendId":"backend-1","cwd":"/work","sessionPath":"/sdk/a.jsonl","revision":3},
+                "message":{"role":"user","content":"SDK text","_pionLiveMessageId":"u","_pionNativeEntryId":"sdk-u"}}));
+            let events = if early { [append, ack] } else { [ack, append] };
+            for (i, event) in events.into_iter().enumerate() {
+                chat.handle_event(event);
+                chat.reconcile_send_previews();
+                assert_eq!(chat.send_previews().is_empty(), early || i == 1);
+            }
+            let rows = chat.history().unwrap().entries();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].text, "SDK text");
+        }
+    }
+
+    #[test]
+    fn send_preview_retires_on_failure_diversion_and_switch_and_skips_tab() {
+        for (phase, diverted) in [("unknown", ""), ("not-sent", ""), ("accepted", "queued"), ("accepted", "handled")] {
+            let (mut chat, sample, _) = with_metrics();
+            let draft = DraftReceipt { revision: 1, text: "hello".into(), attachment_ids: vec![], reference_ids: vec![] };
+            let ticket = chat.send("a", draft, ConversationMode::Build).unwrap();
+            let target = chat.selection().unwrap().target.wire(chat.selection_revision());
+            chat.handle_event(reply(ticket, Method::ConversationSend,
+                json!({"phase":phase,"target":target,"info":sample,"diverted":diverted})));
+            assert!(chat.send_previews().is_empty());
+        }
+        for queue in [true, false] {
+            let (mut chat, _, _) = with_metrics();
+            let draft = DraftReceipt { revision: 1, text: "hello".into(), attachment_ids: vec![], reference_ids: vec![] };
+            chat.submit("a", draft, ConversationMode::Build, queue).unwrap();
+            assert_eq!(chat.send_previews().is_empty(), queue);
+            chat.retire_display();
+            assert!(chat.send_previews().is_empty());
+        }
     }
 
     #[test]

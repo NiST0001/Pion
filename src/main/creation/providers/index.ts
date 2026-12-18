@@ -34,7 +34,7 @@ export async function providerModels(provider: unknown, kind: unknown, guard: Cr
   if (provider === 'jimeng-novel' || provider == null) {
     return { provider: 'jimeng-novel', kind, models: await jimengModels(kind, guard, undefined, typeof model === 'string' ? model : undefined) }
   }
-  throw new Error('请选择即梦短剧或 EvoLink')
+  throw new Error('请选择即梦或 EvoLink')
 }
 
 export function prepareVisual(input: GenerationInput, assets: Asset[], selected?: VisualModelSpec) {
@@ -44,7 +44,7 @@ export function prepareVisual(input: GenerationInput, assets: Asset[], selected?
   }
   if (!model?.trim()) throw new Error('请先选择或填写生成模型')
   if (provider === 'jimeng-novel' && (input.size || input.quality || Object.keys(input.options ?? {}).length)) {
-    throw new Error('即梦短剧请使用当前模型的画面比例和分辨率')
+    throw new Error('即梦请使用当前模型的画面比例和分辨率')
   }
   if (kind === 'image' && (duration != null || generateAudio != null || mode && mode !== 'references')) {
     throw new Error('图像任务请移除视频参数')
@@ -55,8 +55,8 @@ export function prepareVisual(input: GenerationInput, assets: Asset[], selected?
     if (duration != null && (!Number.isInteger(duration) || duration <= 0)) throw new Error('请将视频时长调整为整数秒')
     if (generateAudio != null && typeof generateAudio !== 'boolean') throw new Error('同步音频请使用开关值')
   }
-  if (provider === 'jimeng-novel' && seed != null && (kind !== 'video' || !Number.isSafeInteger(seed))) throw new Error('即梦短剧视频的随机种子请填整数')
-  if (effort && (provider !== 'jimeng-novel' || kind !== 'image')) throw new Error('推理档位仅用于即梦短剧图像')
+  if (provider === 'jimeng-novel' && seed != null && (kind !== 'video' || !Number.isSafeInteger(seed))) throw new Error('即梦视频的随机种子请填整数')
+  if (effort && (provider !== 'jimeng-novel' || kind !== 'image')) throw new Error('推理档位仅用于即梦图像')
   if (provider === 'jimeng-novel' && selected?.provider === provider && selected.model === model && selected.mode === kind) {
     checkOptions(input, selected, assets)
   }
@@ -70,5 +70,5 @@ export function prepareVisual(input: GenerationInput, assets: Asset[], selected?
 export function runVisual(open: OpenProject, job: GenerationJob, action: 'confirm' | 'status', guard: CreationGuard): Promise<Result> {
   if (job.input.provider === 'jimeng-novel') return runJimeng(open, job, action, guard)
   if (job.input.provider === 'evolink') return runEvoLink(open, job, action, guard)
-  throw new Error('请选择即梦短剧或 EvoLink')
+  throw new Error('请选择即梦或 EvoLink')
 }

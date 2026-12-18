@@ -228,13 +228,24 @@ impl Workspace {
         // query until settlement, then spends at most one trailing hint.
         self.advance_interaction_recovery(cx);
         self.advance_cached_display_recovery(tool_images_visible, cx);
-        if let Some((selection, _, ticket)) = self.unread_selection.as_ref() {
-            if self.chat.selection() != Some(selection) { self.unread_selection = None; }
-            else if self.active && history_visible && window.is_window_active()
-                && (!self.chat.interactive() || selection.target.cwd != self.chat.cwd() || self.chat.draft_selection_ready())
-                && ticket.is_some() && self.chat.history().is_some_and(|history| history.completed_read_ticket() == *ticket)
+        if self.unread_selection.as_ref().is_some_and(|(selection, ..)| self.chat.selection() != Some(selection)) {
+            self.unread_selection = None;
+        }
+        if self.active && history_visible && self.chat.session_path().is_some_and(|path| self.unread.contains(path))
+            && window.is_window_active() && window.is_visible()
+            && let Some(selection) = self.chat.selection()
+            && content.read(cx).history_layout_measured(&selection.route)
+            && (!self.chat.interactive() || selection.target.cwd != self.chat.cwd() || self.chat.draft_selection_ready())
+            && let Some(version) = crate::reading_session::ReadingRowsVersion::complete(&self.chat)
+            && let Some(sample) = content.read(cx).history_save_measurement(&selection.route, version)
+        {
+            if self.unread_selection.as_ref().is_some_and(|(_, _, ticket)| *ticket == Some(version.root))
                 && let Some((_, receipt, _)) = self.unread_selection.take() {
                 changed |= self.unread.read(receipt);
+            } else if sample.following && self.chat.history().is_some_and(|h| !h.can_newer())
+                && self.unread.read_painted_tail(&selection.target, version.root) {
+                self.unread_selection = None;
+                changed = true;
             }
         }
         if let Some((selection, jump, result)) = pending_target

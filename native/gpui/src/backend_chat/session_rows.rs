@@ -7,10 +7,15 @@ impl BackendChat {
 
     /// The file is gone even if the user has already closed the confirmation.
     pub(crate) fn retire_deleted_row(&mut self, source: &Value) {
+        let (Some(cwd), Some(path)) = (source["cwd"].as_str(), source["sessionPath"].as_str()) else { return; };
         if let Some(selected) = self.selected.as_ref().filter(|s| s.target.wire(s.revision) == *source) {
             self.catalog_only = None;
             self.undiscovered.remove(&selected.route);
         }
+        let Some(row) = self.catalog.by_path(cwd, path).filter(|row| source["sessionId"].as_str() == row.target.session_id.as_deref()) else { return; };
+        self.undiscovered.remove(&row.route);
+        let rows = self.catalog.rows(cwd).iter().filter(|r| r.target != row.target).cloned().collect();
+        self.catalog.replace_sessions(cwd, rows);
     }
 
     pub(crate) fn refresh_session_files(&mut self, cwd: &str) {

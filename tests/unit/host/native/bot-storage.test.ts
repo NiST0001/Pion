@@ -74,6 +74,7 @@ it.runIf(process.env.PION_BOT_RUNTIME_ROOT).each(['direct', 'cognition'] as cons
     const { draft, defaultDirectory } = await domain.execute('list', {}, context) as { draft: BotDraft; defaultDirectory: string }
     expect(defaultDirectory).toBe(bots.root)
     draft.settings.mode = mode
+    draft.settings.mainThinkingLevel = 'high'
     const result = await domain.execute('create', {
       directory, draft: { ...draft, name: '旅伴', model: { id: 'offline', provider: 'fixture' } }
     }, context) as { bot: Bot; error?: string }
@@ -83,10 +84,13 @@ it.runIf(process.env.PION_BOT_RUNTIME_ROOT).each(['direct', 'cognition'] as cons
     expect(cwd).toBe(join(home, 'files'))
     expect(JSON.parse(await readFile(join(home, 'bot.json'), 'utf8')).botId).toBe(botId)
     const first = await bots.open(botId)
+    expect(first.settings.mainThinkingLevel).toBe('high')
+    first.settings.mainThinkingLevel = 'off'
+    await (await bots.get(botId)).save(first)
     await bots.shutdown()
     bots = open()
     expect(await bots.list()).toMatchObject([{ botId, name: '旅伴', mode }])
-    expect(await bots.open(botId)).toMatchObject({ cwd, sessionId: first.sessionId, sessionPath: first.sessionPath })
+    expect(await bots.open(botId)).toMatchObject({ cwd, sessionId: first.sessionId, sessionPath: first.sessionPath, settings: { mainThinkingLevel: 'off' } })
     expect(bots.sessionDirectory(cwd)).toBe(join(home, 'sessions'))
   } finally {
     await bots.shutdown()

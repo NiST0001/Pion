@@ -123,8 +123,8 @@ impl HistoryLive {
             let unique_disk_user = entry.role == Role::User && sdk.and_then(|id| disk_index.get(id.as_str()))
                 .is_some_and(|&index| disk[index].role == Role::User);
             self.keys.entry(entry.id.clone())
-                .and_modify(|row| *row = PublishedKey { key, unique_disk_user: false })
-                .or_insert(PublishedKey { key, unique_disk_user });
+                .and_modify(|row| *row = PublishedKey { key, unique_disk_user: false, from_live: false })
+                .or_insert(PublishedKey { key, unique_disk_user, from_live: live_key.is_some() });
             if let Some(live_key) = live_key { self.published_live.insert(live_key, published.len()); }
             published.push(entry);
         }

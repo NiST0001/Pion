@@ -57,11 +57,12 @@ export class BotRepository {
     const soul = direct ? await readOptional(this.paths.soul) : ''
     if (direct) {
       const { maintenance, memoryProfile, progress } = await this.memorySettings()
-      data.settings = { ...botSettings('direct'), memoryProfile }
+      data.settings = { ...botSettings('direct'), ...data.settings, memoryProfile }
       data.maintenance = maintenance
       data.lastCollectionDay = progress?.day ?? null
       data.autoSoul = (await this.soulPolicy()).enabled
     }
+    data.settings.mainThinkingLevel ??= null
     return { ...this.identity, ...data, cwd: this.paths.files, rule, soul, embedding }
   }
 
@@ -103,7 +104,7 @@ export class BotRepository {
     const { paths } = this
     const direct = await this.pg.use('pion_core', db => transaction(db, async () => {
       const mode = create ? draft.settings.mode : (await db.query(`SELECT settings->>'mode' AS mode FROM pion.bots WHERE id=$1`, [id])).rows[0].mode
-      const settings = mode === 'direct' ? { mode } : { ...draft.settings, mode }
+      const settings = mode === 'direct' ? { mode, mainThinkingLevel: draft.settings.mainThinkingLevel } : { ...draft.settings, mode }
       const args = [id, org, draft.name, draft.description, draft.instructions, draft.model, JSON.stringify(draft.tools), settings]
       if (create) {
         const workspace = randomUUID()

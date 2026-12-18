@@ -152,6 +152,9 @@ impl ChatView {
                     || state.following || state.placement.is_some()
                     || matches!(&state.reading_placement, Some((_, ReadingPlacement::Pending(_))))
                 { return None; }
+                // A tail text patch changes no row origins. Only a prior
+                // structural edit can still need an anchor on this frame.
+                if text_only { return state.merge_placement.take(); }
                 let handle = &self.backend_scroll.get(&(bot_mode, route.to_owned()))?.handle;
                 let mut merge = if let Some(pending) = state.merge_placement.take() {
                     if pending.gesture != state.gesture { return None; }
@@ -174,7 +177,8 @@ impl ChatView {
             // The same frozen branch can reorder its rows on full admission;
             // keep the SDK user identity and let the new layout resolve it.
             let jump = state.placement.take_if(|placement| match placement {
-                HistoryPlacement::Keyword { .. } => text_only,
+                HistoryPlacement::Keyword { .. } | HistoryPlacement::Preserve { .. }
+                | HistoryPlacement::Extend { .. } => text_only,
                 HistoryPlacement::Jump { entry_id } => same_context && projection.history == BackendHistory::Ready
                     && projection.merge_index.unique_sdk_user(&projection.rows.base, entry_id).is_some(),
                 _ => false,

@@ -177,6 +177,27 @@ impl BackendChat {
         target.session_path.is_some() && self.selection().is_some_and(|scope| &scope.target == target)
     }
 
+    pub(crate) fn send_previews(&self) -> &[(u64, String)] { &self.send_previews }
+
+    pub(crate) fn reconcile_send_previews(&mut self) {
+        if self.send_previews.is_empty() { return; }
+        let Some(history) = self.history().filter(|h| !h.can_newer()) else { return; };
+        // The final SDK page also resolves a stopped input with no visible append.
+        if self.turn_runtime_settled() && !history.needs_source_refresh() && !history.pending()
+            && let Some(root) = history.completed_read_ticket()
+            && self.send_previews.last().is_some_and(|(ticket, _)| *ticket < root) {
+            self.send_previews.clear();
+            return;
+        }
+        let watermark = history.publication_watermark();
+        if watermark.0 == self.preview_watermark.0 { return; }
+        // Replace provisional slots as the authoritative transcript grows. Never
+        // transfer a preview's text, key or timestamp to a real SDK message.
+        let count = history.new_user_publications(self.preview_watermark);
+        self.preview_watermark = watermark;
+        self.send_previews.drain(..count.min(self.send_previews.len()));
+    }
+
     pub(super) fn finish_send(&mut self, ticket: u64, value: Option<Value>, current: bool, rejection: Option<SendFailure>) -> Option<BackendEvent> {
         let parked = self.parked_sends.remove(&ticket);
         let (route, receipt) = match parked {
@@ -191,6 +212,10 @@ impl BackendChat {
             value.as_ref().filter(|v| v["phase"] == "accepted" && v.get("command").is_none())
                 .map_or(SendOutcome::Unknown, |v| receipt.outcome(v))
         };
+        if !current || !matches!(outcome, SendOutcome::Accepted(_))
+            || value.as_ref().is_some_and(|v| matches!(v["diverted"].as_str(), Some("queued" | "handled"))) {
+            self.send_previews.retain(|(id, _)| *id != ticket);
+        }
         // The parent owns the current draft comparison, not this transport slot.
         if self.admission.attempt.as_ref().is_some_and(|active| active.ticket == ticket) {
             self.admission.finish(&receipt, self.epoch, &outcome, &receipt.draft);

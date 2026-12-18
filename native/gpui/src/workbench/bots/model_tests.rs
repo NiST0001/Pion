@@ -58,7 +58,7 @@ fn local_instances_join_all_profile_choices_without_blocking_or_overwriting_the_
             p.edit_profile(p.template.clone(), cx);
             assert_eq!(p.models.flight, Some((2, CHAT_PORT)));
             assert!(p.ready());
-            p.edit_profile(json!({"model":remote,"name":"草稿","embedding":{"port":2345},"settings":{"mode":"cognition"}}), cx);
+            p.edit_profile(json!({"model":remote,"name":"草稿","embedding":{"port":2345},"settings":{"mode":"cognition","mainThinkingLevel":null}}), cx);
         });
         respond(json!({"models":[{"provider":"pion-lmstudio-local","id":"stale"}]}), cx);
         assert_eq!(panel.read(cx).models.explicit.len(), 1);
@@ -84,6 +84,14 @@ fn local_instances_join_all_profile_choices_without_blocking_or_overwriting_the_
         click(choices[0].1, cx);
         assert_eq!(panel.read(cx).form["model"], local);
         assert!(!panel.read(cx).picker.is_open("/model"));
+        let (_, thinking, _) = draw(cx).into_iter().filter(|(option, ..)| !option).nth(1).unwrap();
+        click(thinking, cx);
+        assert!(panel.read(cx).picker.is_open("/settings/mainThinkingLevel"));
+        let mut levels: Vec<_> = draw(cx).into_iter().filter(|(option, ..)| *option).collect();
+        levels.sort_by_key(|(_, b, _)| b.top());
+        click(levels[1].1, cx);
+        assert_eq!(panel.read(cx).form["settings"]["mainThinkingLevel"], "off");
+        assert_eq!(panel.read(cx).form["model"], local);
         panel.update(cx, |p, cx| p.models.refresh(CHAT_PORT, cx));
         respond(json!({"error":"offline"}), cx);
         let p = panel.read(cx);

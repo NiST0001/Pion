@@ -46,6 +46,25 @@ it('即梦返回混合目录时按输出类型筛选，保留原始模型 ID，�
   ])
 })
 
+it('即梦图像详情采用 type、网页选项和默认组合，比例代码只用于关联', async () => {
+  const run = vi.fn().mockResolvedValue(reply({ modelId: 'still', type: 'image', ratios: ['16:9'], resolutions: ['2K', '3K'],
+    ratioOptional: true, parameterConfig: {
+      default_combination: { ratio: '2', resolution: '2K' },
+      dimensions: [
+        { key: 'ratio', label: '画幅比例', option_list: [{ value: '0', label: '原始比例' }, { value: '2', label: '16:9' }] },
+        { key: 'resolution', label: '清晰度', option_list: [{ value: '2K', label: '2K' }, { value: '3K', label: '3K' }] },
+        { key: 'effort', default_value: 'medium', option_list: [{ value: 'medium', label: '中等' }, { value: 'high', label: '高', disabled: true }] }
+      ],
+      available_combinations: [{ ratio: '0', resolution: '2K' }, { ratio: '2', resolution: '2K' }, { ratio: '2', resolution: '3K' }]
+        .map(option_values => ({ option_values }))
+    } }))
+  expect(await jimengModels('image', guard, run, 'still')).toMatchObject([{
+    ratios: ['', '16:9'], efforts: ['medium'], defaults: { ratio: '16:9', resolution: '2K', effort: 'medium' },
+    labels: { 'ratio:': '原始比例', 'effort:medium': '中等', resolution: '清晰度' },
+    conflicts: [['ratio', '', 'resolution', '3K']]
+  }])
+})
+
 it('按当前即梦模型读取独立规格，按实际档位建稿，保留手填 ID', async () => {
   const run = vi.fn().mockResolvedValue(reply({ modelId: 'video-key', name: '样片', kind: 'video',
     ratios: ['16:9'], resolutions: ['480p'], durations: { min: 4, max: 6 }, supportsGenerateAudio: false }))

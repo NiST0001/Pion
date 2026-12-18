@@ -11,6 +11,7 @@ import { writeAtomicJson } from '../atomic-json-file'
 import { readRuntimeSubagentSettings, type createSubagentRunner, type SubagentResult } from '../agent/subagents'
 import { readJson } from './repository'
 import { registerLocalModels } from './local-models'
+import { botThinkingLevel } from '../../shared/bots'
 import type { BotPaths } from './storage-layout'
 
 interface Worker extends RoleProfile { path?: string; ended?: boolean; runId?: string }
@@ -52,7 +53,7 @@ export function managedSessions(paths: BotPaths, profile: () => Bot, models: () 
       const id = action === 'create' ? randomUUID() : input.session!
       if (action === 'create') {
         saved[id] = { model: (config.mode === 'auto' ? input.model : config.model) ?? bot.model,
-          thinkingLevel: (config.mode === 'auto' ? input.thinkingLevel : config.thinkingLevel) ?? null }
+          thinkingLevel: config.mode === 'auto' ? input.thinkingLevel ?? null : botThinkingLevel(bot.settings, 'worker') }
         await save()
         if (!message) return result({ session: id, status: 'idle' })
       }

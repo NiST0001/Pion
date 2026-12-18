@@ -120,9 +120,9 @@ pub(super) fn scroll_region_with_reading(id: &'static str, handle: &ScrollHandle
                     state.edge_input = None;
                 }
                 let toward_bottom = edge == HistoryEdge::Bottom;
-                // A changing extent retires a wheel spring before its first host tick.
-                // Apply this packet to the tracked viewport now while rows are remeasuring.
-                if window.is_visible() && state.input_enabled && !preedit && !cx.reduce_motion() && input.smooth.host_wheel(event, window) {
+                // Reflow rebases the active spring. A wrapping reply must not
+                // switch individual wheel packets to instantaneous scrolling.
+                if window.is_visible() && !preedit && !cx.reduce_motion() && input.smooth.host_wheel(event, window) {
                     state.wheel_to_bottom = toward_bottom;
                 } else {
                     input.scroll_by(delta.y);

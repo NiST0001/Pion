@@ -102,10 +102,12 @@ describe('connection-scoped native conversation', () => {
     captureSend.mockImplementation(async () => ({ mode: 'plan', info: h.state(), tracksSendInvocation: true,
       dispatch: async (_kind, _text, _images, onAccepted, onInvoked) => {
         if (called) onInvoked!()
-        if (accepted) onAccepted()
+        if (accepted) onAccepted(called ? undefined : 'queued')
         throw new Error('captured dispatch failed')
       } }))
-    expect(await h.send()).toMatchObject({ phase })
+    const result = await h.send()
+    expect(result).toMatchObject({ phase })
+    expect(result.diverted).toBe(accepted && !called ? 'queued' : undefined)
     if (phase === 'not-sent') {
       captureSend.mockImplementation(async () => ({ mode: 'plan', info: h.state(), tracksSendInvocation: true,
         dispatch: async (_kind, _text, _images, onAccepted) => { onAccepted() } }))

@@ -1196,6 +1196,46 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.client.getEntries).not.toHaveBeenCalled()
   })
 
+  it('retries a native deletion from disk after its writer exited but stop reported failure', async () => {
+    const h = await fixture()
+    const hooks = { ...nativeHooks(h), newDraft: vi.fn() }
+    const capture = () => h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    const captureSession = vi.fn(async () => {})
+    Object.assign(h.bridge, { usageLedger: { captureSession } })
+    h.client.stop.mockImplementationOnce(async () => { h.child.exit(); throw new Error('stop failed') })
+    await expect(capture().mutate('delete', {}, hooks)).rejects.toThrow('stop failed')
+    expect(h.backendPool.get(h.backend.key)).toBeUndefined()
+    expect(existsSync(h.request.sessionPath)).toBe(true)
+    expect(hooks.beforeMutation).not.toHaveBeenCalled()
+    await capture().mutate('delete', {}, hooks)
+    expect(existsSync(h.request.sessionPath)).toBe(false)
+    expect(captureSession).toHaveBeenCalledExactlyOnceWith(h.request.sessionPath)
+    expect(hooks.committed).toHaveBeenCalledOnce()
+    expect(hooks.newDraft).toHaveBeenCalledExactlyOnceWith(h.cwd)
+    expect(hooks.completed).toHaveBeenCalledOnce()
+    expect(h.client.stop).toHaveBeenCalledOnce()
+    expect(h.createBackend).not.toHaveBeenCalled()
+  })
+
+  it('only stops the selected idle writer for native delete, even with a different active key', async () => {
+    const h = await fixture(), hooks = nativeHooks(h)
+    const other = join(h.root, 'other.jsonl')
+    h.internals.activeSessionPath = other
+    h.internals.activeKey = other
+    Object.assign(h.bridge, { usageLedger: { captureSession: async () => {} } })
+    const remove = () => h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent).mutate('delete', {}, hooks)
+    h.backend.busy = true
+    await expect(remove()).rejects.toThrow('pending')
+    expect(h.client.stop).not.toHaveBeenCalled()
+    expect(existsSync(h.request.sessionPath)).toBe(true)
+    h.backend.busy = false
+    await remove()
+    expect(h.client.stop).toHaveBeenCalledOnce()
+    expect(h.internals.activeSessionPath).toBe(other)
+    expect(existsSync(h.request.sessionPath)).toBe(false)
+    expect(hooks.completed).toHaveBeenCalledOnce()
+  })
+
   it('keeps the native file lease after process exit through publication and source removal', async () => {
     const h = await fixture(), hooks = nativeHooks(h)
     const destinationCwd = join(h.root, 'destination')

@@ -250,10 +250,17 @@ impl ChatView {
                     if animate && matches!(state.placement, Some(HistoryPlacement::Preserve { .. } | HistoryPlacement::Extend { .. })) {
                         return (false, false);
                     }
+                    let handle = &scroll.handle;
+                    let before = handle.offset().y;
                     let (changed, mut ticking) = scroll.smooth.advance_host(animate && state.wheel_owns_scroll());
                     if changed {
+                        // A structural refresh holds the last painted rows until
+                        // reflow. Carry this tick into their screen positions.
+                        if let Some(merge) = &mut state.merge_placement {
+                            let dy = handle.offset().y - before;
+                            for (_, y) in &mut merge.rows { *y += dy; }
+                        }
                         state.scroll_pending = true;
-                        let handle = &scroll.handle;
                         state.measure_edge_input(handle);
                         let toward_bottom = state.wheel_to_bottom;
                         if state.follow_from_input(toward_bottom, handle.offset().y, handle.max_offset().y) {
