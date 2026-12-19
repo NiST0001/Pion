@@ -43,9 +43,9 @@ it('binds each character to numbered originals alongside manual inputs and reser
   const result = resolveGenerationInput(p, video)
   expect(result.assetIds).toEqual(['views', 'portrait', 'motion', 'voice', 'winter'])
   expect(result.prompt).toContain('【角色】小林\n描述：常服')
-  expect(result.prompt).toContain('主参考图：@image2；视频：@video1；三视图：@image1；声音样本：@audio1')
-  expect(result.prompt).toContain('音色：沉稳\n参考：主参考图：@image3；声音样本：@audio1；三视图：@image1')
-  expect(resolveGenerationInput(p, { ...video, mode: 'animatic' }).prompt).toContain('视频：@video2')
+  expect(result.prompt).toContain('主图：@image2；动态参考：@video1；三视图：@image1；声音样本：@audio1')
+  expect(result.prompt).toContain('音色：沉稳\n主图：@image3；声音样本：@audio1；三视图：@image1')
+  expect(resolveGenerationInput(p, { ...video, mode: 'animatic' }).prompt).toContain('；动态参考：@video2；')
 })
 
 it('keeps editable project-local templates, generated IDs and per-field variant inheritance', () => {

@@ -14,7 +14,7 @@ pub(super) fn fixture(rows: TranscriptRows) -> BackendHistoryRows {
         frame: ChatGlassFrame::new(true), forced: false, scroll: Default::default(),
         viewport: Default::default(), generation: 0, blocked: false, ready: true, context_preview: false,
         markdown_motion: false, markdown_now: 0., markdown_ticking: false, markdown_receipts: Default::default(),
-        links: None, row_actions: false, oneiron: true, clearance: Some(Rc::new(Cell::new(px(82.25)))),
+        image_root: Default::default(), links: None, row_actions: false, oneiron: true, clearance: Some(Rc::new(Cell::new(px(82.25)))),
         top_inset: px(0.), composer_top: None, selection: None, link_owner: gpui::WeakEntity::new_invalid(),
     }
 }

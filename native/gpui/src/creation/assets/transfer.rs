@@ -22,7 +22,7 @@ fn link_targets(data: &Value, selection: &Value, query: &str) -> Vec<Target> {
         let (originals, linked) = counts.entries.get(id).copied().unwrap_or_default();
         let missing = counts.total - originals - linked;
         let mut add = |field, detail| targets.push(Target { id: id.to_owned(), name: name.clone(), detail, field });
-        if missing > 0 && (id != IMAGE_FOLDER || counts.images == counts.total) { add("link", format!("链接到这里 · {missing} 项")); }
+        if missing > 0 && (!matches!(id, IMAGE_FOLDER | "output:image") || counts.images == counts.total) { add("link", format!("链接到这里 · {missing} 项")); }
         if linked > 0 { add("unlink", format!("移除链接 · {linked} 项")); }
     }
     targets

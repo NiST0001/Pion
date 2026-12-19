@@ -134,6 +134,7 @@ impl ChatView {
                 markdown_ticking: self.markdown_ticking,
                 markdown_receipts: self.markdown_receipts.clone(),
                 links: self.markdown_links.clone(),
+                image_root: self.session_controls.as_ref().map(|c| c.project.clone().into()).unwrap_or_default(),
                 row_actions: !self.bot_mode,
                 oneiron,
                 clearance,

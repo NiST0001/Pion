@@ -91,7 +91,7 @@ it('imports same-name originals, organizes a batch and relinks one ID without ov
   expect(a.links).toEqual(['image', 'folder:'])
   expect(a.updatedAt).toBe(beforeLinks)
   await applyAssetEdit(open, 'assets.update', { ids: [b.id], folderId: 'image' })
-  expect(b).toMatchObject({ folder: '图像', folderId: 'image', links: ['folder:'] })
+  expect(b).toMatchObject({ folder: '图像/素材', folderId: 'image', links: ['folder:'] })
   a.height = 10
   await expect(applyAssetEdit(open, 'assets.relink', { id: a.id, path: wrongKind })).rejects.toThrow('类型')
   expect(open.project.assets[0]).toBe(a)

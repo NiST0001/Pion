@@ -286,7 +286,7 @@ function choose(seq: Sequence, track: Track, asset: Asset, pairAudio = true) {
 
 function convert(seq: Sequence, track: Track, asset: Asset, { id, targetTrackId, start = track.start }: Args) {
   // Keep the storyboard and its version history on the original track; hand its sound to the editable copy.
-  const clip = { ...resultClip(track, asset.id), id: randomUUID(), start: frame(start) }
+  const clip = { ...resultClip(track, asset.id), id: randomUUID(), name: track.name, start: frame(start) }
   if (targetTrackId === undefined) {
     const ordinary: Track = { id: id ?? randomUUID(), name: track.name, kind: asset.kind, start, duration: clip.duration, clips: [clip] }
     if (track.kind === 'aiAudio') ordinary.solo = track.solo
@@ -333,6 +333,7 @@ function editClip(seq: Sequence, track: Track, op: string, args: Args, assets: A
     const offset = args.offset ?? 0
     const duration = args.duration ?? retimeDuration(mediaFrames(seq, asset) - offset, args)
     const clip: Clip = { id: args.id ?? randomUUID(), assetId: asset.id, start: args.start ?? track.start, duration, offset }
+    if (typeof args.name === 'string') clip.name = args.name
     if (args.speed !== undefined) clip.speed = args.speed
     if (args.speedKeys) clip.speedKeys = args.speedKeys
     checkRange(seq, asset, clip)

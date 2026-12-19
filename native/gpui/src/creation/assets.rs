@@ -250,11 +250,21 @@ impl CreationPanel {
         }
     }
 
-    // Keep the library index for thumbnails and existing references; only narrow the choices.
+    // Pickers retain access to their own outputs; library navigation stays exact.
     pub(super) fn page_assets(&self) -> impl DoubleEndedIterator<Item = (usize, &Value)> {
         let folder = self.asset_folder();
+        let outputs = self.module_outputs(folder.as_deref().unwrap_or_default());
         rows(&self.data["project"]["assets"]).iter().enumerate()
-            .filter(move |(_, a)| folder.as_deref().is_none_or(|key| in_folder(a, key)))
+            .filter(move |(_, a)| folder.as_deref().is_none_or(|key| in_folder(a, key))
+                || a["folderId"].as_str().is_some_and(|k| outputs.contains(k))
+                || rows(&a["links"]).iter().any(|l| outputs.contains(label(l))))
+    }
+
+    pub(super) fn module_outputs(&self, key: &str) -> BTreeSet<&str> {
+        if self.page == CreationPage::Assets { return BTreeSet::new(); }
+        if key == IMAGE_FOLDER { return BTreeSet::from(["output:image"]); }
+        let parent = format!("outputs:{key}");
+        rows(&self.data["assetTree"]).iter().filter(|f| f["parent"] == parent).map(studio::id).collect()
     }
 
     pub(super) fn asset_import(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -433,7 +443,7 @@ impl CreationPanel {
 
     fn visit_asset_folder(&mut self, id: &str) {
         self.audition.stop();
-        let group = matches!(id, "video:" | "canvas:" | "folders");
+        let group = studio::find(&self.data["assetTree"], id).is_some_and(|f| f["group"] == true);
         self.form["assetGroup"] = if group { json!(id) } else { Value::Null };
         self.form["assetFolder"] = if group || id.is_empty() { Value::Null } else { json!(id) };
         for field in ["assetBrowse", "assetTag", "assetKind", "assetIds"] { self.form[field] = Value::Null; }
@@ -446,18 +456,21 @@ impl CreationPanel {
         let current = label(&self.form["assetFolder"]);
         let group = label(&self.form["assetGroup"]);
         let p = self.palette;
-        let folders: Vec<_> = folder_titles(&self.data).collect();
-        let groups = [("video:", "视频"), ("canvas:", "画布"), ("folders", "文件夹")];
-        let belongs = |id: &str, key: &str| if key == "folders" { id.starts_with("folder:") && id != "folder:" }
-            else { id.starts_with(key) };
-        let parent = groups.iter().copied().find(|(key, _)| belongs(current, key) || group == *key);
-        let mut trail = vec![("", project_directory(&self.data).to_owned()), ("", "assets".to_owned())];
-        if let Some((key, name)) = parent { trail.push((key, name.to_owned())); }
-        let leaf = |id: &str, title: &str| self.data["assetDirectories"][id].as_str()
-            .and_then(|path| path.rsplit_once('/')).map(|(_, name)| name).unwrap_or(title).to_owned();
-        if current != "folder:" && let Some((_, title)) = folders.iter().find(|(id, _)| *id == current) {
-            trail.push((current, leaf(current, title)));
+        let tree = &self.data["assetTree"];
+        let mut trail = Vec::new();
+        let mut key = if group.is_empty() { current } else { group };
+        while !key.is_empty() && key != "folder:" {
+            let Some(item) = studio::find(tree, key) else { break };
+            trail.push((key, label(&item["name"])));
+            key = label(&item["parent"]);
         }
+        trail.extend([("", "assets"), ("", project_directory(&self.data))]);
+        trail.reverse();
+        let destination = |id: &str| {
+            if id.is_empty() { return Some("folder:".to_owned()); }
+            let item = studio::find(tree, id)?;
+            if item["group"] == true { item["destination"].as_str().map(str::to_owned) } else { Some(id.to_owned()) }
+        };
         let mut crumbs = div().id("asset-path").w_full().min_w_0().flex().items_center().gap_1();
         for (index, (id, title)) in trail.iter().enumerate() {
             let target = id.to_string();
@@ -465,8 +478,7 @@ impl CreationPanel {
             let button = self.action(format!("asset-crumb:{index}:{id}"), title, window, cx, move |this, _| {
                 if !active { this.visit_asset_folder(&target); }
             }).flex_none().max_w(px(260.)).truncate();
-            let button = if matches!(*id, "video:" | "canvas:" | "folders") { button }
-                else { self.asset_destination(button, if id.is_empty() { "folder:".into() } else { id.to_string() }, cx) };
+            let button = button.when_some(destination(id), |b, folder| self.asset_destination(b, folder, cx));
             if index > 0 { crumbs = crumbs.child("›"); }
             crumbs = crumbs.child(studio::active(button, active, p, window, cx));
         }
@@ -474,18 +486,18 @@ impl CreationPanel {
         if !current.is_empty() { return path; }
         let counts = folder_counts(rows(&self.data["project"]["assets"]).iter());
         let mut cards = style::actions().w_full();
-        let mut shown = BTreeSet::new();
-        for (id, title) in &folders {
-            if !belongs(id, group) { continue; }
-            let category = groups.iter().copied().find(|(prefix, _)| group.is_empty() && belongs(id, prefix));
-            let (id, name, detail) = if let Some((prefix, name)) = category {
-                if !shown.insert(prefix) { continue; }
-                let n = folders.iter().filter(|(id, _)| belongs(id, prefix)).count();
-                let unit = if prefix == "folders" { "个目录" } else { "个项目" };
-                (prefix, name.to_owned(), format!("{n} {unit}"))
+        let mut children = BTreeMap::new();
+        for item in rows(tree) {
+            *children.entry(label(&item["parent"])).or_insert(0usize) += 1;
+        }
+        for folder in rows(tree).iter().filter(|f| f["parent"] == group) {
+            let id = studio::id(folder);
+            let name = label(&folder["name"]).to_owned();
+            let detail = if folder["group"] == true {
+                format!("{} 个目录", children.get(id).copied().unwrap_or_default())
             } else {
-                let (own, links) = counts.entries.get(*id).copied().unwrap_or_default();
-                (*id, leaf(id, title), format!("{} 项 · {links} 个链接", own + links))
+                let (own, links) = counts.entries.get(id).copied().unwrap_or_default();
+                format!("{} 项 · {links} 个链接", own + links)
             };
             let key = ElementId::from(format!("assetFolder:{id}"));
             let target = id.to_owned();
@@ -499,7 +511,7 @@ impl CreationPanel {
                 .child(div().min_w_0().flex_1().flex().flex_col()
                     .child(div().truncate().text_size(type_px(17.)).child(name))
                     .child(studio::caption(&detail, p).truncate()));
-            let button = button.when(category.is_none(), |b| self.asset_destination(b, target.clone(), cx)
+            let button = button.when_some(destination(id), |b, folder| self.asset_destination(b, folder, cx)
                 .drag_over::<drag::Drag>(|s, _, _, _| s.underline()))
                 .on_click(cx.listener(move |this, event, _, cx| {
                     if this.ready() && primary_activation(event) {
@@ -524,16 +536,18 @@ impl CreationPanel {
             && studio::find(&self.data["assetFolders"], folder).is_none() {
             self.form["assetFolder"] = Value::Null;
         }
-        if self.form["assetGroup"].is_string() { return self.library_folders(window, cx); }
-        let import = self.asset_import(window, cx).w_full()
-            .child(studio::caption("可多选，或将图片、视频、音频拖到这里", self.palette));
+        if let Some(group) = self.form["assetGroup"].as_str()
+            && studio::find(&self.data["assetTree"], group).is_none() {
+            self.visit_asset_folder("");
+        }
+        let mut tools = style::settings_surface(self.palette, cx).child(self.library_folders(window, cx));
+        if self.form["assetGroup"].is_string() { return tools; }
         let selected = self.selected_assets();
         let mut page = div().w_full().min_w_0().flex().flex_col().flex_grow(1.).flex_shrink_0().gap_3()
-            .child(import).children(self.asset_popup(selected.len(), window, cx));
+            .children(self.asset_popup(selected.len(), window, cx));
         let area = self.asset_grid_area(window, cx);
         let (search, query) = self.directory_search("asset-search", "搜索名称、路径、目录和标签", window, cx);
         let assets = rows(&self.data["project"]["assets"]);
-        let mut tools = style::settings_surface(self.palette, cx).child(self.library_folders(window, cx));
         if assets.is_empty() { return page.child(tools).child(area); }
 
         let open = self.form["assetBrowse"] == "assetTag";

@@ -34,9 +34,9 @@ async function fixture() {
 it('uses the injected SDK root and saves a new project PNG without a chat session', async () => {
   const { root, agentDir, run, bytes, create, runtime, generate } = await fixture()
   const path = await run()
-  expect(path).toBe(join(root, 'assets', '图像', 'job-1.png'))
+  expect(path).toBe(join(root, 'assets', '图像', '输出', 'job-1.png'))
   expect(await readFile(path)).toEqual(bytes)
-  expect(await readdir(join(root, 'assets', '图像'))).toEqual(['job-1.png'])
+  expect(await readdir(join(root, 'assets', '图像', '输出'))).toEqual(['job-1.png'])
   expect(create).toHaveBeenCalledExactlyOnceWith({ authPath: join(agentDir, 'auth.json'), modelsPath: join(agentDir, 'models.json'),
     modelsStorePath: join(agentDir, 'models-store.json'), allowModelNetwork: false, refreshOnCreate: false })
   expect(runtime.getAuth).toHaveBeenCalledExactlyOnceWith('openai-codex', { signal: expect.any(AbortSignal), minOAuthValidityMs: 300_000 })

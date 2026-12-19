@@ -52,6 +52,7 @@ export interface CreationNode extends CanvasItem {
     | 'generateAudio' | 'options' | 'effort' | 'mode'> & { modelSpec?: VisualModelSpec }
 }
 export interface GenerationJob {
+  clipName?: string
   pendingPng?: string
   nodeId?: string; canvasId?: string
   id: string; createdAt: number; input: GenerationInput; status: 'draft' | 'quoted' | 'submitted' | 'done' | 'failed' | 'unknown'
@@ -68,7 +69,7 @@ export interface EffectKey { at: number; value: number; ease?: 'hold' | 'linear'
 export interface ClipEffect { kind: 'brightness' | 'contrast' | 'saturation' | 'blur' | 'grayscale'; value: number; enabled?: boolean; keys?: EffectKey[] }
 export interface Caption { id: string; start: number; duration: number; text: string; color?: string; size?: number }
 export interface Clip {
-  id: string; assetId: string; start: number; duration: number; offset: number; link?: string; stream?: number
+  id: string; name?: string; assetId: string; start: number; duration: number; offset: number; link?: string; stream?: number
   animation?: Partial<Record<AnimatedProperty, EffectKey[]>>; animationShift?: number; effects?: ClipEffect[]
   pan?: number; bass?: number; treble?: number; denoise?: boolean
   speed?: number; speedKeys?: { at: number; speed: number }[]

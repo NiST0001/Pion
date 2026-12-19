@@ -55,6 +55,7 @@ async function prepare(project: CreationProject, kind: 'video' | 'audio') {
   const result = await runGeneration(projects, { project, entry }, 'generate.prepare', { inputs: [input] }, 'window', '/fixture/sdk', () => {})
   expect(result.project.jobs).toHaveLength(1)
   expect(result.project.jobs[0].status).toBe('draft')
+  expect(result.project.jobs[0].clipName).toBe(project.sequences[0].tracks[0].name)
   return result.project.jobs[0].input
 }
 

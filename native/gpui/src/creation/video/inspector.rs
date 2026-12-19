@@ -595,6 +595,9 @@ impl CreationPanel {
         let block = clip.or_else(|| ai(t).then_some(t)).filter(|_| lane["locked"] != true);
         let front = block.filter(|c| self.form["videoEffectFocus"] == format!("fx:{}", self.prop_prefix(c)));
         let mut props = pane_scroll(format!("video-props-{}-{}", id(t), front.map(id).unwrap_or_default()), window, cx, None).gap_2().text_size(type_px(15.));
+        if let Some(c) = block {
+            props = props.child(self.prop(c, "name", "片段名称", window, cx));
+        }
         if let Some(c) = front {
             props = props.child(self.clip_effects(c, audio(t), window, cx));
         }

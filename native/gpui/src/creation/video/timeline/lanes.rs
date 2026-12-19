@@ -47,7 +47,7 @@ impl CreationPanel {
         let title_height = if ai(track) && wave.is_some() { 18. } else { 20. };
         let title_left = left.max(lane.clip.left().as_f32());
         let title_width = (left + width).min(lane.clip.right().as_f32()) - title_left;
-        let name = asset.map_or_else(|| block["name"].as_str().unwrap_or_else(|| track_name(kind(track))), |a| label(&a["name"]));
+        let name = clip_name(block, asset, row);
         let paired = audio(row) && self.generated_sound(block);
         let link = if paired { "AI 原声 · " } else if block["link"].is_string() { "联 · " }
             else if ai(block) && asset.is_some() { "AI · " } else { "" };

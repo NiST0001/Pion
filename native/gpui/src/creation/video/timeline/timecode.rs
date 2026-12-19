@@ -2,6 +2,7 @@
 use super::*;
 use gpui_base::input::InputEvent;
 
+const SEARCH: &str = "video-clip-search";
 const FIELD: &str = "video-time";
 const FORMAT: &str = "请输入帧号、HH:MM:SS.mmm 或非丢帧时间码 HH:MM:SS:FF";
 
@@ -67,21 +68,59 @@ impl CreationPanel {
         }
     }
 
-    pub(super) fn timecode_controls(&mut self, seq: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let at = self.video.cursor;
-        let (elapsed, ndf) = Clock::new(seq).display(at);
-        let new = !self.fields.contains_key(FIELD);
-        let field = self.field(FIELD, "帧号或时间码", "0", window, cx).w(px(168.));
+    fn seek_clip(&mut self, cx: &mut Context<Self>) {
+        let query = self.value(SEARCH, cx).trim().to_lowercase();
+        if query.is_empty() { return; }
+        let Some(seq) = self.sequence() else { return };
+        let assets: BTreeMap<_, _> = rows(&self.data["project"]["assets"]).iter().map(|a| (id(a), a)).collect();
+        let mut matches = Vec::new();
+        for lane in rows(&seq["tracks"]) {
+            for block in blocks(lane) {
+                let asset = assets.get(label(&block["assetId"])).copied();
+                if clip_name(block, asset, lane).to_lowercase().contains(&query) {
+                    matches.push((start(block), id(if ai(block) { block } else { lane }), id(block)));
+                }
+            }
+        }
+        matches.sort_by_key(|m| m.0);
+        if matches.is_empty() {
+            self.notice = Some("当前时间线没有匹配的片段".into());
+            return;
+        }
+        let picked = rows(&self.form[CLIPS]["ids"]).first().and_then(Value::as_str);
+        let next = matches.iter().position(|&(at, track, key)| at == self.video.cursor && track == self.video.track && Some(key) == picked)
+            .map_or_else(|| matches.partition_point(|m| m.0 < self.video.cursor), |i| i + 1);
+        let (at, track, key) = matches[next % matches.len()];
+        let (track, key) = (track.to_owned(), key.to_owned());
+        self.video.track = track;
+        self.video.desk.active_row = None;
+        self.form[CLIPS]["ids"] = json!([key]);
+        self.notice = None;
+        self.timeline_seek(at);
+    }
+
+    fn seek_field(&mut self, key: &'static str, title: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let new = !self.fields.contains_key(key);
+        let field = self.field(key, title, initial, window, cx).w(px(168.));
         if new {
-            cx.subscribe_in(&self.fields[FIELD], window, |this, _, event: &InputEvent, window, cx| {
+            cx.subscribe_in(&self.fields[key], window, move |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { shift: false, secondary: false })
                     && this.ready() && !this.settings_composing(window, cx) {
-                    this.seek_input(cx);
+                    if key == SEARCH { this.seek_clip(cx); } else { this.seek_input(cx); }
                     cx.notify();
                 }
             }).detach();
         }
+        field
+    }
+
+    pub(super) fn timecode_controls(&mut self, seq: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let at = self.video.cursor;
+        let (elapsed, ndf) = Clock::new(seq).display(at);
+        let field = self.seek_field(FIELD, "帧号或时间码", "0", window, cx);
+        let search = self.seek_field(SEARCH, "片段名称", "", window, cx);
         style::actions().min_w_0().max_w_full()
+            .child(search).child(self.action("video-find-clip", "查找下一个", window, cx, Self::seek_clip))
             .child(div().flex().flex_col().text_size(type_px(15.)).line_height(px(21.))
                 .child(format!("{elapsed} · 第 {at} 帧"))
                 .child(div().text_color(rgb(self.palette.colors().muted)).child(format!("非丢帧 {ndf}"))))

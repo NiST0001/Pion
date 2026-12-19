@@ -127,7 +127,7 @@ it.each([
   let open = await runGeneration(projects, source, 'generate.prepare', { inputs: [input] }, 'session:source', sdk, () => {})
   const draft = open.project.jobs.at(-1)!
   expect(draft.draft).toEqual({ prompt, assetIds })
-  expect(draft.input).toMatchObject({ prompt: `主角·夜回望\n【角色】主角·夜\n描述：白袍\n参考：主参考图：参考图 ${sent.length}`, assetIds: sent,
+  expect(draft.input).toMatchObject({ prompt: `【角色】主角·夜\n描述：白袍\n主图：参考图 ${sent.length}\n\n主角·夜回望`, assetIds: sent,
     entities: [{ entityId: 'hero', variantId: 'look' }] })
 
   // Reconnecting after preparation changes the library original, not the approved upload.
@@ -200,7 +200,7 @@ it.each([
   expect(original).toEqual(job)
   const current = [...new Set(assetIds)].map(asset).concat(image)
   expect(next).toMatchObject({ status: 'draft', draft: job.draft, references: current,
-    input: { entities, prompt: `主角·夜回望\n【角色】主角·夜\n描述：红衣\n参考：主参考图：参考图 ${current.length}`, assetIds: current.map(a => a.id) } })
+    input: { entities, prompt: `【角色】主角·夜\n描述：红衣\n主图：参考图 ${current.length}\n\n主角·夜回望`, assetIds: current.map(a => a.id) } })
   expect(next.remote).toEqual({ mode: 'i2i' })
   expect(next.remote!.runId).toBeUndefined()
   expect(next.quote).toBeUndefined()

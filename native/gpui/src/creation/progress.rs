@@ -5,6 +5,8 @@ use crate::controls::ember;
 use gpui::{Role, relative};
 use std::{cell::OnceCell, time::Instant};
 
+mod dawn;
+
 #[derive(Clone, Default)]
 pub(crate) struct Shared(Rc<OnceCell<Entity<Activity>>>);
 
@@ -222,46 +224,34 @@ impl CreationPanel {
 }
 
 pub(super) fn job_status(job: &Value) -> String {
-    percent(&job["remote"]["progress"]).map_or_else(|| "生成中".into(), |n| format!("生成中 · {n}%"))
+    generation_label(percent(&job["remote"]["progress"]))
 }
 
-// Paint a travelling amber wave on a fixed grid. No hitbox, timers or simulated progress.
+fn generation_label(value: Option<f64>) -> String {
+    value.map_or_else(|| "生成中".into(), |n| format!("生成中 · {n}%"))
+}
+
 fn matrix(value: Option<f64>, palette: NativePalette, cx: &App) -> Div {
-    use gpui::{bounds, canvas, fill, point, size};
+    use pion_ui::effects::motion::Cycle;
+    const CYCLE: Cycle = Cycle { period: 7.2, phase: 0. };
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let forced = palette == NativePalette::Contrast;
     let motion = !forced && !cx.reduce_motion();
     let since = *START.get_or_init(|| cx.background_executor().now());
-    let title = value.map_or_else(|| "生成中".into(), |n| format!("生成中 · {n}%"));
-    div().absolute().inset_0().size_full().overflow_hidden().bg(rgb(if forced { 0 } else { 0x191718 }))
-        .child(canvas(|_, _, _| (), move |rect, _, window, cx| {
-            if rect.intersect(&window.content_mask().bounds).is_empty() { return; }
-            let animated = motion && window.is_window_active() && window.is_visible();
-            let t = if animated {
-                window.request_animation_frame();
-                cx.background_executor().now().saturating_duration_since(since).as_secs_f64().rem_euclid(4.) as f32
-                    * std::f32::consts::FRAC_PI_2
-            } else { 0. };
-            let step = (rect.size.width.as_f32() / 43.).min(rect.size.height.as_f32() / 22.).min(13.);
-            let center = rect.center() - point(px(0.), px(step * 1.6));
-            for col in -16..=16 {
-                let x = col as f32;
-                let envelope = (1. - (x / 17.).powi(2)).max(0.);
-                let wave = envelope * (3.3 * (x * 0.31 - t * 2.).sin() + 1.7 * (x * 0.53 + t).cos());
-                for row in -6..=6 {
-                    let y = row as f32;
-                    let gain = envelope / (1. + (y - wave).powi(2) * 1.35);
-                    let side = px((step * (0.21 + 0.57 * gain)).max(1.));
-                    let origin = center + point(px(x * step) - side / 2., px(y * step) - side / 2.);
-                    let color = if forced { 0xffffff } else if gain > 0.66 { 0xffdf9c }
-                        else if gain > 0.09 { ember::RUNNING_INK } else { 0xe6d7c9 };
-                    window.paint_quad(fill(bounds(origin, size(side, side)), rgb(color).opacity(0.15 + 0.85 * gain.sqrt())));
-                }
-            }
-        }).absolute().inset_0().size_full())
+    let title = generation_label(value);
+    let scene = gpui::canvas(|_, _, _| (), move |rect, _, window, cx| {
+        if rect.intersect(&window.content_mask().bounds).is_empty() { return; }
+        let phase = if motion && window.is_window_active() && window.is_visible() {
+            window.request_animation_frame();
+            CYCLE.angle(cx.background_executor().now().saturating_duration_since(since).as_secs_f64())
+        } else { 0. };
+        dawn::paint(rect, phase, forced, window);
+    }).w(relative(0.9)).max_w(px(dawn::WIDTH)).aspect_ratio(dawn::WIDTH / dawn::HEIGHT).max_h(px(dawn::HEIGHT)).min_h_0();
+    div().absolute().inset_0().size_full().overflow_hidden().bg(rgb(if forced { 0 } else { dawn::SKY }))
+        .flex().flex_col().items_center().justify_center().gap(px(6.)).child(scene)
         .child(div().id("generation-wave-caption").role(Role::ProgressIndicator).aria_label(title.clone())
-            .absolute().top(relative(0.78)).w_full().text_center().text_size(type_px(15.))
-            .text_color(rgb(if forced { 0xffffff } else { 0xffc38a })).child(title))
+            .flex_none().w_full().text_center().text_size(type_px(15.)).line_height(px(22.))
+            .text_color(rgb(if forced { 0xffffff } else { 0xffd49e })).child(title))
 }
 
 fn meter(id: String, title: &'static str, value: Option<f64>, p: NativePalette, window: &mut Window, cx: &mut App) -> Div {

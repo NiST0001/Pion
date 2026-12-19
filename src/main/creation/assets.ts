@@ -150,7 +150,7 @@ async function stageMedia(open: OpenProject, paths: string[], previous?: Asset, 
       if (entityKind === 'audio' && media.kind !== 'audio') throw new Error('请选择音频文件')
       if (entityKind === 'image' && media.kind !== 'image') throw new Error('请选择图片文件')
       if (entityKind === 'video' && media.kind !== 'video') throw new Error('请选择视频文件')
-      if (folder?.id === 'image' && media.kind !== 'image') throw new Error('图像目录只接收图片')
+      if ((folder?.id === 'image' || folder?.id === 'output:image') && media.kind !== 'image') throw new Error('图像目录只接收图片')
       const asset: Asset = {
         ...media, path, previewKey: randomUUID(), id: previous?.id ?? randomUUID(), name: basename(path),
         tags: previous ? [...previous.tags] : [], folder: previous?.folder ?? '', updatedAt: Date.now()
@@ -345,10 +345,7 @@ export async function syncAssetTree(current: OpenProject, project: CreationProje
   const pending = new Set(moves.map(m => m.to))
   const cleanup = async (paths: string[]) => {
     // Only retire empty directories. Untracked files stay in place.
-    for (const dir of paths) await rmdir(join(root, dir)).catch(() => {})
-    for (const parent of new Set(paths.map(dirname))) {
-      if (parent.startsWith('assets/')) await rmdir(join(root, parent)).catch(() => {})
-    }
+    for (const dir of paths.sort().reverse()) await rmdir(join(root, dir)).catch(() => {})
   }
   try {
     if (added.length) await createDirectories(root, added)
@@ -475,7 +472,7 @@ export async function applyAssetEdit(open: OpenProject, op: string, args: Record
         ? assetDestination(open.project, args.folderId, args.folder) : undefined
       const link = args.link ?? args.unlink
       if (link !== undefined) assetDestination(open.project, link)
-      if ((folder?.id === 'image' || args.link === 'image') && selected.some(a => a.kind !== 'image')) {
+      if ([folder?.id, args.link].some(key => key === 'image' || key === 'output:image') && selected.some(a => a.kind !== 'image')) {
         throw new Error('图像目录只接收图片')
       }
       const tags = args.tags === undefined ? undefined : [...new Set(strings(args.tags).map(tag => tag.trim()).filter(Boolean))]
@@ -728,7 +725,7 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
     let completed = 0
     for (const asset of assets.copies.values()) {
       reportItem(progress, completed++, assets.copies.size)
-      transferFolders(asset, sequences.copies)
+      transferFolders(asset, sequences.copies, child)
       const path = await copyOriginal(asset)
       if (asset.thumbnail === asset.path) asset.thumbnail = path
       else if (asset.thumbnail) {
@@ -744,7 +741,7 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
     }
     for (const job of jobs.copies.values()) {
       for (const ref of job.references ?? []) {
-        transferFolders(ref, sequences.copies)
+        transferFolders(ref, sequences.copies, child)
         ref.path = await copyOriginal(ref)
         ref.name = basename(ref.path)
       }

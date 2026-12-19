@@ -160,7 +160,7 @@ it('重新打开工程沿即梦原编号自动取回苹果，图像目录只入�
     expect(committed).toHaveBeenCalledWith(expect.objectContaining({
       job: expect.objectContaining({ id: project.jobs[0].id, running: false })
     }))
-    expect(project.assets).toMatchObject([{ folderId: 'image', jobId: project.jobs[0].id }])
+    expect(project.assets).toMatchObject([{ folderId: 'output:image', jobId: project.jobs[0].id }])
     await vi.advanceTimersByTimeAsync(5000)
     expect(visual.mock.calls.map(([, , action]) => action)).toEqual(['confirm', 'status', 'confirm'])
     expect(visual.mock.calls[2][1]).toMatchObject({ status: 'submitted', remote })
@@ -179,10 +179,10 @@ it('新导入原件按画布和图像分层，同名画布分开，改名删除�
   }
   for (const folderId of ['canvas:default', 'canvas:other', 'image']) await edit('assets.import', { paths: [path], folderId })
   const [first, second, image] = view.project.assets
-  expect([first.path, second.path, image.path]).toEqual(['assets/画布/画布 1/树.png', 'assets/画布/画布 1 (2)/树.png', 'assets/图像/树.png'])
+  expect([first.path, second.path, image.path]).toEqual(['assets/画布/画布 1/素材/树.png', 'assets/画布/画布 1 (2)/素材/树.png', 'assets/图像/素材/树.png'])
   const ids = [second.id]
   await edit('assets.update', { ids, name: '森林' })
-  expect(view.project.assets[1].path).toBe('assets/画布/画布 1 (2)/森林.png')
+  expect(view.project.assets[1].path).toBe('assets/画布/画布 1 (2)/素材/森林.png')
   const file = (name: string) => readFile(join(dirname(view.entry.file), name))
   const renamed = view.project.assets[1].path
   expect(await file(renamed)).toEqual(await readFile(path))
@@ -286,7 +286,7 @@ it('素材库保留空文件夹，撤销、重做、打包后仍可按目录导�
   expect(source.path).toBe('assets/文件夹/远景/山.png')
   const shifted = await send<Library>('assets.move', { ...target(copy.project), ids, folderId: 'image' })
   const read = (path: string) => readFile(join(dirname(shifted.entry.file), path))
-  const movedPath = 'assets/图像/山 (2).png'
+  const movedPath = 'assets/图像/素材/山 (2).png'
   expect(shifted.project.assets[0].path).toBe(movedPath)
   expect(await read(movedPath)).toEqual(await readFile(paths[0]))
   await expect(read(source.path)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -296,7 +296,7 @@ it('素材库保留空文件夹，撤销、重做、打包后仍可按目录导�
   await expect(read(movedPath)).rejects.toMatchObject({ code: 'ENOENT' })
   const again = await send<Library>('redo', target(back.project))
   expect(await read(movedPath)).toEqual(await readFile(paths[0]))
-  expect(duplicate).toMatchObject({ name: '山.png', path: 'assets/图像/山.png', folderId: 'image' })
+  expect(duplicate).toMatchObject({ name: '山.png', path: 'assets/图像/素材/山.png', folderId: 'image' })
   expect(duplicate.id).not.toBe(source.id)
   expect(duplicate.path).not.toBe(source.path)
   expect(duplicate.links).toBeUndefined()
@@ -317,26 +317,26 @@ it('专属目录按身份隔离，同一原件可跨图像、视频和画布链�
   await edit('sequences.save', { sequence: { ...video, id: 'one' } })
   const library = await edit('sequences.save', { sequence: { ...video, id: 'two' } })
   expect(library).toMatchObject({ assetDirectories: {
-    'video:one': 'assets/视频/海', 'video:two': 'assets/视频/海 (2)', image: 'assets/图像'
+    'video:one': 'assets/视频/海/素材', 'video:two': 'assets/视频/海 (2)/素材', image: 'assets/图像/素材'
   } })
   const { assetFolders } = library
   expect(assetFolders).toEqual(expect.arrayContaining([
-    { id: 'image', name: '图像' }, { id: 'video:one', name: '视频/海' }, { id: 'video:two', name: '视频/海' },
-    { id: 'canvas:default', name: '画布/画布 1' }
+    { id: 'image', name: '图像/素材' }, { id: 'video:one', name: '视频/海/素材' }, { id: 'video:two', name: '视频/海/素材' },
+    { id: 'canvas:default', name: '画布/画布 1/素材' }
   ]))
   const path = join(root, '浪.png')
   await writeFile(path, makeStaticPng())
   await edit('assets.import', { paths: [path], folderId: 'video:one' })
   const [source] = p.assets
   const ids = [source.id]
-  expect(source).toMatchObject({ folder: '视频/海', folderId: 'video:one', path: 'assets/视频/海/浪.png' })
+  expect(source).toMatchObject({ folder: '视频/海/素材', folderId: 'video:one', path: 'assets/视频/海/素材/浪.png' })
   expect(await send('home')).toMatchObject({ recent: expect.not.arrayContaining([expect.objectContaining({ id: source.id })]) })
   for (const link of ['image', 'image', 'video:one', 'video:two', 'canvas:default']) await edit('assets.update', { ids, link })
   expect(p.assets).toEqual([{ ...source, links: ['image', 'video:two', 'canvas:default'] }])
   expect(await send('home')).toMatchObject({ recent: expect.arrayContaining([expect.objectContaining({ id: source.id })]) })
   await edit('sequences.save', { sequence: { ...p.sequences[0], name: '海/天' } })
-  expect(p.assets[0].folder).toBe('视频/海/天')
-  expect(p.assets[0].path).toBe('assets/视频/海_天/浪.png')
+  expect(p.assets[0].folder).toBe('视频/海/天/素材')
+  expect(p.assets[0].path).toBe('assets/视频/海_天/素材/浪.png')
   await edit('timeline.edit', { sequenceId: 'two', edits: [{ op: 'clip.add', args: {
     trackId: p.sequences[1].tracks[0].id, start: 0, duration: 25, assetId: source.id
   } }] })
@@ -356,6 +356,38 @@ it('专属目录按身份隔离，同一原件可跨图像、视频和画布链�
   const unpacked = await send<Library>('unpack', { directory: root, file })
   expect(unpacked.project.assets).toMatchObject([{ id: source.id, folderId: 'video:one', links: ['image', 'canvas:dup'] }])
   await expect(edit('assets.update', { ids, link: 'canvas:default' })).rejects.toThrow('目录')
+})
+
+it('同名生成片段分目录，片段与节点改名只移动各自的输出，撤销恢复', async () => {
+  const { root, a, send } = await fixture()
+  let p = a
+  const edit = async (op: string, args: Record<string, unknown>) => {
+    const view = await send<OpenProject>(op, { ...target(p), ...args })
+    p = view.project
+    return dirname(view.entry.file)
+  }
+  const dir = await edit('sequences.save', { sequence: { id: 's', name: '短片', width: 640, height: 480, fps: 25, fpsDen: 1, sampleRate: 48000 } })
+  const trackId = p.sequences[0].tracks[0].id
+  await edit('timeline.edit', { sequenceId: 's', edits: ['g', 'h'].map((id, i) => ({
+    op: 'generation.add', args: { trackId, id, name: '海', start: 500 * i }
+  })) })
+  await edit('nodes.edit', { edits: [{ op: 'add', kind: 'image', id: 'n', x: 0, y: 0, name: '树' }] })
+  const file = join(root, '图.png')
+  await writeFile(file, makeStaticPng())
+  for (const folderId of ['video:s', 'output:video:s/g', 'output:video:s/h', 'canvas:default', 'output:node:n']) {
+    await edit('assets.import', { paths: [file], folderId })
+  }
+  const before = p.assets.map(a => a.path)
+  expect(before).toEqual(['assets/视频/短片/素材/图.png', 'assets/视频/短片/输出/海/图.png',
+    'assets/视频/短片/输出/海 (2)/图.png', 'assets/画布/画布 1/素材/图.png', 'assets/画布/画布 1/输出/树/图.png'])
+  await edit('timeline.edit', { sequenceId: 's', edits: [{ op: 'track.set', args: { trackId: 'h', name: '山' } }] })
+  await edit('nodes.edit', { edits: [{ op: 'set', id: 'n', name: '林' }] })
+  expect(p.assets.map(a => a.path)).toEqual([before[0], before[1], 'assets/视频/短片/输出/山/图.png', before[3], 'assets/画布/画布 1/输出/林/图.png'])
+  for (const asset of p.assets) expect(await readFile(join(dir, asset.path))).toEqual(makeStaticPng())
+  await edit('undo', {})
+  await edit('undo', {})
+  expect(p.assets.map(a => a.path)).toEqual(before)
+  for (const path of before) expect(await readFile(join(dir, path))).toEqual(makeStaticPng())
 })
 
 it('节点按连线顺序保存；撤销恢复删除的线路，重开和打包保留画布', async () => {
@@ -488,7 +520,7 @@ it('节点连线将上游产物交给下一次预览，重做和固定素材保�
   expect(done.jobs[0]).toMatchObject({ nodeId: 'art', status: 'done', outputId: output })
   expect(nodeOutputs.art).toBe(output)
   const png = `${done.jobs[0].id}.png`
-  expect(done.assets.at(-1)).toMatchObject({ folderId: 'canvas:default', folder: '画布/画布 1', path: `assets/画布/画布 1/${png}` })
+  expect(done.assets.at(-1)).toMatchObject({ folderId: 'output:node:art', folder: '画布/画布 1/输出/03  图像', path: `assets/画布/画布 1/输出/03  图像/${png}` })
   await expect(send('generate.confirm', args)).rejects.toThrow('版本')
   expect(runCodex).toHaveBeenCalledOnce()
   const movie = { ...target(done), nodeId: 'movie' }
@@ -514,16 +546,16 @@ it('节点连线将上游产物交给下一次预览，重做和固定素材保�
   expect(copy.project.jobs).toMatchObject([{ nodeId: 'art', canvasId: 'default' }])
   const renamed = await send<View>('nodes.edit', { ...target(copy.project), edits: [{ op: 'canvas.rename', id: 'default', name: '远景' }] })
   const readOutput = (view: View) => readFile(join(dirname(view.entry.file), view.project.assets.at(-1)!.path))
-  expect(renamed.project.assets.at(-1)).toMatchObject({ id: output, folderId: 'canvas:default', folder: '画布/远景', path: `assets/画布/远景/${png}` })
+  expect(renamed.project.assets.at(-1)).toMatchObject({ id: output, folderId: 'output:node:art', folder: '画布/远景/输出/03  图像', path: `assets/画布/远景/输出/03  图像/${png}` })
   expect(await readOutput(renamed)).toEqual(makeStaticPng())
   await expect(readOutput(copy)).rejects.toMatchObject({ code: 'ENOENT' })
   const moved = await send<View>('nodes.edit', { ...target(redone.project), edits: [{ op: 'canvas.rename', id: 'default', name: '雨景' }] })
-  expect(moved.project.jobs[1].references?.[0].path).toBe(`assets/画布/雨景/${png}`)
+  expect(moved.project.jobs[1].references?.[0].path).toBe(`assets/画布/雨景/输出/03  图像/${png}`)
   const removed = await send<View>('nodes.edit', { ...target(renamed.project), edits: [{ op: 'canvas.remove', id: 'default' }] })
   expect(removed.project.assets.at(-1)).toMatchObject({ id: output, folder: '' })
   expect(removed.project.assets.at(-1)?.folderId).toBeUndefined()
   const restored = await send<View>('undo', target(removed.project))
-  expect(restored.project.assets.at(-1)).toMatchObject({ id: output, folderId: 'canvas:default', folder: '画布/远景' })
+  expect(restored.project.assets.at(-1)).toMatchObject({ id: output, folderId: 'output:node:art', folder: '画布/远景/输出/03  图像' })
   expect(restored.nodeOutputs.art).toBe(output)
   expect(await readOutput(restored)).toEqual(makeStaticPng())
 })

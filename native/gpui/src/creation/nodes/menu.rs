@@ -65,6 +65,14 @@ impl CreationPanel {
         self.fields.remove(NAME);
     }
 
+    pub(super) fn rename_selected(&mut self, trigger: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_ids().count() != 1 || self.settings_composing(window, cx) { return; }
+        let Some((_, item)) = self.visible_items().find(|(_, item)| id(item) == self.selected) else { return };
+        let Some(card) = self.board.editor_anchor(item) else { return };
+        self.open_node_menu(trigger, self.board.rect.get().origin + card.center(), Point::default(), window, cx);
+        self.node_action(Action::Rename, window, cx);
+    }
+
     fn node_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut menu) = self.board.menu.take() else { return };
         match action {

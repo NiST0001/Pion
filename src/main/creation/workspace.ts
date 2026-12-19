@@ -5,7 +5,7 @@ import type { CreationActor, CreationCommand, CreationGuard, GenerationJob, Open
 import { writeAtomicJson } from '../atomic-json-file'
 import { applyAssetEdit, deleteAssets, importRendered, transferAssets, type AssetRename, type ItemProgress } from './assets'
 import { trackSelection } from './assets-track'
-import { assetDirectories, assetFolders, createAssetFolder, defaultCanvas, videoFolder } from './folders'
+import { assetLayout, createAssetFolder, defaultCanvas, videoFolder } from './folders'
 import { applyEntityEdit } from './entities'
 import { lanes, owner, subject } from './lanes'
 import { hoverPreview, libraryHome, projectView, sequencePoster } from './library'
@@ -101,8 +101,9 @@ export class CreationWorkspace {
         notice = [notice, `剪辑位置：${error.message}`].filter(Boolean).join(' · ')
       })
       // GPUI merges partial replies. Explicitly clear the other project's editor credit on a fresh project.
-      const folders = [...assetFolders(project)].map(([id, name]) => ({ id, name }))
-      return { ...projectView({ ...open, project }), assetFolders: folders, assetDirectories: Object.fromEntries(assetDirectories(project)), nodeOutputs: nodeOutputs(project), videoPosition, entries: await projects.list(), grants: grants[id] ?? [],
+      const layout = assetLayout(project)
+      const folders = [...layout.folders].map(([id, name]) => ({ id, name }))
+      return { ...projectView({ ...open, project }), assetFolders: folders, assetTree: layout.tree, assetDirectories: Object.fromEntries(layout.directories), nodeOutputs: nodeOutputs(project), videoPosition, entries: await projects.list(), grants: grants[id] ?? [],
         ...history, lastEdit: history.lastEdit ?? null, notice }
     }
     guard()

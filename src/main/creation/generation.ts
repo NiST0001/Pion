@@ -30,7 +30,7 @@ function sourceTrack({ project }: OpenProject, { sequenceId, trackId, kind }: Ge
 }
 
 type Source = GenerationInput & Pick<Track, 'modelSpec'>
-type Recipe = Pick<Job, 'input' | 'references' | 'remote' | 'selectionAtPrepare' | 'draft'> & { issue?: string }
+type Recipe = Pick<Job, 'clipName' | 'input' | 'references' | 'remote' | 'selectionAtPrepare' | 'draft'> & { issue?: string }
 
 async function recipe(open: OpenProject, source: Source, preview = false): Promise<Recipe> {
   const { project } = open
@@ -77,6 +77,7 @@ async function recipe(open: OpenProject, source: Source, preview = false): Promi
   if (references.length) job.references = references
   if (take) {
     const { track, sequence } = take
+    if (track.name?.trim()) job.clipName = track.name.trim()
     // A whole-second cut at fractional fps still maps back to that exact integer second.
     if (kind === 'video') {
       const seconds = Math.round(framesToSeconds(sequence, track.duration))
@@ -155,7 +156,7 @@ async function indexCodex(open: OpenProject, job: Job): Promise<Asset> {
 
 function finish(open: OpenProject, job: Job, assets: Asset[]) {
   const [asset] = assets
-  const folder = resultFolder(open.project, job)
+  const folder = resultFolder(job)
   for (const item of assets) {
     item.jobId = job.id
     if (folder) item.folderId = folder
@@ -198,7 +199,7 @@ async function importResult(open: OpenProject, job: Job, files: string[]) {
     files = [...originals.values()]
     if (job.remote?.count) job.remote.count = String(files.length)
   }
-  const folder = resultFolder(open.project, job)
+  const folder = resultFolder(job)
   const assets = await importAssets(open, files, folder && assetFolders(open.project).has(folder) ? folder : undefined)
   if (assets.some(asset => asset.kind !== job.input.kind)) {
     open.project.assets.splice(-assets.length)

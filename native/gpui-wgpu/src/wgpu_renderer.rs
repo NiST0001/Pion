@@ -614,6 +614,8 @@ impl WgpuRenderer {
 
         let transparent_alpha_mode = pick_alpha_mode(&[
             wgpu::CompositeAlphaMode::PreMultiplied,
+            // Metal exposes transparent CAMetalLayer surfaces as PostMultiplied.
+            wgpu::CompositeAlphaMode::PostMultiplied,
             wgpu::CompositeAlphaMode::Inherit,
         ])?;
 

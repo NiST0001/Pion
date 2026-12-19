@@ -15,15 +15,15 @@ async function fixture() {
   return { root, projects }
 }
 
-const image: Asset = { id: 'img', kind: 'image', name: '夜空', path: 'assets/sky.png', thumbnail: 'Cache/small.png',
-  tags: [], folder: '图像', folderId: 'image', updatedAt: 30 }
+const image: Asset = { id: 'img', kind: 'image', name: '夜空', path: 'assets/图像/素材/sky.png', thumbnail: 'Cache/small.png',
+  tags: [], folder: '图像/素材', folderId: 'image', updatedAt: 30 }
 
 it('首页按内容更新时间跨工程直达，保留缺失登记及已移出最近列表的工程', async () => {
   const { root, projects } = await fixture()
   expect(await libraryHome(projects)).toEqual({ entries: [], recent: [] })
   const a = await projects.create(root, '旧作')
   await projects.edit(a.entry.id, a.project.revision, 'window', project => {
-    project.assets.push(image, { ...image, id: 'movie', kind: 'video', folderId: 'video:scene', folder: '视频/开场', path: 'assets/movie.mp4', thumbnail: 'Cache/movie.png' })
+    project.assets.push(image, { ...image, id: 'movie', kind: 'video', folderId: 'video:scene', folder: '视频/开场/素材', path: 'assets/视频/开场/素材/movie.mp4', thumbnail: 'Cache/movie.png' })
     project.entities.push({ id: 'hero', name: '小林', typeId: 'character', description: '', values: {}, assetIds: [],
       coverId: image.id, variants: [], updatedAt: 20 })
     project.sequences.push({ id: 'scene', name: '开场', updatedAt: 50, width: 1280, height: 720, fps: 24, fpsDen: 1, sampleRate: 48000,
@@ -32,8 +32,8 @@ it('首页按内容更新时间跨工程直达，保留缺失登记及已移出�
   await projects.forgetRecent(a.entry.id)
   const b = await projects.create(root, '新作')
   await projects.edit(b.entry.id, b.project.revision, 'window', project => {
-    project.assets.push({ ...image, folderId: undefined, folder: '', links: ['image'], updatedAt: 40, thumbnail: undefined },
-      { ...image, id: 'elsewhere', folderId: undefined, folder: '', updatedAt: 80 })
+    project.assets.push({ ...image, path: 'assets/sky.png', folderId: undefined, folder: '', links: ['image'], updatedAt: 40, thumbnail: undefined },
+      { ...image, id: 'elsewhere', path: 'assets/sky.png', folderId: undefined, folder: '', updatedAt: 80 })
   })
   const missing = await projects.create(root, '已搬走')
   await rename(dirname(missing.entry.file), join(root, '异地'))
@@ -114,7 +114,7 @@ it.runIf(hasFFmpeg)('视频卡片取开场实际画面，优先封面；按素�
         clips: [{ id: 'clip', assetId: 'shot', start: 50, duration: 4, offset: 7 }] }
     ] }
   await projects.edit(entry.id, 1, 'window', project => {
-    project.assets.push(image, { ...image, id: 'shot', path: 'assets/shot.mkv', kind: 'video', thumbnail: undefined })
+    project.assets.push(image, { ...image, id: 'shot', folderId: undefined, folder: '', path: 'assets/shot.mkv', kind: 'video', thumbnail: undefined })
     project.sequences.push(seq, { ...seq, id: 'manual', coverId: image.id }, { ...seq, id: 'empty', tracks: [] },
       { ...seq, id: 'story', tracks: [{ ...seq.tracks[1], clips: [], generations: [
         { id: 'g', kind: 'aiVideo', name: '', start: 50, duration: 4, clips: [], shots: [{ id: 's', start: 0, prompt: '' }],
@@ -158,10 +158,10 @@ it('展示路径跟随工程重定位，保留相对路径与原件，实体可�
   const { root, projects } = await fixture()
   const a = await projects.create(root, '原位置')
   const original = join(dirname(a.entry.file), image.path)
-  await mkdir(dirname(original))
+  await mkdir(dirname(original), { recursive: true })
   await writeFile(original, 'original')
   await projects.edit(a.entry.id, a.project.revision, 'window', project => {
-    project.assets.push(image, { ...image, id: 'audio', kind: 'audio', thumbnail: undefined, path: 'assets/voice.wav' })
+    project.assets.push(image, { ...image, id: 'audio', folderId: undefined, folder: '', kind: 'audio', thumbnail: undefined, path: 'assets/voice.wav' })
     project.entities.push({ id: 'hero', name: '小林', typeId: 'character', description: '', values: { 三视图: image.id },
       assetIds: ['audio'], variants: [], updatedAt: 40 })
   })

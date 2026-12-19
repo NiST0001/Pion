@@ -377,6 +377,12 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             let inner = draw(cx);
             assert_eq!(inner.len(), 2);
             choose(context(inner[0].center(), cx), 3, cx);
+            assert!(panel.read(cx).fields.contains_key("node-item-name"));
+            key("escape", cx);
+            draw(cx);
+            assert!(!panel.read(cx).fields.contains_key("node-item-name"));
+            key("f2", cx);
+            draw(cx);
             name("起始帧", cx);
             let rename = take("nodes.edit");
             assert_eq!(rename.params["args"]["edits"], json!([{"op":"set","id":"i","name":"起始帧"}]));

@@ -600,6 +600,8 @@ fn property_inputs(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx
     let p = panel.read(cx);
     let key = format!("{}director/prompt", p.prop_prefix(subject(p.sequence().unwrap(), &first).unwrap()));
     let editor = p.bodies[&key].clone();
+    let name = p.fields[&format!("{}name", p.prop_prefix(subject(p.sequence().unwrap(), &first).unwrap()))].clone();
+    win.update(cx, |_, window, cx| name.update(cx, |s, cx| s.set_value("雨夜", window, cx))).unwrap();
     let type_text = |text, cx: &mut App| win.update(cx, |_, window, cx| {
         editor.update(cx, |state, cx| state.replace_text_in_range(None, text, window, cx));
     }).unwrap();
@@ -628,6 +630,7 @@ fn property_inputs(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx
     let next = take("sequences.save");
     assert_eq!(next.params["args"]["revision"], 2);
     let seq = &next.params["args"]["sequence"];
+    assert_eq!(subject(seq, &first).unwrap()["name"], "雨夜");
     assert_eq!(subject(seq, &first).unwrap()["director"]["prompt"], "夕阳入海");
     assert_eq!(subject(seq, &other).unwrap()["director"]["prompt"], "");
     project["sequences"][0] = seq.clone();

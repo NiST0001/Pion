@@ -252,7 +252,12 @@ fn tex_delimiters(source: &str) -> Option<String> {
     Some(result)
 }
 
+#[cfg(test)]
 fn parse(source: &str) -> Vec<Block> {
+    parse_body(source, None)
+}
+
+fn parse_body(source: &str, images: Option<&mut super::reply_images::Images>) -> Vec<Block> {
     let normalized = tex_delimiters(source);
     let source = normalized.as_deref().unwrap_or(source);
     let Ok(parsed) = parse_markdown(source, PIPELINE.clone()) else {
@@ -272,13 +277,16 @@ fn parse(source: &str) -> Vec<Block> {
     }
     let mut definitions = Definitions { links: HashMap::new(), source };
     for node in &nodes { collect(node, &mut definitions); }
+    if let Some(images) = images {
+        for node in &nodes { images.collect(node, &definitions.links); }
+    }
     nodes.into_iter().filter_map(|node| block(node, &definitions)).collect()
 }
 
 // Tool text is literal, including Markdown punctuation, links and line breaks.
 // Use the same leaves for layout, reveal, selection and keyword search.
-fn body_blocks(source: &str, group: Option<&Group>) -> Vec<Block> {
-    let mut blocks = parse(source);
+fn body_blocks(source: &str, group: Option<&Group>, images: Option<&mut super::reply_images::Images>) -> Vec<Block> {
+    let mut blocks = parse_body(source, images);
     if let Some(group) = group {
         use pion_raytrace_lab::ui_material::{UI_BLUE_SRGB, UI_ORANGE_SRGB};
         let mut line = |slot, label: &str, text: &str, color| {
@@ -302,6 +310,7 @@ pub(super) struct RevealProgress(Vec<(LeafKey, usize)>);
 
 #[derive(Default)]
 pub(super) struct OwnedBlocks {
+    pub(super) images: super::reply_images::Images,
     source: Option<SharedString>,
     group: Option<Rc<Group>>,
     blocks: Vec<Block>,
@@ -330,7 +339,8 @@ impl OwnedBlocks {
         let append = self.source.as_ref().filter(|old| source.starts_with(old.as_ref())).map(|old| old.len());
         let mut previous = std::mem::take(&mut self.leaves);
         self.group = group.cloned();
-        self.blocks = body_blocks(source, self.group.as_deref());
+        self.images = Default::default();
+        self.blocks = body_blocks(source, self.group.as_deref(), Some(&mut self.images));
         visit_text(&self.blocks, &mut |key, text| {
             let reveal = match previous.remove(&key) {
                 Some((old, state, _)) if old == *text || (append.is_some() && text.starts_with(old.as_ref())) => state,
@@ -553,7 +563,7 @@ struct Paint<'a> {
 }
 
 pub(super) fn visit_display_text(source: &str, group: Option<&Group>, mut visit: impl FnMut(&str)) {
-    visit_text(&body_blocks(source, group), &mut |_, text| visit(text));
+    visit_text(&body_blocks(source, group, None), &mut |_, text| visit(text));
 }
 
 fn visit_text(blocks: &[Block], visit: &mut impl FnMut(LeafKey, &SharedString)) {

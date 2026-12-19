@@ -474,6 +474,7 @@ impl CreationPanel {
                         this.send("redo", json!({}), cx),
                     _ if mods.control || mods.platform || mods.shift && event.keystroke.key != "+" => return,
                     "delete" | "backspace" if !event.is_held => this.remove_node(cx),
+                    "f2" if !event.is_held => this.rename_selected(&keys, window, cx),
                     "f" if !event.is_held => this.focus_nodes(),
                     "0" => this.fit_nodes(), "-" => this.zoom_board(0.8), "=" | "+" => this.zoom_board(1.25),
                     _ => return,

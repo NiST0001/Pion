@@ -27,7 +27,7 @@ it.runIf(hasMediaTools)('音频节点按线序拼接或同起点混音，提取�
   ] })
   async function samples() {
     const output = open.project.assets.at(-1)!
-    expect(output).toMatchObject({ kind: 'audio', id: open.project.nodes!.at(-1)!.assetId, folderId: 'canvas:default' })
+    expect(output).toMatchObject({ kind: 'audio', id: open.project.nodes!.at(-1)!.assetId, folderId: `output:node:${open.project.nodes!.at(-1)!.id}` })
     const pcm = await media('-i', join(dirname(open.entry.file), output.path), '-ar', '8000', '-ac', '1', '-f', 's16le', '-')
     return [pcm.length / 2, pcm.subarray(320, 3200).some(Boolean), pcm.subarray(4800, 7200).some(Boolean)]
   }

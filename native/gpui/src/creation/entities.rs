@@ -381,7 +381,7 @@ impl CreationPanel {
         let links = rows(&entity["links"]);
         let mut destinations = style::actions();
         for (id, name) in assets::folder_titles(&self.data) {
-            if id.starts_with("folder:") { continue; }
+            if id.starts_with("folder:") || id.starts_with("output:") { continue; }
             let target = json!(id);
             let active = links.contains(&target);
             let title = if active { format!("✓ {name}") } else { name };

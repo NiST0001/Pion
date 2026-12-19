@@ -121,7 +121,7 @@ it('Midjourney 参考图进入提示词，多图一次取回、关联同一任�
   const done = await call('confirm', ids)
   const pictures = done.assets.filter(a => a.jobId === job.id)
   expect(pictures).toHaveLength(4)
-  expect(pictures.every(a => a.folderId === 'image' && a.folder === '图像')).toBe(true)
+  expect(pictures.every(a => a.folderId === 'output:image' && a.folder === '图像/输出')).toBe(true)
   expect(done.jobs[0]).toMatchObject({ outputId: pictures[0].id, outputIds: pictures.map(a => a.id), status: 'done' })
   const copy = copyContents(done)
   expect(copy.assets.filter(a => a.jobId === copy.jobs[0].id)).toHaveLength(4)

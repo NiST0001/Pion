@@ -44,7 +44,7 @@ impl CreationPanel {
     }
 
     fn copy_project(&mut self, source: &Value) {
-        for key in ["project", "entry", "entries", "recent", "assetFolders", "assetDirectories", "nodeOutputs", "videoPosition",
+        for key in ["project", "entry", "entries", "recent", "assetFolders", "assetTree", "assetDirectories", "nodeOutputs", "videoPosition",
             "grants", "canUndo", "canRedo", "lastEdit"] {
             if let Some(value) = source.get(key) { self.data[key] = value.clone(); }
         }

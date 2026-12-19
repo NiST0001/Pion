@@ -55,6 +55,27 @@ async function submit(project: CreationProject) {
   return { job, files }
 }
 
+it('即梦的 --prompt 将角色设定与分镜分开，年龄和原图按角色归组', async () => {
+  const project = scene({ director: { prompt: '@〔千早爱音#actor〕 在赛博朋克城市里走路。' } })
+  project.types[0].fields.push({ name: '年龄', kind: 'number' })
+  Object.assign(project.entities[0], { name: '千早爱音', description: '', values: { 年龄: 16 }, coverId: 'base' })
+  const { job, files } = await submit(project)
+  expect(files).toEqual([picture('base')])
+  expect(job.input.prompt.split('\n\n')).toEqual([
+    '【角色】千早爱音\n年龄：16\n主图：参考图 1',
+    expect.stringContaining('千早爱音 在赛博朋克城市里走路。')
+  ])
+})
+
+it('角色的普通音频参考在实际提交时标明音色用途', async () => {
+  const project = scene({ director: { prompt: '@小满说话' } })
+  project.assets.push({ ...project.assets[0], id: 'voice', kind: 'audio', path: 'assets/sample.wav' })
+  project.entities[0].assetIds.push('voice')
+  const { job, files } = await submit(project)
+  expect(files).toEqual([picture('base'), resolve('/fixture/assets/sample.wav')])
+  expect(job.input.prompt).toContain('【角色】小满\n描述：常服\n外观参考：参考图 1；音色参考：参考音频 1')
+})
+
 it('实体的声音和形象沿同一角色绑定到实际上传文件，预演视频占第一个视频编号', async () => {
   const project = scene({ mode: 'animatic', director: { prompt: '@〔旧名#actor/rain〕回头', animaticAssetIds: ['sun'] } })
   const [original] = project.assets
@@ -67,7 +88,7 @@ it('实体的声音和形象沿同一角色绑定到实际上传文件，预演�
   expect(files).toEqual([resolve('/fixture/animatic.mp4'), picture('sun'), picture('rain'),
     resolve('/fixture/assets/motion.mp4'), resolve('/fixture/assets/speech.wav')])
   expect(job.input.prompt).toContain('小满·雨衣回头')
-  expect(job.input.prompt).toContain('音色：低语\n参考：形象：参考图 2；视频：参考视频 2；声音样本：参考音频 1')
+  expect(job.input.prompt).toContain('音色：低语\n外观参考：参考图 2；动态参考：参考视频 2；声音样本：参考音频 1')
 })
 
 it('视频预览按实际服务改写参考标记，保留选角与原件顺序，锁轨后停止提交', async () => {
@@ -107,7 +128,7 @@ it('不同镜头用 ID 指定同名角色的同名变体，提交保留两套造
   project.entities[0].variants[0].description = '红衣'
   const { job, files } = await submit(project)
   expect(job.input.entities).toEqual([other, rain])
-  expect(job.input.prompt).toMatch(/站位：小满·雨衣靠右\n镜头 2 .*小满·雨衣回头\n【角色】小满·雨衣\n描述：绿衣[\s\S]*形象：参考图 1\n【角色】小满·雨衣\n描述：红衣[\s\S]*形象：参考图 2$/)
+  expect(job.input.prompt).toMatch(/^【角色】小满·雨衣\n描述：绿衣\n外观参考：参考图 1\n\n【角色】小满·雨衣\n描述：红衣\n外观参考：参考图 2\n\n[\s\S]*站位：小满·雨衣靠右\n镜头 2 .*小满·雨衣回头/)
   expect(files).toEqual([picture('sun'), picture('rain')])
   delete project.sequences[0].tracks[0].shots![0].entities
   await expect(prepare(project)).rejects.toThrow('重名')

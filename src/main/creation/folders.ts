@@ -1,5 +1,7 @@
 import type { Asset, CreationProject, GenerationJob } from '../../shared/creation'
 
+import { ai, sources } from './lanes'
+
 // Each original has one primary directory; links only add library entries.
 // Managed folders follow the owning object, even for names containing '/' or repeated titles.
 export const defaultCanvas = { id: 'default', name: '画布 1' }
@@ -8,18 +10,9 @@ export const canvasFolder = (id = defaultCanvas.id) => `canvas:${id}`
 const ordinary = (name: string) => `folder:${name}`
 export const primary = (a: Asset) => a.folderId ?? ordinary(a.folder)
 
-export function assetFolders(project: CreationProject) {
-  const folders = new Map([['image', '图像']])
-  for (const video of project.sequences) folders.set(videoFolder(video.id), `视频/${video.name}`)
-  for (const canvas of project.nodeCanvases ?? [defaultCanvas]) folders.set(canvasFolder(canvas.id), `画布/${canvas.name}`)
-  const names = new Set(['', ...(project.libraryFolders ?? [])])
-  for (const a of project.assets) {
-    if (!a.folderId) names.add(a.folder)
-    for (const link of a.links ?? []) if (link.startsWith('folder:')) names.add(link.slice(7))
-  }
-  for (const name of [...names].sort()) folders.set(ordinary(name), name)
-  return folders
-}
+export const imageOutput = 'output:image'
+export const nodeOutput = (id: string) => `output:node:${id}`
+export const clipOutput = (sequence: string, id: string) => `output:video:${encodeURIComponent(sequence)}/${id}`
 
 // Keep display titles intact when translating generated names and imported packages to disk.
 export function diskName(name: string) {
@@ -32,23 +25,64 @@ export function diskKey(name: string) {
   return process.platform === 'win32' || process.platform === 'darwin' ? name.normalize().toLowerCase() : name
 }
 
-// One mapping for disk writes, project edits and the library breadcrumb.
-export function assetDirectories(project: CreationProject) {
-  const paths = new Map<string, string>()
+// Only leaves are destinations; the library and disk use the same parent tree.
+export function assetLayout(project: CreationProject) {
+  const folders = new Map<string, string>(), directories = new Map<string, string>()
+  const tree: { id: string; parent: string; name: string; group: boolean; destination?: string }[] = []
   const used = new Set<string>()
-  const component = (name: string) => diskName(name.replace(/[\\/<>:"|?*\x00-\x1f]/g, '_').trim().replace(/^\.{1,2}$/, '_') || '_')
-  for (const [id, title] of assetFolders(project)) {
-    const base = id === 'image' ? 'assets/图像'
-      : id.startsWith('video:') ? 'assets/视频/' + component(title.slice('视频/'.length))
-      : id.startsWith('canvas:') ? 'assets/画布/' + component(title.slice('画布/'.length))
-      : title ? 'assets/文件夹/' + component(title) : 'assets'
+  function add(parent: string, id: string, name: string, title?: string, destination?: string) {
+    const component = diskName(name.replace(/[\\/<>:"|?*\x00-\x1f]/g, '_').trim().replace(/^\.{1,2}$/, '_') || '_')
+    const base = (directories.get(parent) ?? 'assets') + '/' + component
     let path = base
-    for (let n = 2; used.has(diskKey(path)); n++) path = `${base} (${n})`
+    for (let n = 2; used.has(diskKey(path)); n++) path = base + ' (' + n + ')'
     used.add(diskKey(path))
-    paths.set(id, path)
+    directories.set(id, path)
+    if (title !== undefined) folders.set(id, title)
+    tree.push({ id, parent, name: path.slice(path.lastIndexOf('/') + 1), group: title === undefined, destination })
   }
-  return paths
+  function module(parent: string, key: string, name: string, title: string) {
+    const group = 'group:' + key
+    add(parent, group, name, undefined, key)
+    add(group, key, '素材', title + '/素材')
+    if (key === 'image') add(group, imageOutput, '输出', '图像/输出')
+    else add(group, 'outputs:' + key, '输出')
+  }
+  module('', 'image', '图像', '图像')
+  if (project.sequences.length) add('', 'video:', '视频')
+  for (const video of project.sequences) {
+    const key = videoFolder(video.id), title = '视频/' + video.name
+    module('video:', key, video.name, title)
+    for (const clip of sources(video).filter(ai)) {
+      add('outputs:' + key, clipOutput(video.id, clip.id), clip.name, title + '/输出/' + clip.name)
+    }
+  }
+  const canvases = project.nodeCanvases ?? [defaultCanvas]
+  if (canvases.length) add('', 'canvas:', '画布')
+  for (const canvas of canvases) module('canvas:', canvasFolder(canvas.id), canvas.name, '画布/' + canvas.name)
+  const names = new Map(canvases.map(c => [c.id, c.name]))
+  const counts = new Map<string, number>()
+  for (const node of project.nodes ?? []) {
+    const canvas = node.canvasId ?? defaultCanvas.id
+    const index = (counts.get(canvas) ?? 0) + 1
+    counts.set(canvas, index)
+    const name = node.name || String(index).padStart(2, '0') + '  ' + ({ image: '图像', video: '视频', audio: '音频' })[node.kind]
+    add('outputs:' + canvasFolder(canvas), nodeOutput(node.id), name, '画布/' + names.get(canvas) + '/输出/' + name)
+  }
+  const ordinaryNames = new Set(project.libraryFolders)
+  for (const a of project.assets) {
+    if (!a.folderId && a.folder) ordinaryNames.add(a.folder)
+    for (const link of a.links ?? []) if (link.startsWith('folder:') && link !== 'folder:') ordinaryNames.add(link.slice(7))
+  }
+  if (ordinaryNames.size) add('', 'folders', '文件夹')
+  for (const name of [...ordinaryNames].sort()) add('folders', ordinary(name), name, name)
+  folders.set('folder:', '')
+  directories.set('folder:', 'assets')
+  tree.push({ id: 'folder:', parent: '', name: '根目录', group: false })
+  return { folders, directories, tree }
 }
+
+export const assetFolders = (project: CreationProject) => assetLayout(project).folders
+export const assetDirectories = (project: CreationProject) => assetLayout(project).directories
 
 export function createAssetFolder(project: CreationProject, name: string) {
   name = name.trim()
@@ -114,24 +148,26 @@ export function reconcileFolders(project: CreationProject) {
   })
 }
 
-export function resultFolder(project: CreationProject, job: GenerationJob) {
-  if (job.nodeId) {
-    const node = project.nodes?.find(n => n.id === job.nodeId)
-    return job.canvasId || node ? canvasFolder(job.canvasId ?? node?.canvasId) : undefined
-  }
-  if (job.input.sequenceId) return videoFolder(job.input.sequenceId)
-  return job.input.kind === 'image' ? 'image' : undefined
+export function resultFolder(job: GenerationJob) {
+  if (job.nodeId) return nodeOutput(job.nodeId)
+  if (job.input.sequenceId && job.input.trackId) return clipOutput(job.input.sequenceId, job.input.trackId)
+  return job.input.kind === 'image' ? imageOutput : undefined
 }
 
 export function codexPath(project: CreationProject, job: GenerationJob) {
-  const dir = assetDirectories(project).get(resultFolder(project, job) ?? '') ?? 'assets'
+  const dir = assetDirectories(project).get(resultFolder(job) ?? '') ?? 'assets'
   return `${dir}/${job.id}.png`
 }
 
 // A single-asset transfer carries no source canvas or unrelated video into the destination.
-export function transferFolders(asset: Asset, videos: Map<string, { id: string }>) {
+export function transferFolders(asset: Asset, videos: Map<string, { id: string }>, child: (parent: string, id: string) => string) {
   const remap = (key: string) => {
-    if (key.startsWith('canvas:')) return
+    if (key.startsWith('canvas:') || key.startsWith('output:node:')) return
+    if (key.startsWith('output:video:')) {
+      const slash = key.indexOf('/')
+      const target = videos.get(decodeURIComponent(key.slice('output:video:'.length, slash)))
+      return target && clipOutput(target.id, child(target.id, key.slice(slash + 1)))
+    }
     if (!key.startsWith('video:')) return key
     const target = videos.get(key.slice(6))
     return target && videoFolder(target.id)

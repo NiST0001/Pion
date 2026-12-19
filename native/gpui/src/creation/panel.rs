@@ -396,6 +396,10 @@ impl CreationPanel {
             let open = self.form["projectTools"] == true;
             bar = bar.child(self.action("creation-tools", if open { "工程工具 ▾" } else { "工程工具 ›" }, window, cx,
                 move |this, _| this.form["projectTools"] = json!(!open)).aria_expanded(open));
+            if self.page == Assets {
+                bar = bar.child(self.path_button(Choose::Import, window, cx));
+                if !self.form["assetGroup"].is_string() { bar = self.import_target(bar, cx); }
+            }
             body = body.child(bar).children(motion::drawer("project-tools", open.then_some((0, tools)), p, window, cx));
         } else { body = body.child(tools); }
         let content = match if has_project { self.page } else { Home } {

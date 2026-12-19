@@ -55,7 +55,12 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
                 p.enabled = true;
                 p.settings = json!({"installed":true,"enabled":true});
                 p.page = CreationPage::Assets;
-                p.data = json!({"assetFolders":[{"id":"image","name":"图像"},{"id":"video:a","name":"视频/海"}],
+                p.data = json!({"assetFolders":[{"id":"image","name":"图像/素材"},{"id":"video:a","name":"视频/海/素材"}],
+                    "assetTree":[{"id":"group:image","name":"图像","parent":"","group":true,"destination":"image"},
+                        {"id":"video:","name":"视频","parent":"","group":true},
+                        {"id":"group:video:a","name":"海","parent":"video:","group":true,"destination":"video:a"},
+                        {"id":"video:a","name":"素材","parent":"group:video:a","group":false},
+                        {"id":"outputs:video:a","name":"输出","parent":"group:video:a","group":true}],
                     "project":{"id":"p","name":"海","revision":3,"assets":[
                     {"id":"sky","name":"天空.png","kind":"image","path":"assets/a.png"},
                     {"id":"sea","name":"旧显示名","kind":"image","path":"assets/海浪.01.png"},
@@ -348,6 +353,7 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
             cx.notify();
         });
         draw(cx);
+        let first_folder = cx.global::<Faces>().folders.borrow()[0].center();
         let video = cx.global::<Faces>().folders.borrow()[1].center();
         panel.update(cx, |p, _| {
             p.data["project"]["assets"][0]["links"] = json!(["video:a"]);
@@ -357,7 +363,13 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         draw(cx);
         assert_eq!(panel.read(cx).form["assetGroup"], "video:");
         let project_folder = cx.global::<Faces>().folders.borrow()[0].center();
+        assert_eq!(project_folder, first_folder, "切换分类后保持路径条与首张目录卡位置");
         click(MouseButton::Left, project_folder, cx);
+        draw(cx);
+        assert_eq!(panel.read(cx).form["assetGroup"], "group:video:a");
+        let shared = cx.global::<Faces>().folders.borrow()[0].center();
+        assert_eq!(shared, first_folder);
+        click(MouseButton::Left, shared, cx);
         draw(cx);
         assert_eq!(panel.read(cx).asset_folder().as_deref(), Some("video:a"));
         assert_eq!(panel.read(cx).page_assets().map(|(i, _)| i).collect::<Vec<_>>(), [0, 2]);

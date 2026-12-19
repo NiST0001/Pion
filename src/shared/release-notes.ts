@@ -8,6 +8,14 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    version: '0.2.11',
+    changes: [
+      '助手回复中的本机图片可在对话内预览，支持播放 GIF 和动态 WebP。',
+      '创作工作台按模块分开存放素材和输出，视频和节点的生成结果按片段名或节点名归档。',
+      '时间线支持给片段命名并按名称循环定位。任务记录可按片段名、提示词、模型、服务或任务编号搜索。'
+    ]
+  },
+  {
     version: '0.2.10',
     changes: [
       '长期智能体可设置近期对话轮数和 Token 预算，默认 32 轮、128,000 Token。主会话改用近期对话，完整历史仍可浏览。',

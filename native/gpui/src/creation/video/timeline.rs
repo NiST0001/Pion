@@ -110,6 +110,21 @@ impl LaneViewport {
 }
 
 // Round once to GPUI pixels, using the same frame scale for all lane geometry.
+#[test]
+fn clip_titles_prefer_the_cut_over_the_source_file() {
+    let lane = json!({"kind":"video"});
+    let asset = json!({"name":"原片.mp4"});
+    assert_eq!(clip_name(&json!({"name":"桥上"}), Some(&asset), &lane), "桥上");
+    assert_eq!(clip_name(&json!({"name":"  "}), Some(&asset), &lane), "原片.mp4");
+    assert_eq!(clip_name(&json!({"kind":"aiAudio","name":"独白"}), Some(&asset), &lane), "独白");
+}
+
+fn clip_name<'a>(block: &'a Value, asset: Option<&'a Value>, lane: &'a Value) -> &'a str {
+    let name = label(&block["name"]).trim();
+    if !name.is_empty() { return name; }
+    asset.map(|a| label(&a["name"])).unwrap_or_else(|| track_name(kind(if ai(block) { block } else { lane })))
+}
+
 fn x_at(frame: i64, scale: f64) -> f32 { (frame as f64 * scale) as f32 }
 
 impl layout::Desk {
@@ -289,7 +304,7 @@ impl CreationPanel {
                 });
             edit = edit.child(studio::active(button, self.video.desk.pointer == tool, p, window, cx));
         }
-        for (tool, title) in [(Controls::Tracks, "＋ 轨道"), (Controls::Generate, "＋ 生成片段"), (Controls::Seek, "时间码定位"),
+        for (tool, title) in [(Controls::Tracks, "＋ 轨道"), (Controls::Generate, "＋ 生成片段"), (Controls::Seek, "片段与时间码定位"),
             (Controls::Drag, "拖动选项")] {
             if tool == Controls::Tracks && empty { continue; }
             let open = current == Some(tool);

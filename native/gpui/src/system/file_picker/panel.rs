@@ -1,7 +1,7 @@
 use super::{Mode, Picker, browser::{Action, Browser, GAP, HEIGHT}, views::View};
 use crate::{controls::{RowBand, StatusHint, content_glass::SurfaceLevel, primary_activation},
     glass_window::project_picker::popup_button, p4_models::panel_style as style, theme::NativePalette};
-use gpui::{AnyElement, App, Context, Div, ElementId, Entity, Focusable, FontWeight, Render, Role, SharedString, Window, div, prelude::*, px, rgb, rgba};
+use gpui::{AnyElement, App, Context, Div, ElementId, Entity, Focusable, FontWeight, Render, Role, SharedString, Window, div, prelude::*, px, rgb};
 use gpui_base::{Button, Dialog, DialogBackdrop, DialogPopup, input::InputState};
 use std::path::Path;
 
@@ -14,7 +14,7 @@ pub(crate) fn overlay(picker: Picker, project: Option<&str>, popup: DialogPopup,
     let trap = view.read(cx).trap.clone();
     let popup = popup.h(window.viewport_size().height).child(view)
         .when(!window.is_maximized() && !window.is_fullscreen(), |p| p.children(super::chooser::handles()));
-    let scrim = div().id("file-picker-scrim").size_full().occlude().bg(rgba(0x00000058))
+    let scrim = div().id("file-picker-scrim").size_full().occlude()
         .on_scroll(|_, window, cx| { window.prevent_default(); cx.stop_propagation(); });
     Some(Dialog::new(cx).focus_handle(trap).layer(2, true).close_on_escape(false)
         .close_on_backdrop_press(false).on_ok(|_, _, _| false)

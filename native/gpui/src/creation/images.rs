@@ -226,7 +226,7 @@ impl CreationPanel {
         if image["pickImages"] == true || !ids.is_empty() {
             let items = rows(&project["assets"]).iter().enumerate().filter_map(|(i, a)|
                 (a["kind"] == "image" && (ids.contains(&a["id"])
-                    || image["pickImages"] == true && assets::in_folder(a, assets::IMAGE_FOLDER))).then_some(i)).collect();
+                    || image["pickImages"] == true && (assets::in_folder(a, assets::IMAGE_FOLDER) || assets::in_folder(a, "output:image")))).then_some(i)).collect();
             body = body.child(div().id("image-references").w_full().max_h(px(258.)).smooth_y(window, cx, None)
                 .flex().flex_col().child(self.image_grid(items, None, cx)));
             for id in ids.iter().filter(|id| !rows(&project["assets"]).iter().any(|a| a["id"] == **id && a["kind"] == "image")) {
@@ -431,6 +431,31 @@ pub(super) fn job_page(job: &Value) -> CreationPage {
     else { CreationPage::Images }
 }
 
+fn job_clip_title(project: &Value, job: &Value) -> String {
+    let input = &job["input"];
+    let saved = label(&job["clipName"]).trim();
+    let Some(sequence) = input["sequenceId"].as_str() else { return String::new() };
+    let seq = studio::find(&project["sequences"], sequence);
+    let video = seq.map_or("", |s| label(&s["name"]));
+    let current = seq.and_then(|s| video::generation(s, label(&input["trackId"])))
+        .map_or("", |(_, c)| label(&c["name"]).trim());
+    let name = match (current, saved) {
+        ("", old) => old.to_owned(),
+        (now, old) if !old.is_empty() && now != old => format!("{now}（创建时：{old}）"),
+        (now, _) => now.to_owned(),
+    };
+    if video.is_empty() || name.is_empty() { name } else { format!("{video} / {name}") }
+}
+
+fn history_matches(job: &Value, title: &str, query: &str) -> bool {
+    let input = &job["input"];
+    let remote = &job["remote"];
+    let fields = [title, label(&input["prompt"]), label(&input["model"]), label(&remote["requestedModel"]),
+        label(&input["provider"]), providers::title(label(&input["provider"])), label(&job["id"]),
+        label(&remote["taskId"]), label(&remote["threadId"]), label(&remote["runId"])];
+    query.split_whitespace().all(|word| fields.iter().any(|s| s.to_lowercase().contains(word)))
+}
+
 // A single confirmation batch always addresses one billing channel.
 fn stage(job: &Value) -> &'static str {
     let provider = label(&job["input"]["provider"]);
@@ -599,6 +624,8 @@ impl CreationPanel {
 
     pub(super) fn jobs_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut attachments = self.attachment_controls(window, cx);
+        let search = self.search_input("job-history-search", "搜索片段、提示词、模型或任务编号", window, cx);
+        let query = search.read(cx).value().trim().to_lowercase();
         let project = &self.data["project"];
         let selected = self.form["nodeJob"].as_str().unwrap_or(&self.selected);
         let focus = self.module_jobs().find(|j| j["id"] == selected);
@@ -648,9 +675,22 @@ impl CreationPanel {
                 inbox = inbox.child(section.children(motion::drawer(step, None, p, window, cx)));
                 continue;
             }
-            group.sort_by_key(|j| std::cmp::Reverse(j["createdAt"].as_u64()));
             let mut card = style::settings_surface(p, cx).gap_3()
                 .when(!detail.is_empty(), |d| d.child(studio::caption(detail, p)));
+            if step == "history" && focus.is_none() {
+                let total = group.len();
+                let mut bar = style::actions().child(style::input(&search, p, cx).text_size(type_px(18.)).flex_1().min_w_0());
+                if !query.is_empty() {
+                    group.retain(|job| history_matches(job, &job_clip_title(project, job), &query));
+                    let field = search.clone();
+                    bar = bar.child(studio::caption(&format!("{} / {total}", group.len()), p))
+                        .child(style::action("clear-history-search", "清空", self.enabled, self.wire.scope().epoch, p, window, cx).text_size(type_px(16.))
+                            .on_click(cx.listener(move |_, _, window, cx| field.update(cx, |s, cx| s.set_value("", window, cx)))));
+                }
+                card = card.child(bar);
+                if group.is_empty() { card = card.child(studio::caption("没有匹配的任务记录", p)); }
+            }
+            group.sort_by_key(|j| std::cmp::Reverse(j["createdAt"].as_u64()));
             let batch = !matches!(step, "history" | "legacy") && group.len() > 1;
             let picks = rows(&self.form["jobBatch"][step]);
             let chosen = if batch { confirmation::selection(&group, picks) } else { Vec::new() };
@@ -681,12 +721,14 @@ impl CreationPanel {
                 if let Some(path) = job["outputId"].as_str().and_then(|key| assets.get(key)).and_then(|a| a["thumbnail"].as_str()) {
                     header = header.child(self.thumb(path, 84., 64.));
                 }
+                let clip_title = job_clip_title(project, job);
                 let prompt = label(&input["prompt"]).trim();
                 let service = providers::title(label(&input["provider"]));
                 let running = progress::running(job);
                 let ink = p.colors();
                 let color = if job["status"] == "done" && job["error"].is_null() { ink.muted } else { ink.accent };
                 header = header.child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                    .when(!clip_title.is_empty(), |d| d.child(studio::heading(&clip_title).truncate()))
                     .when(!expanded, |d| d.child(div().text_size(type_px(19.)).truncate()
                         .child(prompt.lines().next().unwrap_or(kind).to_owned())))
                     .child(style::actions()
@@ -721,16 +763,17 @@ impl CreationPanel {
                 let key = label(&input["trackId"]);
                 let target = seq.and_then(|s| video::generation(s, key));
                 let track = target.map(|(_, block)| block);
-                if let Some(sequence) = input["sequenceId"].as_str() {
+                if let Some(sequence) = input["sequenceId"].as_str().filter(|_| clip_title.is_empty()) {
                     let name = seq.and_then(|s| s["name"].as_str()).unwrap_or(sequence);
                     let lane = track.and_then(|t| t["name"].as_str()).unwrap_or_else(|| label(&input["trackId"]));
                     item = item.child(format!("{name} / {lane}"));
-                    if input["kind"] == "video" { item = item.child(creation_hint("每个片段提交一项；切镜与关键帧时刻仅作文字引导。", p)); }
+                }
+                if input["sequenceId"].is_string() && input["kind"] == "video" {
+                    item = item.child(creation_hint("每个片段提交一项；切镜与关键帧时刻仅作文字引导。", p));
                 }
                 if step == "submit" {
-                    let folder = job["canvasId"].as_str().map(|id| format!("canvas:{id}"))
-                        .or_else(|| input["sequenceId"].as_str().map(|id| format!("video:{id}")))
-                        .unwrap_or_else(|| "image".into());
+                    let folder = job["nodeId"].as_str().map(|id| format!("output:node:{id}"))
+                        .unwrap_or_else(|| "output:image".into());
                     let dir = self.data["assetDirectories"][&folder].as_str().unwrap_or("assets");
                     item = item.child(format!("保存到：{} › {} › {}.png",
                         assets::project_directory(&self.data), dir.replace('/', " › "), label(&id)));
@@ -900,6 +943,17 @@ mod tests {
         assert_eq!(panel.original_path(&asset).unwrap(), std::path::Path::new("/工程/海/assets/重连.png"));
         asset["path"] = Value::Null;
         assert!(panel.original_path(&asset).is_none());
+    }
+
+    #[test]
+    fn history_search_matches_renames_and_keeps_the_saved_name_after_removal() {
+        let job = json!({"id":"abc","clipName":"雨夜","input":{"sequenceId":"s","trackId":"c","prompt":"车站","model":"Seedance"},
+            "remote":{"runId":"RUN-123"}});
+        let project = json!({"sequences":[{"id":"s","name":"序章","tracks":[{"id":"lane","generations":[{"id":"c","name":"夜行"}]}]}]});
+        let title = job_clip_title(&project, &job);
+        assert!(history_matches(&job, &title, "序章 夜行 雨夜 车站 seed run-123"));
+        assert!(!history_matches(&job, &title, "海边"));
+        assert_eq!(job_clip_title(&Value::Null, &job), "雨夜");
     }
 
     #[test]

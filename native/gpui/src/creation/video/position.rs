@@ -122,8 +122,7 @@ impl CreationPanel {
         self.video.catalog = None;
         self.video.positions.entry(project.to_owned()).or_default().revision = revision;
         let first_visit = self.video.visit(project, key, &mut self.form, &mut self.scroll);
-        if !self.video.asset.is_empty() && find(&source["assets"], &self.video.asset)
-            .is_none_or(|asset| !assets::in_folder(asset, &self.video.asset_folder())) {
+        if !self.video.asset.is_empty() && !self.page_assets().any(|(_, asset)| id(asset) == self.video.asset) {
             self.video.asset.clear();
         }
         let Some(seq) = next else { return };

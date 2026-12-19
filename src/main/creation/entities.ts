@@ -305,7 +305,7 @@ export function resolveGenerationInput(project: CreationProject, input: Generati
       if (role) roles.push(role)
       media.set(id, roles)
     }
-    if (look.coverId) attach(look.coverId, '主参考图')
+    if (look.coverId) attach(look.coverId, '主图')
     for (const id of look.assetIds) attach(id, '')
     for (const { name, kind } of type.fields) {
       if (!Object.hasOwn(look.values, name)) continue
@@ -316,23 +316,23 @@ export function resolveGenerationInput(project: CreationProject, input: Generati
     }
     const bindings = Array.from(media, ([id, roles]) => {
       const item = asset(assets, id)
-      const role = item.kind === 'audio' ? '声音' : item.kind === 'image' ? '形象' : '视频'
-      return `${roles.join('、') || role}：${material(item)}`
+      const purpose = item.kind === 'audio' ? '音色参考' : item.kind === 'image' ? '外观参考' : '动态参考'
+      return `${roles.join('、') || purpose}：${material(item)}`
     })
     const expand = (text: string) => assetMentions(project, text, item =>
       accepts(item) ? material(item) : local.has(item.id) ? '仅本机预演' : item.name)
     const lines = [`【${type.name}】${look.name}`]
-    if (look.description) lines.push(`描述：${expand(look.description)}`)
-    if (parts.length) lines.push(`属性：${expand(parts.join('；'))}`)
+    if (look.description.trim()) lines.push(`描述：${expand(look.description.trim())}`)
+    if (parts.length) lines.push(parts.map(expand).join('；'))
     if (look.voice && input.kind === 'video') lines.push(`音色：${look.voice}`)
-    if (bindings.length) lines.push(`参考：${bindings.join('；')}`)
+    if (bindings.length) lines.push(bindings.join('；'))
     descriptions.push(lines.join('\n'))
   }
   const voice = input.voice || (voices.size === 1 ? [...voices][0] : undefined)
-  const details = descriptions.join('\n')
+  const details = descriptions.join('\n\n')
   const text = input.mode === 'tts' ? prompt.trim() : prompt
   return {
-    ...input, prompt: details && !text.endsWith(details) ? [text, details].filter(Boolean).join('\n') : text,
+    ...input, prompt: details && !text.startsWith(details) ? [details, text].filter(Boolean).join('\n\n') : text,
     assetIds: [...chosen], ...(refs.size || input.entities ? { entities: [...refs.values()] } : {}),
     ...(voice ? { voice } : {})
   }

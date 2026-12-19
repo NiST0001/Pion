@@ -1,7 +1,15 @@
 use super::{Picker, PickerOutcome, panel};
 use crate::theme::NativePalette;
 use gpui::{AnyElement, App, Bounds, Context, MouseButton, Render, ResizeEdge, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size};
+    WindowBackgroundAppearance, WindowOptions, div, prelude::*, px, rgb, rgba, size};
+
+fn background(palette: NativePalette) -> (WindowBackgroundAppearance, gpui::Rgba) {
+    let panel = palette.colors().panel;
+    match palette {
+        NativePalette::Contrast => (WindowBackgroundAppearance::Opaque, rgb(panel)),
+        NativePalette::DivisionDark => (WindowBackgroundAppearance::Blurred, rgba(panel << 8 | 0xb8)),
+    }
+}
 
 struct Chooser {
     picker: Picker,
@@ -23,6 +31,7 @@ pub(crate) fn present(picker: Picker, project: Option<&str>, palette: NativePale
             extent.height = extent.height.min(available.height * 0.90);
         }
         let options = WindowOptions {
+            window_background: background(palette).0,
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display_id, extent, cx))),
             display_id, window_min_size: Some(size(px(540.), px(380.))), is_resizable: true,
             app_id: Some("dev.pion.native".into()), ..Default::default()
@@ -68,10 +77,20 @@ impl Render for Chooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.palette.colors();
         let popup = gpui_base::DialogPopup::new().relative().flex().flex_col().overflow_hidden()
-            .w(window.viewport_size().width).bg(rgb(colors.panel)).text_color(rgb(colors.text)).text_size(px(17.));
+            .w(window.viewport_size().width).bg(background(self.palette).1).text_color(rgb(colors.text)).text_size(px(17.));
         let body = panel::overlay(self.picker.clone(), self.project.as_deref(), popup, self.palette, window, cx);
-        div().relative().size_full().bg(rgb(colors.panel)).children(body)
+        div().relative().size_full().children(body)
     }
+}
+
+#[test]
+fn chooser_blurs_only_the_translucent_palette() {
+    let (mode, tint) = background(NativePalette::DivisionDark);
+    assert_eq!(mode, WindowBackgroundAppearance::Blurred);
+    assert!(tint.a > 0. && tint.a < 1.);
+    let (mode, tint) = background(NativePalette::Contrast);
+    assert_eq!(mode, WindowBackgroundAppearance::Opaque);
+    assert_eq!(tint.a, 1.);
 }
 
 pub(super) fn handles() -> impl Iterator<Item = gpui::Div> {

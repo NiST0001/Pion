@@ -37,7 +37,8 @@ impl CreationPanel {
             Choose::File(key) => (format!("choose-{key}"), "选择文件…", Mode::File, field(key)),
             Choose::Directory(key) => (format!("choose-{key}"), "选择目录…", Mode::Directory, field(key)),
         };
-        let enabled = self.ready() && cx.has_global::<WindowPicker>();
+        let group = matches!(choice, Choose::Import) && self.page == CreationPage::Assets && self.form["assetGroup"].is_string();
+        let enabled = !group && self.ready() && cx.has_global::<WindowPicker>();
         let button = if option.is_some() {
             self.floating_action(id, title, enabled, option, window, cx)
         } else {

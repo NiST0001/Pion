@@ -35,7 +35,7 @@ const call = async (op: string, args: Record<string, unknown>, origin = 'window'
 }
 const persisted = () => new CreationProjects(profile).open(open.project.id)
 const saveImage = async (_view: OpenProject, job: { id: string; pendingPng?: string }) => {
-  const path = join(work, job.pendingPng ?? `assets/图像/${job.id}.png`)
+  const path = join(work, job.pendingPng ?? `assets/图像/输出/${job.id}.png`)
   await writeFile(path, 'fixture')
   return path
 }
@@ -73,7 +73,7 @@ it('图像页单次生成直接提交，保留原件、任务与结果，不写�
   expect(project.revision).toBe(args.revision + 2)
   expect(project.jobs).toMatchObject([{ status: 'done', origin: 'window', input: {
     prompt: expect.stringContaining('白羽'), assetIds: ['ref'], size: '1024x1024', quality: 'high' } }])
-  expect(project.assets.at(-1)).toMatchObject({ id: project.jobs[0].outputId, folderId: 'image' })
+  expect(project.assets.at(-1)).toMatchObject({ id: project.jobs[0].outputId, folderId: 'output:image' })
   await expect(submit()).rejects.toThrow('版本')
   expect(codex).toHaveBeenCalledTimes(1)
 
@@ -118,7 +118,7 @@ it('本地固定实体、请求参数和原件；批量确认逐项收口，重�
   expect(codex.mock.calls[0][1].input.prompt).toContain('银色')
   expect(result.jobs[0]).toMatchObject({ status: 'failed', error: '额度不足' })
   expect(result.jobs[1]).toMatchObject({ status: 'done', outputId: result.assets[1].id })
-  expect(result.assets[1]).toMatchObject({ path: `assets/图像/${second}.png`, jobId: second, width: 120, height: 80, folderId: 'image' })
+  expect(result.assets[1]).toMatchObject({ path: `assets/图像/输出/${second}.png`, jobId: second, width: 120, height: 80, folderId: 'output:image' })
   const cancelled = await call('cancel', { ids: [first, second, third] })
   expect(cancelled.jobs.map(job => job.id)).toEqual([first, second])
   open = await projects.undo(open.entry.id, cancelled.revision)
@@ -395,7 +395,7 @@ it('本地预演只做一次，一条多镜轨使用一个请求；原任务查�
   expect(result.jobs).toHaveLength(1)
   expect(result.jobs[0]).toMatchObject({ status: 'done', outputId: result.assets[1].id,
     remote: { delivery: 'manual', ready: 'true', runId: draft.id } })
-  expect(result.assets[1]).toMatchObject({ kind: 'video', jobId: draft.id, folderId: 'video:s', folder: '视频/雨' })
+  expect(result.assets[1]).toMatchObject({ kind: 'video', jobId: draft.id, folderId: 'output:video:s/t', folder: '视频/雨/输出/第一轨' })
   expect(await readFile(join(work, result.assets[1].path), 'utf8')).toBe('manual export')
   await expect(call('attach', attach)).rejects.toThrow()
   expect(visual).toHaveBeenCalledTimes(2)

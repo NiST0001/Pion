@@ -45,6 +45,7 @@ use snapshot::{MergeRowIndex, MergeRowKey, TranscriptRows, activity_identity, sp
 use glass_frame::clipped_surface;
 
 mod native_markdown_blocks;
+mod reply_images;
 mod native_markdown_reveal;
 mod native_chat_selection;
 pub(crate) mod history_rail;

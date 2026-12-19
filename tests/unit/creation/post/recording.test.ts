@@ -42,7 +42,7 @@ local('一次合成音源按分数帧率限时、按短片采样率保存，原�
     recordTake({ entry, project }, take, () => {}, lavfi))
   expect(lavfi).toHaveBeenCalledExactlyOnceWith(44100)
   const [asset] = recorded.project.assets
-  expect(asset).toMatchObject({ kind: 'audio', audioStreams: 1, path: expect.stringMatching(/^assets\/视频\/样片\/.+\.wav$/) })
+  expect(asset).toMatchObject({ kind: 'audio', audioStreams: 1, path: expect.stringMatching(/^assets\/视频\/样片\/素材\/.+\.wav$/) })
   expect(asset.duration).toBeCloseTo(7 * 1001 / 30000, 4)
   expect(Math.max(...asset.waveform!)).toBeCloseTo(0.125)
   const file = join(dirname(entry.file), asset.path)
@@ -61,7 +61,7 @@ local('一次合成音源按分数帧率限时、按短片采样率保存，原�
 
 local('音源提前结束时移除残片，保留原工程', async () => {
   await expect(recordTake(open, { ...take, duration: 60 }, () => {}, lavfi)).rejects.toThrow('时长')
-  expect(await readdir(join(dirname(open.entry.file), 'assets/视频/样片'))).toEqual([])
+  expect(await readdir(join(dirname(open.entry.file), 'assets/视频/样片/素材'))).toEqual([])
   expect(open).toEqual(await projects.open(open.entry.id))
 })
 

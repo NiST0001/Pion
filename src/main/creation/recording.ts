@@ -69,7 +69,7 @@ export async function recordTake({ entry, project }: OpenProject, args: Record<s
     if (!media.waveform?.length) throw new Error('录音波形读取失败，请检查本机 FFmpeg 和 ffprobe')
     if (!media.duration || secondsToFrames(sequence, media.duration) !== duration) throw new Error('录音时长与选区不符')
     const name = `录音 · ${sequence.name} · 第 ${start} 帧`, trackId = randomUUID()
-    project.assets.push({ ...media, id, path, name: `${id}.wav`, tags: [], folder: `视频/${sequence.name}`, folderId, updatedAt: Date.now() })
+    project.assets.push({ ...media, id, path, name: `${id}.wav`, tags: [], folder: `视频/${sequence.name}/素材`, folderId, updatedAt: Date.now() })
     applyTimelineEdit(project, 'timeline.edit', { sequenceId: sequence.id, edits: [
       { op: 'track.add', args: { id: trackId, kind: 'audio', name } },
       { op: 'clip.add', args: { trackId, assetId: id, start, duration } }

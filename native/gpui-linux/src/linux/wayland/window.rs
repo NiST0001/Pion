@@ -28,6 +28,7 @@ use wayland_protocols::{
     wp::fractional_scale::v1::client::wp_fractional_scale_v1,
     xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1,
 };
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
@@ -108,6 +109,7 @@ pub struct WaylandWindowState {
     pub surface: wl_surface::WlSurface,
     app_id: Option<String>,
     appearance: WindowAppearance,
+    background_effect: Option<ExtBackgroundEffectSurfaceV1>,
     blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
     viewport: Option<wp_viewport::WpViewport>,
     outputs: HashMap<ObjectId, Output>,
@@ -610,6 +612,7 @@ impl WaylandWindowState {
             children: FxHashMap::default(),
             surface,
             app_id: options.app_id,
+            background_effect: None,
             blur: None,
             viewport,
             globals,
@@ -864,7 +867,9 @@ impl Drop for WaylandWindow {
 
         state.renderer.take();
 
-        // Destroy blur first, this has no dependencies.
+        if let Some(effect) = &state.background_effect {
+            effect.destroy();
+        }
         if let Some(blur) = &state.blur {
             blur.release();
         }
@@ -2437,7 +2442,21 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
         state.surface.set_opaque_region(None);
     }
 
-    if let Some(ref blur_manager) = state.globals.blur_manager {
+    if let Some(manager) = &state.globals.background_effects {
+        if state.background_appearance == WindowBackgroundAppearance::Blurred {
+            if state.background_effect.is_none() {
+                let effect = manager.get_background_effect(&state.surface, &state.globals.qh, ());
+                // Surface-local full coverage, including future resizes. NULL disables blur.
+                let full = state.globals.compositor.create_region(&state.globals.qh, ());
+                full.add(0, 0, i32::MAX, i32::MAX);
+                effect.set_blur_region(Some(&full));
+                full.destroy();
+                state.background_effect = Some(effect);
+            }
+        } else if let Some(effect) = state.background_effect.take() {
+            effect.destroy();
+        }
+    } else if let Some(ref blur_manager) = state.globals.blur_manager {
         if state.background_appearance == WindowBackgroundAppearance::Blurred {
             if state.blur.is_none() {
                 let blur = blur_manager.create(&state.surface, &state.globals.qh, ());

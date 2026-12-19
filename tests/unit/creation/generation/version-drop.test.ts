@@ -22,7 +22,7 @@ function fixture(): CreationProject {
   applyTimelineEdit(project, 'sequences.save', { sequence: { id: 's', fps: 30, tracks: [
     { id: 'story', kind: 'aiVideo', start: 37, duration: 120, versions: ['silent'], selectedId: 'take' },
     { id: 'cut', kind: 'video', clips: [{ id: 'pre', assetId: 'silent', start: 4, duration: 10, offset: 2 }] },
-    { id: 'tts', kind: 'aiAudio', start: 70, duration: 60, resultTiming: { offset: 12, speed: 2 }, selectedId: 'voice' },
+    { id: 'tts', name: '车站广播', kind: 'aiAudio', start: 70, duration: 60, resultTiming: { offset: 12, speed: 2 }, selectedId: 'voice' },
     { id: 'mix', kind: 'audio', solo: true, clips: [] }
   ] } })
   edit(project, cmd('track.resize', 'story', { duration: 90, head: true }),
@@ -73,7 +73,7 @@ it('已解绑的人工剪辑留在原处；音频可落在第零帧，保留目�
   expect(tracks.slice(1, 3)).toEqual(detached)
   expect(tracks[3].clips[1].link).toBeUndefined()
   expect(tracks[4]).toMatchObject({ selectedId: 'voice', versions: ['voice'], muted: true, start: 70 })
-  expect(tracks[5]).toMatchObject({ solo: true, clips: [{ assetId: 'voice', start: 0, duration: 60, offset: 12, speed: 2 }] })
+  expect(tracks[5]).toMatchObject({ solo: true, clips: [{ name: '车站广播', assetId: 'voice', start: 0, duration: 60, offset: 12, speed: 2 }] })
 })
 
 it('锁定来源、任一关联原声或目标，拖到错轨或非法帧时整批保留原状', () => {
