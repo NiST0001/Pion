@@ -356,7 +356,7 @@ impl CreationPanel {
                 let role = if look.get("coverId").unwrap_or(&entity["coverId"]) == &asset["id"] {
                     "主参考图"
                 } else { "参考图预览" };
-                div().child(self.linked(self.image_preview(asset, self.original_path(asset).as_deref(), role, Some(292.)).id("entity-cover-preview"), links::asset_link(asset), cx))
+                div().child(self.linked(self.asset_source(self.image_preview(asset, self.original_path(asset).as_deref(), role, Some(292.)).id("entity-cover-preview"), asset, cx), links::asset_link(asset), cx))
             }
             None => div().w_full().h(px(232.)).flex().flex_col().items_center().justify_center().gap_3()
                 .child(studio::pixel_mark(false, p, 4))

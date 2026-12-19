@@ -142,7 +142,9 @@ it('重新打开工程沿即梦原编号自动取回苹果，图像目录只入�
     .mockResolvedValueOnce({ status: 'submitted', remote: { ...remote, ready: 'true' } })
     .mockImplementationOnce(async (view, job) => ({ status: 'submitted', remote, file: await saveImage(view, job) }))
   const image = { provider: 'jimeng-novel', model: 'fixture', kind: 'image', prompt: '苹果', assetIds: [] }
-  await send('generate.confirm', { ...target(a), image })
+  const submitted = await send<OpenProject & { notice?: string }>('generate.confirm', { ...target(a), image })
+  expect(submitted.notice).toBeUndefined()
+  expect(submitted.project.jobs[0].status).toBe('submitted')
   await restart()
   const delivered = deferred<void>()
   committed.mockImplementationOnce(() => delivered.resolve())
@@ -225,7 +227,11 @@ it('删除工程素材原件和所有链接，保留外部文件、独立副本�
   const [asset] = imported.project.assets
   const ids = [asset.id]
   const linked = await send<OpenProject>('assets.update', { ...target(imported.project), ids, link: 'image' })
-  const copy = await send<OpenProject>('assets.copy', { ...target(linked.project), ids, folderId: 'image' })
+  const both = await send<OpenProject>('assets.update', { ...target(linked.project), ids, link: 'canvas:default' })
+  const unlinked = await send<OpenProject>('assets.update', { ...target(both.project), ids, unlink: 'image' })
+  expect(unlinked.project.assets).toEqual([{ ...asset, links: ['canvas:default'] }])
+  expect(await readFile(join(dirname(imported.entry.file), asset.path))).toEqual(bytes)
+  const copy = await send<OpenProject>('assets.copy', { ...target(unlinked.project), ids, folderId: 'image' })
   const entity = await send<OpenProject>('entities.save', { ...target(copy.project),
     entity: { name: '远景', typeId: 'prop', coverId: asset.id } })
   const file = join(dirname(imported.entry.file), asset.path)
@@ -247,12 +253,70 @@ it('删除工程素材原件和所有链接，保留外部文件、独立副本�
   expect(redone.project.assets.map(a => a.id)).toEqual([copy.project.assets[1].id])
 })
 
+it('复制文件夹保留空子目录，原件独立且内部链接跟随副本', async () => {
+  const { root, a, send } = await fixture()
+  const source = join(root, '海.png')
+  await writeFile(source, makeStaticPng())
+  let project = a
+  const edit = async (op: string, args: Record<string, unknown>) => {
+    project = (await send<OpenProject>(op, { ...target(project), ...args })).project
+  }
+  await edit('assets.createFolder', { name: '景' })
+  const parent = 'folder:景'
+  for (const name of ['图', '空']) await edit('assets.createFolder', { name, parent })
+  await edit('assets.import', { paths: [source], folderId: 'folder:图' })
+  await edit('assets.update', { ids: [project.assets[0].id], link: parent })
+  await edit('assets.copy', { sourceFolder: parent, folderId: 'folder:' })
+  const [original, copy] = project.assets
+  expect(copy.path).toBe('assets/景 (2)/图/海.png')
+  expect(copy.id).not.toBe(original.id)
+  expect(copy.links).toEqual(['folder:景 (2)'])
+  expect(project.folderLocations?.some(f => f.name === '空' && f.parent === 'folder:景 (2)')).toBe(true)
+  await expect(edit('assets.copy', { sourceFolder: parent, folderId: 'folder:图' })).rejects.toThrow('目标目录')
+})
+
+it('自建目录移动和改名沿真实父级，快捷入口只跳转，递归删除只处理子树原件', async () => {
+  const { root, a, send } = await fixture()
+  type View = OpenProject & { createdFolder: string; assetTree: { id: string; parent: string; shortcut?: boolean }[] }
+  let view = await send<View>('assets.createFolder', { ...target(a), name: '风景' })
+  const parent = view.createdFolder
+  const step = async (op: string, args: Record<string, unknown>) => {
+    view = await send<View>(op, { ...target(view.project), ...args })
+  }
+  expect(view.assetTree.some(t => t.id === 'folder:' || t.id === 'folders')).toBe(false)
+  await step('assets.createFolder', { parent, name: '海' })
+  const id = view.createdFolder
+  const source = join(root, '海.png')
+  await writeFile(source, makeStaticPng())
+  await step('assets.import', { paths: [source], folderId: id })
+  expect(view.project.assets[0].path).toBe('assets/风景/海/海.png')
+  await step('folders.edit', { id: parent, action: 'rename', name: '自然' })
+  expect(view.project.assets[0].path).toBe('assets/自然/海/海.png')
+  await step('folders.edit', { id: parent, action: 'move', parent: 'image' })
+  expect(view.project.assets[0].path).toBe('assets/图像/素材/自然/海/海.png')
+  await expect(step('folders.edit', { id: parent, action: 'move', parent: id })).rejects.toThrow('目标目录')
+  for (let i = 0; i < 2; i++) await step('folders.edit', { id, action: 'link', parent: 'folder:' })
+  expect(view.assetTree.filter(t => t.shortcut)).toMatchObject([{ id, parent: '' }])
+  await step('folders.edit', { id, action: 'unlink', parent: 'folder:' })
+  expect(view.assetTree.some(t => t.shortcut)).toBe(false)
+  await step('assets.import', { paths: [source] })
+  const [inside, outside] = view.project.assets
+  await step('assets.update', { ids: [outside.id], link: id })
+  await step('assets.update', { ids: [inside.id], link: 'image' })
+  await step('folders.edit', { id, action: 'link', parent: 'folder:' })
+  await step('folders.delete', { id: parent })
+  expect(view.project.assets).toEqual([outside])
+  expect(view.assetTree.some(t => t.id === id || t.id === parent)).toBe(false)
+  await expect(readdir(join(dirname(view.entry.file), 'assets/图像/素材/自然'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readFile(join(dirname(view.entry.file), outside.path))).toEqual(makeStaticPng())
+})
+
 it('素材库保留空文件夹，撤销、重做、打包后仍可按目录导入', async () => {
   const { root, a, open, restart, send, progress } = await fixture()
   const name = '远景', folder = { id: `folder:${name}`, name }
   type Library = OpenProject & { assetFolders: typeof folder[] }
   const created = await send<Library>('assets.createFolder', { ...target(a), name: ` ${name} ` })
-  const directory = (p: Library) => readdir(join(dirname(p.entry.file), 'assets/文件夹', name))
+  const directory = (p: Library) => readdir(join(dirname(p.entry.file), 'assets', name))
   expect(await directory(created)).toEqual([])
   expect(created.assetFolders).toContainEqual(folder)
   expect(created.project.assets).toEqual([])
@@ -283,7 +347,7 @@ it('素材库保留空文件夹，撤销、重做、打包后仍可按目录导�
   expect(moved.project.assets[0]).toMatchObject({ folder: name, links: ['folder:'] })
   const copy = await send<Library>('assets.copy', { ...target(moved.project), ids, folderId: 'image' })
   const duplicate = copy.project.assets[2]
-  expect(source.path).toBe('assets/文件夹/远景/山.png')
+  expect(source.path).toBe('assets/远景/山.png')
   const shifted = await send<Library>('assets.move', { ...target(copy.project), ids, folderId: 'image' })
   const read = (path: string) => readFile(join(dirname(shifted.entry.file), path))
   const movedPath = 'assets/图像/素材/山 (2).png'
@@ -558,6 +622,17 @@ it('节点连线将上游产物交给下一次预览，重做和固定素材保�
   expect(restored.project.assets.at(-1)).toMatchObject({ id: output, folderId: 'output:node:art', folder: '画布/远景/输出/03  图像' })
   expect(restored.nodeOutputs.art).toBe(output)
   expect(await readOutput(restored)).toEqual(makeStaticPng())
+  await expect(send('nodes.edit', { ...target(moved.project), edits: [{ op: 'remove', id: 'movie' }] })).rejects.toThrow('待取回')
+  const retired = await send<View>('nodes.edit', { ...target(restored.project), edits: [{ op: 'remove', id: 'art' }] })
+  expect(retired.project.jobs).toHaveLength(0)
+  expect(retired.project.assets.at(-1)?.path).toBe(restored.project.assets.at(-1)?.path)
+  expect(await readOutput(retired)).toEqual(makeStaticPng())
+  const back = await send<View>('undo', target(retired.project))
+  expect(back.nodeOutputs.art).toBe(output)
+  const deleted = await send<View>('history.delete', { ...target(back.project), id: back.project.jobs[0].id, assetId: output })
+  expect(deleted.project.jobs).toEqual([])
+  expect(deleted.project.assets.some(a => a.id === output)).toBe(false)
+  await expect(readOutput(back)).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
 it('切换工程时按会话与智能体分别授权，关闭模块并重启后保留设置、工程和授权，撤回即时生效', async () => {
@@ -653,6 +728,11 @@ it('窗口、会话与智能体共用修订和撤销栈，变体草案仅经窗�
   expect(done.jobs).toMatchObject([{ status: 'done', outputId: done.assets[0].id }])
   expect(runCodex).toHaveBeenCalledOnce()
   expect(committed.mock.calls).toEqual([[target(edited)], [target(current)], [target(draft)]])
+  const cleared = await send<OpenProject>('history.delete', { ...target(done), id: done.jobs[0].id })
+  expect(cleared.project.jobs).toEqual([])
+  expect(cleared.project.assets[0].id).toBe(done.assets[0].id)
+  expect(cleared.project.assets[0].jobId).toBeUndefined()
+  expect(await readFile(join(dirname(cleared.entry.file), cleared.project.assets[0].path))).toEqual(makeStaticPng())
 })
 
 it('发送实体需要两端授权，复制变体原件并更新跨工程首页，解包恢复内容且授权留在原工程', async () => {

@@ -104,9 +104,9 @@ it('Windows 保留显示名称并处理磁盘设备名、结尾句点和大小�
   const { project: doc } = project()
   doc.libraryFolders = ['CON', 'Clip.', 'clip_', '海报']
   const dirs = assetDirectories(doc)
-  expect(dirs.get('folder:CON')).toBe('assets/文件夹/_CON')
-  expect(dirs.get('folder:Clip.')).toBe('assets/文件夹/Clip_')
-  expect(dirs.get('folder:clip_')).toBe('assets/文件夹/clip_ (2)')
+  expect(dirs.get('folder:CON')).toBe('assets/_CON')
+  expect(dirs.get('folder:Clip.')).toBe('assets/Clip_')
+  expect(dirs.get('folder:clip_')).toBe('assets/clip_ (2)')
   const used = new Set<string>()
   expect(availableName('AUX.png', used)).toBe('_AUX.png')
   expect(availableName('_aux.png', used)).toBe('_aux (2).png')

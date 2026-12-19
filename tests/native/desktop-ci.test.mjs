@@ -13,7 +13,33 @@ const workflow = parse(source)
 const job = workflow.jobs.installer
 const steps = job.steps
 const action = name => steps.find(step => step.uses?.startsWith(`actions/${name}@`))
-const targets = job.strategy.matrix.include
+const rows = job.strategy.matrix.include
+const targets = rows.filter(row => row.edition !== 'lite')
+
+test('cache compiled dependencies after pinning Rust and before fetching locked inputs', () => {
+  for (const { steps } of [job, workflow.jobs.linux]) {
+    const index = steps.findIndex(step => step.uses?.startsWith('Swatinem/rust-cache@'))
+    assert.match(steps[index - 1].run, /rustup toolchain install/)
+    assert.match(steps[index + 1].run, /cargo fetch --locked/)
+    assert.equal(steps[index].with.workspaces, 'native/gpui')
+    assert.match(steps[index].with.key, /matrix.target.*matrix.edition.*rust-toolchain.toml/)
+  }
+})
+
+test('each Mac architecture builds the two edition pairs concurrently; Windows builds both in order', () => {
+  assert.equal(rows.length, 5)
+  for (const arch of ['arm64', 'x64']) {
+    const pair = rows.filter(row => row.platform === 'darwin' && row.arch === arch)
+    assert.deepEqual(pair.map(row => [row.edition, row.bundled]), [['lite', 'agent'], ['creation', 'full']])
+    for (const row of pair) {
+      assert.equal(row.target, pair[1].target)
+      assert.equal(row.installer, 'Oneiron-*-' + row.edition + '-macos-' + arch + '.dmg')
+    }
+  }
+  assert.equal(steps.find(step => step.name === 'Build Lite').if, "matrix.edition != 'creation'")
+  assert.equal(steps.find(step => step.name === 'Build Creation').if, "matrix.edition != 'lite'")
+  assert.equal(rows.find(row => row.platform === 'win32').edition, undefined)
+})
 
 test('desktop installers require manual approval and only upload unsigned media for the native targets', () => {
   assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch'])
@@ -41,7 +67,7 @@ test('desktop installers require manual approval and only upload unsigned media 
   assert.match(commands, /npm run build -- --without-creation.*--output out\/lite.*npm run build\n.*--output out\/desktop --lite out\/lite\/oneiron --installer/s)
   assert.match(commands, /cargo tree .*--target .*rust-licenses\.txt/s)
   const probes = steps.filter(step => step.run?.endsWith('--probe-only'))
-  assert.deepEqual(probes.map(step => step.if), [...Array(2)].flatMap(() => ["runner.os == 'Windows'", "runner.os == 'macOS'"]))
+  assert.deepEqual(probes.map(step => step.if), ["runner.os == 'Windows'", "runner.os == 'Windows'", "runner.os == 'macOS'"])
   for (const probe of probes) {
     const edition = probe.run.includes('lite') ? 'lite' : 'desktop'
     const stage = steps.findIndex(step => step.if === probe.if && step.run?.includes('--output out/' + edition))
@@ -52,15 +78,10 @@ test('desktop installers require manual approval and only upload unsigned media 
   assert.equal(inputs.runtime_run_id.default, '')
   assert.equal(assets.with['run-id'], '${{ inputs.runtime_run_id || github.run_id }}')
   assert.match(commands, /desktop-runtime\/prepare.mjs .*--hindsight /)
-  const [lite, agent, full] = steps.filter(step => step.uses?.startsWith('actions/upload-artifact@'))
-  assert.equal(lite.if, "runner.os == 'macOS'")
-  assert.equal(lite.with.path, 'out/lite/Oneiron-*-lite-macos-*.dmg')
-  assert.equal(agent.with.path, 'out/lite/Oneiron-*-agent-macos-*.dmg')
-  assert.equal(full.with.path, 'out/desktop/Oneiron-*-full-macos-*.dmg')
-  assert.equal(agent.if, "runner.os == 'macOS'")
-  assert.equal(full.if, agent.if)
-  assert.match(commands, /--output out\/lite --edition lite --installer/)
-  assert.match(commands, /--output out\/desktop --edition creation --installer/)
+  const bundled = steps.find(step => step.uses?.startsWith('actions/upload-artifact@'))
+  assert.equal(bundled.if, "runner.os == 'macOS'")
+  assert.equal(bundled.with.path, 'out/desktop/Oneiron-*-${{ matrix.bundled }}-macos-*.dmg')
+  assert.ok(commands.includes('--output out/desktop --edition ${{ matrix.edition }} --installer'))
   const upload = steps.at(-1)
   assert.equal(upload.with.path, 'out/desktop/${{ matrix.installer }}')
   assert.equal(upload.with['if-no-files-found'], 'error')

@@ -115,7 +115,7 @@ impl CreationPanel {
         div().min_w_0().w_full().flex().flex_col().gap_2().child(well).child(info)
     }
 
-    fn image_history(&self, window: &mut Window, cx: &mut Context<Self>) -> (Div, Option<Div>) {
+    fn image_history(&self, window: &mut Window, cx: &mut Context<Self>) -> (Div, Div) {
         let p = self.palette;
         let project = &self.data["project"];
         let assets = rows(&project["assets"]);
@@ -123,15 +123,22 @@ impl CreationPanel {
         history.sort_by_key(|&i| std::cmp::Reverse(assets[i]["updatedAt"].as_u64()));
         let stage = pane(p, cx);
         let header = style::actions().flex_none().justify_between().child(self.image_title(layout::Pane::Preview, window, cx));
-        let Some(index) = image_index(project, &history, &self.selected) else {
+        let pinned = history.iter().copied().find(|&i| assets[i]["id"] == self.form["compareImage"]);
+        let index = image_index(project, &history, &self.selected);
+        let gallery = pane(p, cx)
+            .child(style::actions().flex_none().justify_between()
+                .child(div().flex_1().min_w_0().flex().items_center().gap_3().child(self.image_title(layout::Pane::Gallery, window, cx))
+                    .child(studio::caption(&format!("{} 张 · 最新在前", history.len()), p).truncate()))
+                .child(self.asset_import(window, cx)))
+            .child(scroll("image-history", window, cx).child(self.image_grid(history, index.map(|i| studio::id(&assets[i]).to_owned()), cx)));
+        let Some(index) = index else {
             let well = if let Some(dots) = self.image_generation(cx) {
                 studio::media_well().min_h(px(140.)).flex_grow(1.).child(dots)
             } else { empty_canvas(p) };
-            return (stage.child(header.child(self.asset_import(window, cx)))
-                .child(scroll("image-stage", window, cx).child(self.import_target(well, cx))), None);
+            return (stage.child(header)
+                .child(scroll("image-stage", window, cx).child(self.import_target(well, cx))), gallery);
         };
         let selected = &assets[index];
-        let pinned = history.iter().copied().find(|&i| assets[i]["id"] == self.form["compareImage"]);
         let pin = pinned.is_some();
         let output = selected["id"].clone();
         let compare = self.action("image-compare", if pin { "结束对比" } else { "固定为对照" }, window, cx,
@@ -187,13 +194,7 @@ impl CreationPanel {
         };
         content = content.children(motion::drawer("image-extra", extra, p, window, cx));
         let stage = stage.child(scroll("image-stage", window, cx).child(content));
-        let gallery = pane(p, cx)
-            .child(style::actions().flex_none().justify_between()
-                .child(div().flex_1().min_w_0().flex().items_center().gap_3().child(self.image_title(layout::Pane::Gallery, window, cx))
-                    .child(studio::caption(&format!("{} 张 · 最新在前", history.len()), p).truncate()))
-                .child(self.asset_import(window, cx)))
-            .child(scroll("image-history", window, cx).child(self.image_grid(history, Some(label(&selected["id"]).to_owned()), cx)));
-        (stage, Some(gallery))
+        (stage, gallery)
     }
 
     fn image_destinations(&self, selected: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {

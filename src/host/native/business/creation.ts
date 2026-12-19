@@ -99,7 +99,7 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
   const active = () => { if (retired) throw new Error('创作连接已关闭') }
   const tools: readonly string[] = CREATION_TOOL_OPERATIONS
   const operations = ['settings', 'configure', 'people', 'grants.set', 'create', 'import', 'copy', 'unpack', 'relocate',
-    'forgetRecent', 'deletePreview', 'deleteProject', 'sequences.remove', 'assets.createFolder', 'assets.delete', 'assets.copy', 'assets.move', 'nodes.edit', 'nodes.audio', 'generate.preview', 'generate.confirm', 'generate.cancel', 'generate.attach', 'preview', 'hover', 'playback', 'playback.live', 'recording.take', 'save', ...tools]
+    'forgetRecent', 'deletePreview', 'deleteProject', 'sequences.remove', 'assets.createFolder', 'folders.edit', 'folders.delete', 'assets.delete', 'history.delete', 'assets.copy', 'assets.move', 'nodes.edit', 'nodes.audio', 'generate.preview', 'generate.confirm', 'generate.cancel', 'generate.attach', 'preview', 'hover', 'playback', 'playback.live', 'recording.take', 'save', ...tools]
 
   async function execute({ op, args }: CreationCommand, guard: CreationGuard, actor?: CreationActor, ticket?: number) {
     guard()

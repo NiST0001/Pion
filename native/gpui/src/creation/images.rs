@@ -14,7 +14,7 @@ mod redraft;
 
 pub(super) fn toggle(list: &mut Value, item: &Value) {
     if let Some(items) = list.as_array_mut() {
-        if let Some(i) = items.iter().position(|v| v == item) { items.remove(i); }
+        if items.contains(item) { items.retain(|v| v != item); }
         else { items.push(item.clone()); }
     } else { *list = json!([item]); }
 }
@@ -176,6 +176,7 @@ impl CreationPanel {
         }
         if !open && self.page == CreationPage::Images { self.form["catalogRead"] = Value::Null; }
         self.form["nodeJob"] = Value::Null;
+        self.form["deleteHistory"] = Value::Null;
         self.form["jobsOpen"] = json!(open);
         self.scroll.set_offset(Default::default());
     }
@@ -203,7 +204,10 @@ impl CreationPanel {
         let image = &self.form["image"];
         let project = &self.data["project"];
         let prompt = self.value("image.prompt", cx);
-        let mut references = rows(&image["assetIds"]).to_vec();
+        let mut references = Vec::new();
+        for id in rows(&image["assetIds"]) {
+            if !references.contains(id) { references.push(id.clone()); }
+        }
         if prompt.contains("@【") {
             for a in rows(&project["assets"]) {
                 if mentions::referenced(&prompt, &a["id"]) && !references.contains(&a["id"]) { references.push(a["id"].clone()); }
@@ -474,7 +478,8 @@ fn stage(job: &Value) -> &'static str {
 
 impl CreationPanel {
     pub(super) fn module_jobs(&self) -> impl Iterator<Item = &Value> {
-        rows(&self.data["project"]["jobs"]).iter().filter(|j| job_page(j) == self.page)
+        rows(&self.data["project"]["jobs"]).iter().filter(|j| job_page(j) == self.page
+            && (self.page != CreationPage::Nodes || j["nodeId"] == self.selected))
     }
 
     fn provider_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -598,7 +603,7 @@ impl CreationPanel {
                 line = line.child(div().min_w_0().flex_1().child(confirmation::original_details(asset)));
                 if let Some(a) = current.filter(|a| a["path"] == asset["path"]
                     && (!asset["updatedAt"].is_number() || a["updatedAt"] == asset["updatedAt"])) {
-                    body = body.child(self.linked(line.id(format!("job-ref-{}-{index}", label(&job["id"]))), links::asset_link(a), cx));
+                    body = body.child(self.linked(self.asset_source(line.id(format!("job-ref-{}-{index}", label(&job["id"]))), a, cx), links::asset_link(a), cx));
                     continue;
                 }
                 match current {
@@ -620,6 +625,62 @@ impl CreationPanel {
             } else { body = body.child(format!("实体已移除 · {reference}")); }
         }
         body
+    }
+
+    fn history_grid(&self, jobs: &[&Value], cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let owner = cx.weak_entity();
+        let keys: Vec<_> = jobs.iter().map(|job| studio::id(job).to_owned()).collect();
+        RowBand::squares(keys.len(), 224., 12., move |visible, grid, window, cx| {
+            owner.update(cx, |view, cx| {
+                let project = &view.data["project"];
+                visible.map(|i| {
+                    let Some(job) = studio::find(&project["jobs"], &keys[i]) else { return div().into_any_element() };
+                    let side = grid.bounds(i).size.width.as_f32();
+                    view.history_tile(job, side, window, cx)
+                }).collect()
+            }).unwrap_or_default()
+        })
+    }
+
+    fn history_tile(&self, job: &Value, side: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = self.palette;
+        let project = &self.data["project"];
+        let input = &job["input"];
+        let kind = label(&input["kind"]);
+        let clip = job_clip_title(project, job);
+        let title = if clip.is_empty() { label(&input["prompt"]).trim().lines().next().unwrap_or(media_title(kind)) } else { &clip };
+        let failed = job["status"] == "failed";
+        let status = if failed { "失败" } else if job["remote"]["delivery"] == "manual" { "已关联" } else { "已完成" };
+        let meta = format!("{} · {} · {status}", providers::title(label(&input["provider"])), media_title(kind));
+        let output = job["outputId"].as_str().and_then(|id| studio::find(&project["assets"], id))
+            .or_else(|| rows(&project["assets"]).iter().find(|a| is_job_result(job, a)));
+        let height = (side - 76.).max(1.);
+        let mut preview = studio::media_well().h(px(height));
+        if let Some(path) = output.and_then(|a| a["thumbnail"].as_str()).filter(|s| !s.is_empty()) {
+            preview = preview.child(self.thumb(path, (side - 16.).max(1.), height));
+        } else if kind == "audio" {
+            let samples = output.map_or(&[][..], |a| rows(&a["waveform"]));
+            preview = if samples.is_empty() { preview.child("♪") }
+                else { preview.child(assets::waveform(samples, p.selection_ink(), height * 0.65)) };
+        } else {
+            preview = preview.child(studio::media_mark(kind == "video", p));
+        }
+        let key = job["id"].clone();
+        let id = ElementId::from(format!("history-tile-{key}"));
+        let button = style::selection_card(Button::new(id.clone()).disabled(!self.ready()).cursor_pointer()
+            .focus_visible(|s| s.underline()).accessibility_label(format!("{title} · {meta}")), false, p)
+            .overflow_hidden().p(px(8.)).child(preview)
+            .child(div().w_full().truncate().text_size(type_px(16.)).child(title.to_owned()))
+            .child(studio::caption(&meta, p).w_full().truncate().when(failed, |d| d.text_color(rgb(p.colors().accent))));
+        let button = button.when_some(output, |button, asset| self.asset_source(button, asset, cx));
+        style::selection_feedback(button, id, self.wire.scope().epoch, self.ready(), 15., p, window, cx)
+            .on_click(cx.listener(move |this, event, _, cx| {
+                if !this.ready() || !crate::controls::primary_activation(event) { return; }
+                this.show_jobs(true);
+                this.form["nodeJob"] = key.clone();
+                cx.stop_propagation();
+                cx.notify();
+            })).with_images().into_any_element()
     }
 
     pub(super) fn jobs_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -677,7 +738,9 @@ impl CreationPanel {
             }
             let mut card = style::settings_surface(p, cx).gap_3()
                 .when(!detail.is_empty(), |d| d.child(studio::caption(detail, p)));
-            if step == "history" && focus.is_none() {
+            let history = step == "history" && focus.is_none();
+            let cards = self.form["historyList"] != true;
+            if history {
                 let total = group.len();
                 let mut bar = style::actions().child(style::input(&search, p, cx).text_size(type_px(18.)).flex_1().min_w_0());
                 if !query.is_empty() {
@@ -687,10 +750,22 @@ impl CreationPanel {
                         .child(style::action("clear-history-search", "清空", self.enabled, self.wire.scope().epoch, p, window, cx).text_size(type_px(16.))
                             .on_click(cx.listener(move |_, _, window, cx| field.update(cx, |s, cx| s.set_value("", window, cx)))));
                 }
+                for (list, title) in [(false, "卡片"), (true, "列表")] {
+                    let button = self.action(format!("history-layout-{list}"), title, window, cx, move |this, _| {
+                        this.form["historyList"] = json!(list);
+                        this.form["deleteHistory"] = Value::Null;
+                    });
+                    bar = bar.child(studio::active(button, cards != list, p, window, cx));
+                }
                 card = card.child(bar);
                 if group.is_empty() { card = card.child(studio::caption("没有匹配的任务记录", p)); }
             }
             group.sort_by_key(|j| std::cmp::Reverse(j["createdAt"].as_u64()));
+            if history && cards && !group.is_empty() {
+                card = card.child(self.history_grid(&group, cx));
+                inbox = inbox.child(section.children(motion::drawer(step, Some((1, card)), p, window, cx)));
+                continue;
+            }
             let batch = !matches!(step, "history" | "legacy") && group.len() > 1;
             let picks = rows(&self.form["jobBatch"][step]);
             let chosen = if batch { confirmation::selection(&group, picks) } else { Vec::new() };
@@ -747,6 +822,23 @@ impl CreationPanel {
                     header = header.child(self.action(format!("creation-batch-{step}-{id}"),
                         if selected { "✓ 已选" } else { "选择此项" }, window, cx,
                         move |this, _| toggle(&mut this.form["jobBatch"][step], &key)).selected(selected));
+                }
+                if matches!(job["status"].as_str(), Some("done" | "failed")) {
+                    let args = json!({"id":id, "revision":project["revision"]});
+                    let confirming = self.form["deleteHistory"] == args;
+                    let title = if !confirming { "删除记录…" } else if job["nodeId"].is_string() && job["status"] == "done" {
+                        "确认删除记录及全部输出文件"
+                    } else { "确认删除记录" };
+                    header = header.child(self.action(format!("job-delete-{id}"), title, window, cx, move |this, cx| {
+                        if confirming {
+                            this.form["deleteHistory"] = Value::Null;
+                            this.send("history.delete", args.clone(), cx);
+                        } else { this.form["deleteHistory"] = args.clone(); }
+                    }));
+                    if confirming {
+                        header = header.child(self.action(format!("job-keep-{id}"), "取消", window, cx,
+                            |this, _| this.form["deleteHistory"] = Value::Null));
+                    }
                 }
                 if !expanded {
                     card = card.child(header);
@@ -892,9 +984,26 @@ mod tests {
     }
 
     #[test]
+    fn reference_toggle_never_adds_library_links_or_leaves_duplicates() {
+        let mut data = json!({"assetIds":["a","a"], "links":["image"]});
+        for _ in 0..3 {
+            toggle(&mut data["assetIds"], &json!("a"));
+            assert_eq!(data["assetIds"], json!([]));
+            toggle(&mut data["assetIds"], &json!("a"));
+            assert_eq!(data["assetIds"], json!(["a"]));
+        }
+        assert_eq!(data["links"], json!(["image"]));
+    }
+
+    #[test]
     fn jobs_follow_the_initiating_module() {
         let mut j = json!({"input":{"kind":"image"}});
         assert_eq!(job_page(&j), CreationPage::Images);
+        let mut panel = CreationPanel::new(Default::default());
+        panel.page = CreationPage::Nodes;
+        panel.data = json!({"project":{"jobs":[{"nodeId":"a"},{"nodeId":"b"}]}});
+        panel.selected = "a".into();
+        assert_eq!(panel.module_jobs().collect::<Vec<_>>(), vec![&json!({"nodeId":"a"})]);
         j["nodeId"] = json!("deleted");
         assert_eq!(job_page(&j), CreationPage::Nodes);
         j["input"]["kind"] = json!("video");

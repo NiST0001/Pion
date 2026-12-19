@@ -135,7 +135,7 @@ export interface BackendRecord {
   completionState?: 'completed' | 'aborted' | 'failed' | 'interrupted'
   /** Sticky within a real turn: later model success cannot erase failed tools/interactions. */
   turnInterrupted?: boolean
-  /** Only an owned SDK settle permits automatic local dispatch, after actual receipts close. */
+  /** An owned turn settlement or standalone manual compaction end can release the FIFO after pending work closes. */
   queueAutoReady?: boolean
   /** A low-level agent_end asked Pi to continue via retry/compaction. */
   awaitingRetry?: boolean

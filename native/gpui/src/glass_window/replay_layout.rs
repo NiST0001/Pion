@@ -98,6 +98,7 @@ pub(super) fn single_popup<const N: usize>(patches: [Option<ChatGlassSurface>; N
 #[derive(Clone, Default)]
 pub(super) struct DeferredGlass {
     pub requests: crate::composer_view::RequestGlass,
+    pub parent_menu: Rc<std::cell::Cell<Option<(ChatGlassSurface, GlassPose)>>>,
     pub menu: OverlayGlass,
     pub menu_pose: Rc<std::cell::Cell<GlassPose>>,
     pub tooltip: OverlayGlass,
@@ -107,6 +108,7 @@ pub(super) struct DeferredGlass {
 impl DeferredGlass {
     pub fn clear(&self) {
         self.requests.face.set(None);
+        self.parent_menu.set(None);
         self.menu.set(None);
         self.tooltip.set(None);
         self.closing.set(None);
@@ -120,10 +122,17 @@ impl DeferredGlass {
     pub fn layer(&self, corner: f32, menu: Option<GlassPose>) -> impl IntoElement + use<> {
         let face = if menu.is_some() { self.menu.clone() } else { self.tooltip.clone() };
         let pose = self.menu_pose.clone();
+        let parent = self.parent_menu.clone();
         let stack = self.clone();
         canvas(move |bounds, window, _| {
-            if let Some(material) = menu { pose.set(material); }
-            face.set(crate::chat_view::measure_local_glass(bounds, window, |w, h| corner.min(w.min(h) * 0.5)));
+            let measured = crate::chat_view::measure_local_glass(bounds, window, |w, h| corner.min(w.min(h) * 0.5));
+            // A submenu takes the replay slot, but the parent still needs its own plate and material.
+            if let Some(material) = menu {
+                if measured.is_none() { return; }
+                if let Some(previous) = face.get() { parent.set(Some((previous, pose.get()))); }
+                pose.set(material);
+            }
+            face.set(measured);
         }, move |_, _, window, _| {
             if let Some(bounds) = stack.closing.take() {
                 gpui_wgpu::paint_foreground_glass_barrier(window, bounds, true);
@@ -135,15 +144,17 @@ impl DeferredGlass {
 }
 
 pub(super) fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Option<ChatGlassSurface>; 5],
-    deferred: &DeferredGlass) -> [(Option<ChatGlassSurface>, f32); 9] {
+    deferred: &DeferredGlass) -> [(Option<ChatGlassSurface>, f32); 10] {
     let [project, media, menu, preview, bottom] = popups;
     let mut faces = [(selected, 0.36), (project, 0.62), (media, 0.62), (menu, 0.62), (preview, 0.62), (bottom, 0.62),
-        (deferred.requests.face.get(), 0.56), (deferred.menu.get(), 0.62), (deferred.tooltip.get(), 0.68)];
+        (deferred.requests.face.get(), 0.56), (deferred.parent_menu.get().map(|(face, _)| face), 0.62),
+        (deferred.menu.get(), 0.62), (deferred.tooltip.get(), 0.68)];
     // The renderer takes the last descriptor as replay owner. Z, not packing
     // order, still puts the tooltip above the menu and its raised controls.
     if (deferred.tooltip.get().is_some() || deferred.requests.face.get().is_some()) && let Some(owner) = deferred.owner(popups)
         && let Some(index) = faces[1..].iter().position(|(face, _)| *face == Some(owner)) {
-        faces.swap(index + 1, 8);
+        let last = faces.len() - 1;
+        faces.swap(index + 1, last);
     }
     faces
 }
@@ -370,7 +381,7 @@ mod tests {
                     }).size_full())
             }
         }
-        struct Probe { tip: Entity<Tip>, show: bool, menu: bool, dialog: OverlayGlass }
+        struct Probe { tip: Entity<Tip>, show: bool, menu: bool, sub: bool, dialog: OverlayGlass }
         impl Render for Probe {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let tip = self.tip.read(cx).0.clone();
@@ -380,6 +391,7 @@ mod tests {
                 let show = self.show;
                 let menu = self.menu;
                 let stack = tip.clone();
+                let submenu = tip.clone();
                 let empty = OverlayGlass::default();
                 div().relative().size_full()
                     .child(popup_replay_barrier([&self.dialog, &empty, &empty, &empty, &empty], &tip, bar.clone(), false))
@@ -399,6 +411,9 @@ mod tests {
                         .child(canvas(|_, _, _| (), move |_, _, _, _| {
                             assert!(stack.closing.get().is_none(), "menu closes replay before its label");
                         }).size_full())))))
+                    .when(self.sub, |d| d.child(gpui::deferred(gpui::anchored()
+                        .position(point(px(230.), px(40.))).child(div().relative().w(px(166.)).h(px(76.))
+                        .child(submenu.layer(16., Some(GlassPose::default().context_menu())))))))
             }
         }
         gpui_platform::headless().run(|cx| {
@@ -410,7 +425,7 @@ mod tests {
             let options = WindowOptions { window_bounds: Some(gpui::WindowBounds::Windowed(bounds)), ..Default::default() };
             let win = cx.open_window(options, |_, cx| {
                 let view = cx.new(|_| Tip(tip.clone()));
-                cx.new(|_| Probe { tip: view, show: true, menu: true, dialog: Rc::new(std::cell::Cell::new(Some(dialog))) })
+                cx.new(|_| Probe { tip: view, show: true, menu: true, sub: false, dialog: Rc::new(std::cell::Cell::new(Some(dialog))) })
             }).unwrap();
             AnyWindowHandle::from(win).update(cx, |root, window, cx| {
                 window.draw(cx).clear(cx);
@@ -425,8 +440,17 @@ mod tests {
                 assert_eq!(normal.collect::<Vec<_>>(), [(dialog, 0.62, false), (face, 0.68, false), (menu, 0.62, false)]);
                 assert!(tip.closing.get().is_none());
                 let root = root.downcast::<Probe>().ok().unwrap();
-                root.update(cx, |probe, cx| { probe.show = false; cx.notify(); });
+                root.update(cx, |probe, cx| { probe.sub = true; cx.notify(); });
                 window.draw(cx).clear(cx);
+                let sub = tip.menu.get().unwrap();
+                assert_eq!(sub.surface.width, 166.);
+                assert_eq!(tip.parent_menu.get(), Some((menu, GlassPose::default().context_menu())));
+                let (normal, _) = layout_foreground(&[], 0, foreground_faces(None, overlays, &tip));
+                assert_eq!(normal.collect::<Vec<_>>(), [(dialog, 0.62, false), (menu, 0.62, false),
+                    (face, 0.68, false), (sub, 0.62, false)]);
+                root.update(cx, |probe, cx| { probe.sub = false; probe.show = false; cx.notify(); });
+                window.draw(cx).clear(cx);
+                assert_eq!(tip.parent_menu.get(), None);
                 assert_eq!(tip.tooltip.get(), None);
                 assert_eq!(tip.owner(overlays), Some(menu));
                 assert!(tip.closing.get().is_none());

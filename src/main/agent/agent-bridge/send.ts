@@ -31,6 +31,12 @@ export async function send(bridge: SendPort, message: string, images: ImageConte
     bridge.retryKnownCapabilityApplication(backend)
     return
   }
+  if (backend.compacting) {
+    // Capture before compaction_end can invalidate an asynchronous state read.
+    bridge.assertHistoryAvailable()
+    enqueueCapturedBackend(bridge, backend, null, message, images, onAccepted)
+    return
+  }
   const lease = bridge.reserveDispatch(backend)
   const state = await backend.client.getState().catch(() => null)
   assertPrepared?.()

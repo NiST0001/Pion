@@ -179,6 +179,8 @@ export async function prepareNativeCommandLease(
         controls.delete(work)
         if (pending === work) pending = undefined
         if (bridge.nativeCommandReceipts.get(backend) === lease) bridge.nativeCommandReceipts.delete(backend)
+        if (backend.client === client && bridge.backendStillOwned(backend) && backend.queueAutoReady
+          && backend.localFollowUps?.length) bridge.dispatchNextLocalFollowUp(backend)
       }
       void work.then(release, release)
       return work

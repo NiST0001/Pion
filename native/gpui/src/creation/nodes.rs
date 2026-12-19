@@ -15,6 +15,9 @@ pub(super) use manager::CanvasEdit;
 
 const MEDIA: [(&str, &str); 3] = [("image", "＋ 图像"), ("video", "＋ 视频"), ("audio", "＋ 音频")];
 
+// Reserve room for the prompt and model row while keeping the card accessible on short canvases.
+fn editor_height(height: Pixels) -> Pixels { (height * 0.48).min(px(260.)) }
+
 struct View {
     camera: board::Camera,
     folder: String,

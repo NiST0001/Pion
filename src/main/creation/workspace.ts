@@ -5,7 +5,7 @@ import type { CreationActor, CreationCommand, CreationGuard, GenerationJob, Open
 import { writeAtomicJson } from '../atomic-json-file'
 import { applyAssetEdit, deleteAssets, importRendered, transferAssets, type AssetRename, type ItemProgress } from './assets'
 import { trackSelection } from './assets-track'
-import { assetLayout, createAssetFolder, defaultCanvas, videoFolder } from './folders'
+import { assetLayout, createAssetFolder, defaultCanvas, editFolder, folderBranch, forgetFolders, primary, videoFolder } from './folders'
 import { applyEntityEdit } from './entities'
 import { lanes, owner, subject } from './lanes'
 import { hoverPreview, libraryHome, projectView, sequencePoster } from './library'
@@ -146,7 +146,14 @@ export class CreationWorkspace {
       return present(await projects.edit(id, revision, origin, project => applyAssetEdit({ entry, project }, op, args, progress), guard))
     }
     if (op === 'assets.createFolder' && !actor) {
-      return present(await projects.edit(id, revision, origin, project => createAssetFolder(project, String(args.name ?? '')), guard))
+      let createdFolder = ''
+      const result = await projects.edit(id, revision, origin, project => {
+        createdFolder = createAssetFolder(project, String(args.name ?? ''), args.parent as string | undefined)
+      }, guard)
+      return { ...await present(result), createdFolder }
+    }
+    if (op === 'folders.edit' && !actor) {
+      return present(await projects.edit(id, revision, origin, project => editFolder(project, args), guard))
     }
     if (op === 'sequences.remove' && !actor) {
       const updated = await projects.edit(id, revision, origin, project => {
@@ -190,6 +197,48 @@ export class CreationWorkspace {
         delete grants[id]
         await writeAtomicJson(this.grantsFile, grants)
         return { ...await libraryHome(projects), deletedProject: id, deletion: null }
+      }
+      case 'folders.delete': {
+        if (actor) throw new Error('请在创作窗口删除文件夹')
+        const { branch } = folderBranch(open.project, String(args.id))
+        const ids = open.project.assets.filter(a => branch.has(primary(a))).map(a => a.id)
+        const notice = ids.length ? await deleteAssets(open, ids) : undefined
+        if (!notice) forgetFolders(open.project, branch)
+        return present(await projects.checkpoint(open), notice)
+      }
+      case 'history.delete': {
+        if (actor) throw new Error('请在创作窗口删除历史')
+        const { project } = open
+        const job = project.jobs.find(j => j.id === args.id)
+        const node = project.nodes?.find(n => n.id === (job?.nodeId ?? args.nodeId))
+        if (job ? !['done', 'failed'].includes(job.status) :
+          !node?.audioOutputs?.some(t => t.assetId === args.assetId)) throw new Error('请选择已结束的历史记录')
+        const ids = new Set<string>()
+        if (job?.nodeId) {
+          for (const a of project.assets) {
+            if (a.jobId === job.id || job.outputIds?.includes(a.id) || job.outputId === a.id) ids.add(a.id)
+          }
+        } else if (!job) ids.add(String(args.assetId))
+        const remaining: string[] = []
+        if (job && args.assetId !== undefined) {
+          if (typeof args.assetId !== 'string' || !ids.has(args.assetId)) throw new Error('请重新选择节点结果')
+          for (const key of job.outputIds ?? ids) if (key !== args.assetId && ids.has(key)) remaining.push(key)
+          ids.clear()
+          ids.add(args.assetId)
+        }
+        const files = project.assets.filter(a => ids.has(a.id)).map(a => a.id)
+        const notice = files.length ? await deleteAssets(open, files) : undefined
+        if (node?.assetId && ids.has(node.assetId) && !project.assets.some(a => a.id === node.assetId)) delete node.assetId
+        if (!notice) {
+          if (job && remaining.length) {
+            job.outputIds = remaining
+            job.outputId = remaining[0]
+          } else if (job) {
+            project.jobs = project.jobs.filter(j => j !== job)
+            for (const asset of project.assets) if (asset.jobId === job.id) delete asset.jobId
+          } else if (node) node.audioOutputs = node.audioOutputs?.filter(t => t.assetId !== args.assetId)
+        }
+        return present(await projects.checkpoint(open), notice)
       }
       case 'assets.delete': {
         if (actor) throw new Error('请在创作窗口删除素材')
@@ -252,7 +301,9 @@ export class CreationWorkspace {
         const result = await runGeneration(projects, open, op, args, origin, this.agentDir, guard)
         const job = op === 'generate.confirm' && result.project.jobs.length > open.project.jobs.length ? result.project.jobs.at(-1) : undefined
         const kind = job?.input.kind === 'image' ? '图像' : '视频'
-        const view = await present(result, job && (job.error ?? (job.status === 'done' ? `已生成${kind}并加入素材库` : `已提交${kind}生成，可在「生成任务」查看进度。`)))
+        const notice = job && (job.error ?? (job.status === 'done' ? `已生成${kind}并加入素材库`
+          : job.input.kind === 'image' ? undefined : '已提交视频生成，可在「生成任务」查看进度。'))
+        const view = await present(result, notice)
         return args.image && job?.outputId ? { ...view, imageOutputId: job.outputId } : view
       }
       case 'previews.rebuild': {

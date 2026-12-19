@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { CreationNode, CreationProject, MediaKind, NodeFolder } from '../../shared/creation'
-import { canvasFolder, defaultCanvas, linkAsset } from './folders'
+import { assetLayout, canvasFolder, defaultCanvas, linkAsset, nodeOutput } from './folders'
 
 const canvasOf = (item: Item) => item.canvasId ?? defaultCanvas.id
 
@@ -116,6 +116,7 @@ const defaults: Record<MediaKind, CreationNode['settings']> = {
 export function editNodes(project: CreationProject, edits: unknown) {
   if (!Array.isArray(edits) || !edits.length) throw new Error('请选择节点操作')
   project.nodes ??= []
+  const previous = [...project.nodes]
   const items = new Map<string, Item>([...project.nodes, ...(project.nodeFolders ?? [])].map(item => [item.id, item]))
   for (const edit of edits as Edit[]) {
     const { op, id, kind, x, y } = edit
@@ -187,5 +188,25 @@ export function editNodes(project: CreationProject, edits: unknown) {
         break
       default: throw new Error('请选择节点操作')
     }
+  }
+  const removed = new Set(previous.filter(n => !items.has(n.id)).map(n => n.id))
+  if (!removed.size) return
+  const layout = assetLayout({ ...project, nodes: previous })
+  const retired = new Set<string>()
+  project.jobs = project.jobs.filter(job => {
+    if (!job.nodeId || !removed.has(job.nodeId)) return true
+    if (job.status === 'submitted' || job.status === 'unknown') throw new Error('节点还有待取回或待核对的任务，请完成后再删除')
+    retired.add(job.id)
+    return false
+  })
+  for (const asset of project.assets) if (asset.jobId && retired.has(asset.jobId)) delete asset.jobId
+  const canvases = project.nodeCanvases ?? [defaultCanvas]
+  if (project.retainedOutputs) project.retainedOutputs = project.retainedOutputs.filter(o => canvases.some(c => c.id === o.canvasId))
+  for (const node of previous) {
+    if (!removed.has(node.id) || !canvases.some(c => c.id === canvasOf(node))) continue
+    const id = nodeOutput(node.id)
+    if (!project.assets.some(a => a.folderId === id || a.links?.includes(id))) continue
+    const name = layout.tree.find(t => t.id === id)!.name
+    ;(project.retainedOutputs ??= []).push({ id, name, canvasId: canvasOf(node) })
   }
 }

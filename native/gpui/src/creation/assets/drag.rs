@@ -25,7 +25,7 @@ impl Render for Preview {
         };
         div().flex().flex_col().text_color(rgb(0xffffff)).text_size(type_px(16.))
             .child(div().max_w(px(300.)).truncate().child(format!("{action} · {}", self.0)))
-            .child("Ctrl 复制 · Shift 移动")
+            .child("输入框 @ 引用 · Ctrl 复制 · Shift 移动")
     }
 }
 
@@ -56,11 +56,16 @@ impl CreationPanel {
 
     pub(in crate::creation) fn asset_receiver<E: InteractiveElement>(&self, element: E, cx: &Context<Self>,
         receive: impl Fn(&mut Self, &[String], Option<&str>, gpui::Modifiers, &mut Context<Self>) + 'static) -> E {
+        self.receive_assets(element, cx, move |this, ids, from, window, cx| receive(this, ids, from, window.modifiers(), cx))
+    }
+
+    pub(in crate::creation) fn receive_assets<E: InteractiveElement>(&self, element: E, cx: &Context<Self>,
+        receive: impl Fn(&mut Self, &[String], Option<&str>, &mut Window, &mut Context<Self>) + 'static) -> E {
         element.on_drop(cx.listener(move |this, drag: &Drag, window, cx| {
             cx.stop_propagation();
             let project = &this.data["project"];
             if !this.ready() || project["id"] != drag.project || project["revision"] != drag.revision { return; }
-            if let Some(ids) = drag.ids.get() { receive(this, ids, drag.from.as_deref(), window.modifiers(), cx); }
+            if let Some(ids) = drag.ids.get() { receive(this, ids, drag.from.as_deref(), window, cx); }
         }))
     }
 
@@ -73,7 +78,7 @@ impl CreationPanel {
     }
 }
 
-fn drop_args(project: &Value, ids: &[String], from: Option<&str>, folder: &str, op: &str) -> Option<Value> {
+pub(super) fn drop_args(project: &Value, ids: &[String], from: Option<&str>, folder: &str, op: &str) -> Option<Value> {
     if op == "assets.copy" { return Some(json!({"ids":ids, "folderId":folder})); }
     let selected: BTreeSet<_> = ids.iter().map(String::as_str).collect();
     let ids: Vec<_> = rows(&project["assets"]).iter().filter(|a| selected.contains(studio::id(a)))

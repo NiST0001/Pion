@@ -53,6 +53,35 @@ fn entity_key<'a>(item: &'a Value, siblings: &[Value]) -> &'a str {
     if siblings.iter().any(|v| id(v) != key && id(v).starts_with(short)) { key } else { short }
 }
 
+fn mention_field(key: &str) -> Option<bool> {
+    let cast = key == "image.prompt" || key.starts_with("node:") || key.starts_with("video:[");
+    (cast || key.ends_with(":description") || key.contains(":value:")).then_some(cast)
+}
+
+fn images_only(project: &Value, key: &str) -> bool {
+    key == "image.prompt" || key.strip_prefix("node:").is_some_and(|node|
+        studio::find(&project["nodes"], node).is_some_and(|n| kind(n) == "image"))
+}
+
+fn drop_tokens(project: &Value, ids: &[String], pictures: bool) -> String {
+    let assets = rows(&project["assets"]);
+    let tokens: BTreeMap<_, _> = choices(project, "", pictures, false, None).into_iter()
+        .filter_map(|item| Some((id(&assets[item.cover?]), item.token))).collect();
+    let mut result = String::new();
+    for key in ids {
+        if let Some(token) = tokens.get(key.as_str()) { result.push_str(token); result.push(' '); }
+    }
+    result
+}
+
+#[test]
+fn dropped_assets_use_global_ids_in_drag_order() {
+    let project = json!({"assets":[{"id":"12345678a","name":"海","kind":"image"},{"id":"12345678b","name":"风","kind":"audio"}]});
+    let ids = ["12345678b".to_owned(), "12345678a".to_owned()];
+    assert_eq!(drop_tokens(&project, &ids, false), "@【风#12345678b】 @【海#12345678a】 ");
+    assert_eq!(drop_tokens(&project, &ids, true), "@【海#12345678a】 ");
+}
+
 fn choices(project: &Value, query: &str, images_only: bool, cast: bool, folder: Option<&str>) -> Vec<Choice> {
     let assets = rows(&project["assets"]);
     let query = query.to_lowercase();
@@ -132,9 +161,29 @@ fn references_search_all_folders_and_leave_caret_context_intact() {
 }
 
 impl CreationPanel {
+    pub(super) fn mention_drop(&self, body: Div, key: &str, input: Entity<TextareaState>, cx: &Context<Self>) -> Div {
+        if mention_field(key).is_none() { return body; }
+        let key = key.to_owned();
+        self.receive_assets(body, cx, move |this, ids, _, window, cx| {
+            if this.bodies.get(&key) != Some(&input) { return; }
+            let project = &this.data["project"];
+            let tokens = drop_tokens(project, ids, images_only(project, &key));
+            if tokens.is_empty() { return; }
+            this.mention = None;
+            input.update(cx, |editor, cx| {
+                if editor.marked_text_range(window, cx).is_some() { return; }
+                let text = editor.value();
+                let selection = editor.selected_range();
+                let range = trigger(&text, selection.clone()).map_or(selection, |(range, _)| range);
+                let utf16 = |i| text[..i].encode_utf16().count();
+                window.focus(&editor.focus_handle(cx), cx);
+                editor.replace_text_in_range(Some(utf16(range.start)..utf16(range.end)), &tokens, window, cx);
+            });
+        })
+    }
+
     pub(super) fn watch_mentions(key: &str, input: &Entity<TextareaState>, window: &Window, cx: &mut Context<Self>) {
-        let cast = key == "image.prompt" || key.starts_with("node:") || key.starts_with("video:[");
-        if !cast && !key.ends_with(":description") && !key.contains(":value:") { return; }
+        let Some(cast) = mention_field(key) else { return };
         let host = window.window_handle();
         let key = key.to_owned();
         cx.subscribe(input, move |this, input, event: &InputEvent, cx| {
@@ -144,8 +193,7 @@ impl CreationPanel {
             let previous = this.mention.take();
             if let Some((range, query)) = current {
                 let project = &this.data["project"];
-                let images_only = key == "image.prompt" || key.strip_prefix("node:").is_some_and(|node|
-                    studio::find(&project["nodes"], node).is_some_and(|n| kind(n) == "image"));
+                let images_only = images_only(project, &key);
                 let folder = previous.as_ref().filter(|m| m.input == input && m.range.start == range.start)
                     .map_or_else(|| this.asset_folder(), |m| m.folder.clone());
                 let choices = Rc::new(choices(project, &query, images_only, cast, folder.as_deref()));

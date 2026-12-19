@@ -11,7 +11,7 @@
 | macOS Intel | `Oneiron-<edition>-x86_64-apple-darwin` | 未签名 DMG |
 | Linux x64 | `Oneiron-<edition>-x86_64-unknown-linux-gnu` | Wayland 应用 tar.gz，解压后执行 `./Oneiron/oneiron` |
 
-`edition` 为 `lite`（基础）、`creation`（创作）、`agent`（智能体）或 `full`（创作和智能体）。每种架构只编译两次，先装配 Lite 和 Creation，再分别加入完整智能体依赖得到 Agent 和 Full。macOS 装配命令分别追加 `--edition lite --installer` 或 `--edition creation --installer`，每次使用独立输出目录，保留现有单版本装配入口。
+`edition` 为 `lite`（基础）、`creation`（创作）、`agent`（智能体）或 `full`（创作和智能体）。macOS 和 Linux 每种架构并行编译 Lite 和 Creation，再分别加入智能体运行环境得到 Agent 和 Full。Windows 同一任务依次编译两次并组装统一安装器。GitHub Actions 按目标、配置和工具链缓存 Rust 依赖，首次运行建立缓存。macOS 装配命令分别追加 `--edition lite --installer` 或 `--edition creation --installer`，每次使用独立输出目录，保留现有单版本装配入口。
 
 Windows 本地制作双版本安装包时，先用 `npm run build -- --without-creation` 构建，运行 `node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/lite --edition lite` 暂存基础版，再用 `npm run build -- --with-creation` 构建创作版，运行 `node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --lite out/lite/oneiron --installer`。两次使用同一源码与目标架构。省略 `--lite` 时只装配当前构建。
 

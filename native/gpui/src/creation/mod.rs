@@ -129,7 +129,7 @@ impl CreationPanel {
                 if node {
                     state.set_accessibility(gpui_base::input::InputAccessibility::new(Some(gpui::Role::TextInput))
                         .with_label(Some("节点创作描述".into())));
-                    state.auto_grow(2, 5).placeholder("输入创作描述或台词…")
+                    state.auto_grow(5, 10).placeholder("输入创作描述或台词…")
                 } else { state.auto_grow(5, 8).placeholder("描述主体、环境、光线与构图…") }
             });
             Self::watch_property(key, &input, window, cx);
@@ -140,7 +140,8 @@ impl CreationPanel {
         let body = if node { body.text_size(type_px(17.)) } else { style::raised(body, self.palette, colors.surface, 8., cx) };
         let field = field.clone();
         let links = self.mention_links(&field, cx);
-        body.relative().child(Textarea::new(&field)).children(links)
+        let body = body.relative().child(Textarea::new(&field)).children(links);
+        self.mention_drop(body, key, field, cx)
     }
     #[cfg(feature = "creation")]
     fn body_field(&mut self, key: &str, title: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {

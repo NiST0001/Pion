@@ -8,9 +8,16 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    version: '0.2.12',
+    changes: [
+      '素材库支持复制、剪切、粘贴和全选，可复制文件夹并保留空目录，删除链接与删除原件分开操作。',
+      '压缩期间按 Enter 或 Tab 可将消息加入队列，压缩结束后按顺序发送。',
+      'Linux 文件选择器使用 Wayland 背景效果协议，缺少支持时保留半透明底。'
+    ]
+  },
+  {
     version: '0.2.11',
     changes: [
-      'Linux 文件选择器仅使用 Wayland 背景效果协议，系统缺少支持时保留半透明底。',
       '助手回复中的本机图片可在对话内预览，支持播放 GIF 和动态 WebP。',
       '创作工作台按模块分开存放素材和输出，视频和节点的生成结果按片段名或节点名归档。',
       '时间线支持给片段命名并按名称循环定位。任务记录可按片段名、提示词、模型、服务或任务编号搜索。'

@@ -602,7 +602,7 @@ impl CreationPanel {
             props = props.child(self.clip_effects(c, audio(t), window, cx));
         }
         let source = clip.map(|c| &c["assetId"]).unwrap_or(&t["selectedId"]);
-        if let Some(asset) = source.as_str().and_then(|key| find(&self.data["project"]["assets"], key)) {
+        if kind(t) != "aiVideo" && let Some(asset) = source.as_str().and_then(|key| find(&self.data["project"]["assets"], key)) {
             if let Some(seconds) = asset["duration"].as_f64() {
                 let length = seconds_to_frames(seq, seconds).max(1);
                 props = props.child(hint(&format!("原始时长 {seconds:.3} 秒 · 按视频帧率计 {length} 帧"), self.palette));
@@ -625,12 +625,11 @@ impl CreationPanel {
                 props = props.child(self.stream_choices(c, count, window, cx));
             }
         }
-        let link = if kind(t) == "aiVideo" { Some(id(t)) } else { clip.and_then(|c| c["link"].as_str()) };
-        if let Some(link) = link {
+        if let Some(link) = clip.and_then(|c| c["link"].as_str()) {
             let names = linked_tracks(seq, t, link);
             if !names.is_empty() {
                 let text = if clip.is_some_and(|c| self.generated_sound(c)) { "AI 原声随画面同步，解除关联后可单独剪辑" }
-                    else if ai(t) { "原声跟随该片段的时长和位置" } else { "音画同步剪辑；解除关联将拆开整组" };
+                    else { "音画同步剪辑；解除关联将拆开整组" };
                 props = props.child(hint(&format!("{text}：{names}"), self.palette));
             }
         }

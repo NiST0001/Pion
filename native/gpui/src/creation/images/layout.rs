@@ -1,4 +1,4 @@
-//! The image desk has one outer split and, with a gallery, one nested split.
+//! The image desk has one outer split and one nested split.
 use super::*;
 use crate::{controls::slider::{SliderInput, capture_pointer}, dock_view, workspace_dock::{Axis, Divider, Edge, Rect}};
 use gpui::{Bounds, CursorStyle, MouseButton, MouseDownEvent, Pixels, Point};
@@ -23,7 +23,7 @@ impl Layout {
             shares: [if stacked { 0.40 } else { 0.36 }, 0.68] }
     }
 
-    // Hiding the gallery and relocating a pane both promote the surviving split.
+    // Relocating a pane promotes the surviving split.
     fn without(self, pane: Pane) -> ([Pane; 2], usize) {
         let [a, b, c] = self.order;
         let rest = if pane == a { [b, c] } else if pane == b { [a, c] } else { [a, b] };
@@ -31,16 +31,15 @@ impl Layout {
         (rest, usize::from(pane == solo))
     }
 
-    fn slots(self, axis: Axis, gallery: bool) -> usize {
-        if gallery { 1 + self.axes.into_iter().filter(|&a| a == axis).count() }
-        else { 1 + usize::from(self.axes[self.without(Gallery).1] == axis) }
+    fn slots(self, axis: Axis) -> usize {
+        1 + self.axes.into_iter().filter(|&a| a == axis).count()
     }
 
-    fn height(self, gallery: bool) -> f32 {
-        match self.slots(Axis::Y, gallery) { 1 => 412., 2 => 556., _ => 988. }
+    fn height(self) -> f32 {
+        match self.slots(Axis::Y) { 1 => 412., 2 => 556., _ => 988. }
     }
 
-    fn rearrange(mut self, source: Pane, target: Pane, edge: Edge, gallery: bool) -> Self {
+    fn rearrange(mut self, source: Pane, target: Pane, edge: Edge) -> Self {
         if edge == Edge::Center {
             for p in &mut self.order {
                 if *p == source { *p = target; } else if *p == target { *p = source; }
@@ -49,12 +48,6 @@ impl Layout {
         }
         let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::X } else { Axis::Y };
         let before = matches!(edge, Edge::Left | Edge::Top);
-        if !gallery {
-            let (panes, cut) = self.without(Gallery);
-            if (panes[0] == source) != before { self = self.rearrange(source, target, Edge::Center, false); }
-            if self.axes[cut] != axis { self.axes[cut] = axis; self.shares[cut] = 0.5; }
-            return self;
-        }
         let (rest, surviving) = self.without(source);
         let pair = usize::from(rest[1] == target);
         let [a, b] = if before { [source, target] } else { [target, source] };
@@ -68,7 +61,7 @@ impl Layout {
         Self { order, pair, axes, shares: [outer, 0.5] }
     }
 
-    fn frame(self, gallery: bool, area: [f32; 2]) -> Frame {
+    fn frame(self, area: [f32; 2]) -> Frame {
         let mut frame = Frame::default();
         let mut split = |slot: Rect, index: usize, counts: [f32; 2]| {
             let axis = self.axes[index];
@@ -82,19 +75,12 @@ impl Layout {
             frame.cuts[index] = Some(Cut { divider, span, limits });
             slot.split(axis, ratio)
         };
-        if gallery {
-            let mut counts = [1.; 2];
-            if self.axes[0] == self.axes[1] { counts[self.pair] = 2.; }
-            let outer = split(Rect::UNIT, 0, counts);
-            let pair = split(outer[self.pair], 1, [1.; 2]);
-            let slots = if self.pair == 0 { [pair[0], pair[1], outer[1]] } else { [outer[0], pair[0], pair[1]] };
-            for (pane, rect) in self.order.into_iter().zip(slots) { frame.panes[pane as usize] = Some(rect); }
-        } else {
-            let (panes, index) = self.without(Gallery);
-            for (pane, rect) in panes.into_iter().zip(split(Rect::UNIT, index, [1.; 2])) {
-                frame.panes[pane as usize] = Some(rect);
-            }
-        }
+        let mut counts = [1.; 2];
+        if self.axes[0] == self.axes[1] { counts[self.pair] = 2.; }
+        let outer = split(Rect::UNIT, 0, counts);
+        let pair = split(outer[self.pair], 1, [1.; 2]);
+        let slots = if self.pair == 0 { [pair[0], pair[1], outer[1]] } else { [outer[0], pair[0], pair[1]] };
+        for (pane, rect) in self.order.into_iter().zip(slots) { frame.panes[pane as usize] = Some(rect); }
         frame
     }
 }
@@ -126,14 +112,13 @@ enum Drag {
 pub(in crate::creation) struct Desk {
     layouts: [Layout; 2],
     stacked: bool,
-    gallery: bool,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     drag: Option<Drag>,
 }
 
 impl Default for Desk {
     fn default() -> Self {
-        Self { layouts: [false, true].map(Layout::initial), stacked: false, gallery: false,
+        Self { layouts: [false, true].map(Layout::initial), stacked: false,
             bounds: Default::default(), drag: None }
     }
 }
@@ -160,17 +145,17 @@ impl Desk {
         let local = at - bounds.origin;
         let (x, y) = (local.x / bounds.size.width, local.y / bounds.size.height);
         let layout = self.layouts[self.stacked as usize];
-        let frame = layout.frame(self.gallery, area);
+        let frame = layout.frame(area);
         for target in [Editor, Preview, Gallery] {
             let Some(slot) = frame.panes[target as usize] else { continue };
             let r = slot.inset_to_pane(area);
             if target == source || x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h { continue; }
             let edge = Edge::at((x - r.x) / r.w, (y - r.y) / r.h);
-            let next = layout.rearrange(source, target, edge, self.gallery);
-            let columns = next.slots(Axis::X, self.gallery);
+            let next = layout.rearrange(source, target, edge);
+            let columns = next.slots(Axis::X);
             if next == layout || columns > 1 && (self.stacked || area[0] < columns as f32 * MIN_WIDTH) { return None; }
-            let size = [area[0], area[1].max(next.height(self.gallery))];
-            let result = next.frame(self.gallery, size).panes[source as usize]?;
+            let size = [area[0], area[1].max(next.height())];
+            let result = next.frame(size).panes[source as usize]?;
             return Some((next, result.inset_to_pane(size), edge));
         }
         None
@@ -242,22 +227,20 @@ impl CreationPanel {
         dock_view::place(d.rect).child(dock_view::divider_strip(d).child(bar.flex().items_center().justify_center().child(grip)))
     }
 
-    pub(super) fn image_panels(&mut self, editor: Div, stage: Div, gallery: Option<Div>,
+    pub(super) fn image_panels(&mut self, editor: Div, stage: Div, gallery: Div,
         window: &mut Window, cx: &mut Context<Self>) -> Div {
         let ready = self.ready();
         let desk = &mut self.image_desk;
         let measured = desk.bounds.clone();
         let size = measured.get().size;
         let width = if size.width > px(0.) { size.width.as_f32() } else { window.viewport_size().width.as_f32() - 36. };
-        let full = gallery.is_some();
-        let stacked = width < MIN_WIDTH * desk.layouts[0].slots(Axis::X, full).max(2) as f32;
-        if !ready || desk.stacked != stacked || desk.gallery != full { desk.cancel(); }
+        let stacked = width < MIN_WIDTH * desk.layouts[0].slots(Axis::X).max(2) as f32;
+        if !ready || desk.stacked != stacked { desk.cancel(); }
         desk.stacked = stacked;
-        desk.gallery = full;
         let layout = desk.layouts[stacked as usize];
-        let height = layout.height(full);
+        let height = layout.height();
         let area = [width, size.height.as_f32().max(height)];
-        let frame = layout.frame(full, area);
+        let frame = layout.frame(area);
         let owner = cx.weak_entity();
         let focus = window.use_keyed_state("image-desk-focus", cx, |_, cx| cx.focus_handle()).read(cx).clone();
         let mut surface = div().track_focus(&focus).relative().w_full().min_w_0()
@@ -289,8 +272,8 @@ impl CreationPanel {
                 }
             }));
         // Stable mount order keeps the editor, image cache and scroll views with their pane.
-        for (slot, body) in frame.panes.into_iter().zip([Some(editor), Some(stage), gallery]) {
-            if let (Some(rect), Some(body)) = (slot, body) {
+        for (slot, body) in frame.panes.into_iter().zip([editor, stage, gallery]) {
+            if let Some(rect) = slot {
                 let [[l, r], [t, b]] = rect.seam_insets();
                 surface = surface.child(dock_view::place(rect).child(body.absolute().w_auto()
                     .left(px(l)).right(px(r)).top(px(t)).bottom(px(b)).overflow_hidden()));

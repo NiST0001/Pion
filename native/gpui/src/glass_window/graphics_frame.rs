@@ -190,7 +190,7 @@ impl GraphicsState {
         debug_assert!(renderer.uses_device(frame.context.device.as_ref()));
         if frame.phase == FramePhase::Underlay {
             let glyph_feedback = self.active && !self.closing;
-            let held_title = if glyph_feedback && !self.oneiron { self.topbar.borrow().held_title } else { None };
+            let held_title = if glyph_feedback { self.topbar.borrow().held_title } else { None };
             let sender_glow = if glyph_feedback && !self.composer_hidden { self.chat_frame.borrow().sender_glow } else { None };
             *frame.text_outline = native_text_outline(self.scale, self.preferences.forced_colors, held_title, sender_glow);
             renderer.set_oneiron_ui(self.oneiron)?;
@@ -294,6 +294,9 @@ impl GraphicsState {
                 }
                 if let Some(panel) = deferred.requests.face.get() {
                     poses.push((normalize_patch(panel), deferred.requests.pose.get().request_panel()));
+                }
+                if let Some((panel, pose)) = deferred.parent_menu.get() {
+                    poses.push((normalize_patch(panel), pose));
                 }
                 if let Some(panel) = deferred.menu.get() {
                     poses.push((normalize_patch(panel), deferred.menu_pose.get()));

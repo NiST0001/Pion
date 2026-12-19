@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Asset, CreationProject, GenerationJob } from '../../shared/creation'
 
 import { ai, sources } from './lanes'
@@ -25,10 +26,10 @@ export function diskKey(name: string) {
   return process.platform === 'win32' || process.platform === 'darwin' ? name.normalize().toLowerCase() : name
 }
 
-// Only leaves are destinations; the library and disk use the same parent tree.
+// Shortcuts are navigation entries only; disk paths follow real parents.
 export function assetLayout(project: CreationProject) {
   const folders = new Map<string, string>(), directories = new Map<string, string>()
-  const tree: { id: string; parent: string; name: string; group: boolean; destination?: string }[] = []
+  const tree: { id: string; parent: string; name: string; group: boolean; destination?: string; shortcut?: boolean }[] = []
   const used = new Set<string>()
   function add(parent: string, id: string, name: string, title?: string, destination?: string) {
     const component = diskName(name.replace(/[\\/<>:"|?*\x00-\x1f]/g, '_').trim().replace(/^\.{1,2}$/, '_') || '_')
@@ -60,6 +61,10 @@ export function assetLayout(project: CreationProject) {
   if (canvases.length) add('', 'canvas:', '画布')
   for (const canvas of canvases) module('canvas:', canvasFolder(canvas.id), canvas.name, '画布/' + canvas.name)
   const names = new Map(canvases.map(c => [c.id, c.name]))
+  for (const entry of project.retainedOutputs ?? []) {
+    if (names.has(entry.canvasId)) add('outputs:' + canvasFolder(entry.canvasId), entry.id, entry.name,
+      '画布/' + names.get(entry.canvasId) + '/输出/' + entry.name)
+  }
   const counts = new Map<string, number>()
   for (const node of project.nodes ?? []) {
     const canvas = node.canvasId ?? defaultCanvas.id
@@ -73,23 +78,92 @@ export function assetLayout(project: CreationProject) {
     if (!a.folderId && a.folder) ordinaryNames.add(a.folder)
     for (const link of a.links ?? []) if (link.startsWith('folder:') && link !== 'folder:') ordinaryNames.add(link.slice(7))
   }
-  if (ordinaryNames.size) add('', 'folders', '文件夹')
-  for (const name of [...ordinaryNames].sort()) add('folders', ordinary(name), name, name)
   folders.set('folder:', '')
   directories.set('folder:', 'assets')
-  tree.push({ id: 'folder:', parent: '', name: '根目录', group: false })
+  const locations = new Map(project.folderLocations?.map(f => [f.id, f]))
+  const pending = new Set([...ordinaryNames].sort().map(ordinary))
+  for (const id of locations.keys()) pending.add(id)
+  const attach = (id: string) => {
+    if (!pending.delete(id)) return
+    const location = locations.get(id)
+    const parent = location?.parent ?? 'folder:'
+    if (pending.has(parent)) attach(parent)
+    const root = folders.has(parent) ? parent : 'folder:'
+    const name = location?.name ?? id.slice(7)
+    add(root === 'folder:' ? '' : root, id, name, '')
+    folders.set(id, directories.get(id)!.slice('assets/'.length))
+  }
+  for (const id of pending) attach(id)
+  for (const link of project.folderLinks ?? []) {
+    if (!folders.has(link.id) || !folders.has(link.parent)) continue
+    tree.push({ id: link.id, parent: link.parent === 'folder:' ? '' : link.parent,
+      name: directories.get(link.id)!.split('/').pop()!, group: false, shortcut: true })
+  }
   return { folders, directories, tree }
 }
 
 export const assetFolders = (project: CreationProject) => assetLayout(project).folders
 export const assetDirectories = (project: CreationProject) => assetLayout(project).directories
 
-export function createAssetFolder(project: CreationProject, name: string) {
-  name = name.trim()
-  if (!name) throw new Error('请填写文件夹名称')
-  if ([...assetFolders(project).values()].includes(name)) throw new Error('已有同名素材文件夹')
+function folderName(layout: ReturnType<typeof assetLayout>, parent: string, value: string, except?: string) {
+  const name = value.trim()
+  if (!name || name === '.' || name === '..' || /[\\/<>:"|?*\x00-\x1f]/.test(name)) throw new Error('请填写有效的文件夹名称')
+  const target = layout.directories.get(parent) + '/' + diskName(name)
+  if (!layout.folders.has(parent)) throw new Error('请重新选择目标目录')
+  if ([...layout.directories].some(([id, path]) => id !== except && diskKey(path) === diskKey(target))) throw new Error('已有同名素材文件夹')
+  return name
+}
+
+export function createAssetFolder(project: CreationProject, value: string, parent = 'folder:') {
+  const layout = assetLayout(project)
+  const name = folderName(layout, parent, value)
+  const key = layout.folders.has(ordinary(name)) ? randomUUID() : name
   const folders = project.libraryFolders ??= []
-  folders.push(name)
+  folders.push(key)
+  const id = ordinary(key)
+  if (parent !== 'folder:' || key !== name) {
+    const locations = project.folderLocations ??= []
+    locations.push({ id, parent, name })
+  }
+  return id
+}
+
+export function folderBranch(project: CreationProject, id: string) {
+  const layout = assetLayout(project)
+  const item = layout.tree.find(t => t.id === id && !t.shortcut)
+  if (!item || !id.startsWith('folder:')) throw new Error('请重新选择自建文件夹')
+  const branch = new Set([id])
+  for (const f of layout.tree) if (!f.shortcut && branch.has(f.parent)) branch.add(f.id)
+  return { layout, item, branch }
+}
+
+export function editFolder(project: CreationProject, args: Record<string, unknown>) {
+  const id = String(args.id)
+  const { layout, item, branch } = folderBranch(project, id)
+  const original = item.parent || 'folder:'
+  const parent = args.action === 'rename' ? original : String(args.parent)
+  if (args.action === 'unlink') {
+    project.folderLinks = project.folderLinks?.filter(l => l.id !== id || l.parent !== parent)
+    return
+  }
+  if (!layout.folders.has(parent) || branch.has(parent)) throw new Error('请选择文件夹以外的目标目录')
+  if (args.action === 'link') {
+    const links = project.folderLinks ??= []
+    if (parent !== original && !links.some(l => l.id === id && l.parent === parent)) links.push({ id, parent })
+    return
+  }
+  if (args.action !== 'move' && args.action !== 'rename') throw new Error('请选择文件夹操作')
+  const name = folderName(layout, parent, args.action === 'rename' ? String(args.name ?? '') : item.name, id)
+  project.folderLocations = [...(project.folderLocations ?? []).filter(f => f.id !== id), { id, parent, name }]
+  if (project.folderLinks) project.folderLinks = project.folderLinks.filter(l => l.id !== id || l.parent !== parent)
+}
+
+export function forgetFolders(project: CreationProject, branch: Set<string>) {
+  project.libraryFolders = project.libraryFolders?.filter(name => !branch.has(ordinary(name)))
+  project.folderLocations = project.folderLocations?.filter(f => !branch.has(f.id))
+  project.folderLinks = project.folderLinks?.filter(l => !branch.has(l.id) && !branch.has(l.parent))
+  for (const asset of project.assets) if (asset.links) links(asset, asset.links.filter(key => !branch.has(key)))
+  for (const entity of project.entities) if (entity.links) entity.links = entity.links.filter(key => !branch.has(key))
 }
 
 export function assetDestination(project: CreationProject, id: unknown, name?: unknown) {
@@ -117,7 +191,7 @@ export function linkAsset(asset: Asset, id: string, remove = false) {
 
 export function placeAsset(asset: Asset, { id, path }: { id: string; path: string }) {
   asset.folder = path
-  if (id.startsWith('folder:')) delete asset.folderId
+  if (id === ordinary(path)) delete asset.folderId
   else asset.folderId = id
   if (asset.links) linkAsset(asset, id, true)
 }
@@ -126,6 +200,7 @@ export function placeAsset(asset: Asset, { id, path }: { id: string; path: strin
 // Retire only that directory. Keep the asset and every other destination.
 export function reconcileFolders(project: CreationProject) {
   const folders = assetFolders(project)
+  if (project.folderLinks) project.folderLinks = project.folderLinks.filter(l => folders.has(l.parent) && folders.has(l.id))
   project.entities = project.entities.map(entity => {
     if (!entity.links) return entity
     const links = entity.links.filter(key => folders.has(key))
@@ -139,7 +214,7 @@ export function reconcileFolders(project: CreationProject) {
     const home = primary(asset)
     const id = folders.has(home) ? home : ordinary('')
     const path = folders.get(id)!
-    const kept = asset.links?.filter(key => key !== id && folders.has(key))
+    const kept = asset.links && [...new Set(asset.links.filter(key => key !== id && folders.has(key)))]
     if (id === home && asset.folder === path && kept?.length === asset.links?.length) return asset
     const copy = { ...asset }
     placeAsset(copy, { id, path })

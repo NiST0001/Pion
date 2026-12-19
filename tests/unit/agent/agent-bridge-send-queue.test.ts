@@ -1773,6 +1773,43 @@ describe('AgentBridge send and local queue', () => {
     await h.runStore.flush()
   })
 
+  it('resumes Enter and Tab in order after standalone manual compaction without an agent turn', async () => {
+    const h = await harness()
+    h.backend.queueAutoReady = false
+    h.emit('compaction_start', { reason: 'manual' })
+    const accepted = vi.fn()
+    await h.bridge.send('first', [], () => {}, accepted)
+    await h.bridge.queue('second')
+    expect(accepted).toHaveBeenCalledWith('queued')
+    expect(h.prompt).not.toHaveBeenCalled()
+    h.emit('compaction_end', { reason: 'manual' })
+    await dispatchGap()
+    expect(h.prompt).toHaveBeenCalledExactlyOnceWith('first', [])
+    expect(h.getState).toHaveBeenCalledOnce()
+    h.emit('agent_start')
+    h.emit('agent_settled')
+    await dispatchGap()
+    expect(h.prompt).toHaveBeenNthCalledWith(2, 'second', [])
+    await h.runStore.flush()
+  })
+
+  it('waits for the owning turn after automatic compaction before dispatching Enter', async () => {
+    const h = await harness()
+    await h.bridge.send('original')
+    h.emit('agent_start')
+    h.emit('compaction_start', { reason: 'threshold' })
+    h.getState.mockClear()
+    await h.bridge.send('next')
+    expect(h.getState).not.toHaveBeenCalled()
+    h.emit('compaction_end', { reason: 'threshold' })
+    await dispatchGap()
+    expect(h.prompt).toHaveBeenCalledTimes(1)
+    h.emit('agent_settled')
+    await dispatchGap()
+    expect(h.prompt).toHaveBeenNthCalledWith(2, 'next', [])
+    await h.runStore.flush()
+  })
+
   it('does not let a late queued RPC receipt borrow settlement across an independent compaction generation', async () => {
     const h = await harness()
     const receipt = deferred<Disposition>()

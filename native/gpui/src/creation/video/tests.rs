@@ -23,6 +23,8 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
         full: std::cell::RefCell<Vec<Bounds<Pixels>>>,
         visible: std::cell::RefCell<Vec<Bounds<Pixels>>>,
         generate: Cell<Option<Bounds<Pixels>>>,
+        history: Cell<Option<Bounds<Pixels>>>,
+        section: Cell<Option<Bounds<Pixels>>>,
     }
     impl gpui::Global for Plates {}
     #[derive(Default)]
@@ -36,6 +38,12 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
         cx.set_global(ReviewButtons::default());
         cx.set_global(style::PanelGlass {
             selection: |radius, _| gpui::canvas(move |rect, _, cx| {
+                if radius == 20. && rect.size.width > px(800.) && rect.size.height == px(34.) {
+                    cx.global::<Plates>().section.set(Some(rect));
+                }
+                if radius == 15. && rect.size.width >= px(200.) && rect.size.width == rect.size.height {
+                    cx.global::<Plates>().history.set(Some(rect));
+                }
                 if radius == 20. && rect.size.height == px(40.) && rect.size.width == px(96.) {
                     cx.global::<Plates>().generate.set(Some(rect));
                 }
@@ -182,10 +190,10 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                     }), cx);
                 };
                 let empty = draw(window, cx);
-                let [editor, canvas] = empty[..] else { panic!("{empty:?}") };
+                let [editor, canvas, empty_gallery] = empty[..] else { panic!("{empty:?}") };
                 let prompt = panel.read(cx).bodies["image.prompt"].clone();
                 if width > 800. {
-                    assert!(canvas.left() > editor.right() && canvas.bottom() == editor.bottom(), "{empty:?}");
+                    assert!(canvas.left() > editor.right() && empty_gallery.bottom() == editor.bottom(), "{empty:?}");
                     let position = canvas.center();
                     let paths = gpui::ExternalPaths(["/山.png", "/海.jpg"].into_iter().map(std::path::PathBuf::from).collect());
                     window.dispatch_event(PlatformInput::FileDrop(gpui::FileDropEvent::Entered { position, paths: paths.clone() }), cx);
@@ -195,6 +203,7 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                 } else { assert!(canvas.top() > editor.bottom() && canvas.size.width == editor.size.width, "{empty:?}"); }
                 panel.update(cx, |p, _| p.data["project"]["assets"] = json!([{"kind":"image","name":"海","id":"image","folderId":"image","links":["video:s"]}]));
                 let plates = draw(window, cx);
+                assert_eq!(plates, empty, "首张图入库时保持画廊和预览尺寸");
                 let [editor, stage, gallery] = plates[..] else { panic!("{plates:?}") };
                 assert!(gallery.top() > stage.bottom() && gallery.left() == stage.left(), "{plates:?}");
                 if width > 800. {
@@ -246,6 +255,32 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                 }
                 panel.update(cx, |p, _| p.show_jobs(true));
                 draw(window, cx);
+                if width == 1260. && height == 1100. {
+                    panel.update(cx, |p, _| {
+                        p.data["project"]["jobs"] = json!([{"id":"record","status":"done",
+                            "input":{"kind":"image","prompt":"落日","provider":"codex"}}]);
+                    });
+                    cx.global::<Plates>().section.set(None);
+                    draw(window, cx);
+                    let toggle = cx.global::<Plates>().section.get().unwrap().center();
+                    down(toggle, 1, window, cx);
+                    up(toggle, window, cx);
+                    cx.global::<Plates>().history.set(None);
+                    draw(window, cx);
+                    let pos = cx.global::<Plates>().history.get().unwrap().center();
+                    down(pos, 1, window, cx);
+                    up(pos, window, cx);
+                    assert_eq!(panel.read(cx).form["nodeJob"], "record");
+                    draw(window, cx);
+                    panel.update(cx, |p, _| {
+                        p.show_jobs(true);
+                        p.form["historyList"] = json!(true);
+                    });
+                    cx.global::<Plates>().history.set(None);
+                    draw(window, cx);
+                    assert!(cx.global::<Plates>().history.get().is_none());
+                    panel.update(cx, |p, _| p.data["project"]["jobs"] = Value::Null);
+                }
                 panel.update(cx, |p, _| p.show_jobs(false));
                 assert_eq!(draw(window, cx), [stage, editor, gallery]);
                 assert_eq!(panel.read(cx).bodies["image.prompt"], prompt);

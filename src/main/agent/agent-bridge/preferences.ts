@@ -104,16 +104,9 @@ export async function compactNow(
     } : undefined)
   // A successful compaction changes the branch receipt; ownership stays captured.
   if (guard && !guard.ownsBackend()) throw new Error('Native compact owner retired')
-  const backend = bridge.getActiveBackend()
-  if (
-    backend
-    && !backend.busy
-    && !backend.compacting
-    && backend.queueAutoReady === true
-    && !backend.runCompletionPromise
-    && (backend.localFollowUps?.length ?? 0) > 0
-  ) {
-    bridge.dispatchNextLocalFollowUp(backend)
+  // Native commands release their outer control after this function returns.
+  if (!guard && owner.client === client && owner.localFollowUps?.length) {
+    bridge.dispatchNextLocalFollowUp(owner)
   }
   await bridge.refresh()
   if (guard && !guard.ownsBackend()) throw new Error('Native compact owner retired')

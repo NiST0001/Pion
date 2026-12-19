@@ -37,11 +37,29 @@ jobs:
             platform: darwin
             arch: arm64
             target: aarch64-apple-darwin
+            edition: lite
+            bundled: agent
+            installer: Oneiron-*-lite-macos-arm64.dmg
+          - os: macos-15
+            platform: darwin
+            arch: arm64
+            target: aarch64-apple-darwin
+            edition: creation
+            bundled: full
             installer: Oneiron-*-creation-macos-arm64.dmg
           - os: macos-15-intel
             platform: darwin
             arch: x64
             target: x86_64-apple-darwin
+            edition: lite
+            bundled: agent
+            installer: Oneiron-*-lite-macos-x64.dmg
+          - os: macos-15-intel
+            platform: darwin
+            arch: x64
+            target: x86_64-apple-darwin
+            edition: creation
+            bundled: full
             installer: Oneiron-*-creation-macos-x64.dmg
     runs-on: ${{ matrix.os }}
     env:
@@ -86,11 +104,20 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           (Get-Item $compiler).DirectoryName >> $env:GITHUB_PATH
+      - &toolchain
+        name: Install pinned Rust toolchain
+        working-directory: native/gpui
+        run: rustup toolchain install --no-self-update
+      - &rust-cache
+        name: Reuse compiled Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/gpui
+          cache-bin: false
+          key: ${{ matrix.target || runner.arch }}-${{ matrix.edition || 'paired' }}-${{ hashFiles('native/gpui/rust-toolchain.toml') }}
       - name: Fetch locked inputs with native/gpui/rust-toolchain.toml for the offline build
         working-directory: native/gpui
-        run: |
-          rustup toolchain install --no-self-update
-          cargo fetch --locked --target ${{ matrix.target }}
+        run: cargo fetch --locked --target ${{ matrix.target }}
       - name: Record normal Rust dependencies and their declared licenses for this target
         working-directory: native/gpui
         shell: bash
@@ -98,31 +125,27 @@ jobs:
           set -o pipefail
           cargo tree --locked --offline --target "${{ matrix.target }}" -e normal --prefix none --format '{p}|{l}' |
             sed -E 's/ \(.*\)\|/|/;s/ \(\*\)$//' | LC_ALL=C sort -u > ../../out/desktop-runtime/metadata/rust-licenses.txt
-      - name: Build Lite before replacing the Cargo and Node outputs
+      - name: Build Lite
+        if: matrix.edition != 'creation'
         run: npm run build -- --without-creation
       - name: Stage Windows Lite for the optional installer
         if: runner.os == 'Windows'
         run: node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/lite --edition lite
-      - name: Create Lite and optional Agent DMGs
-        if: runner.os == 'macOS'
-        run: node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/lite --edition lite --installer
       - name: Probe Windows Lite
         if: runner.os == 'Windows'
         shell: cmd
         run: call out\lite\oneiron\oneiron.cmd --probe-only
-      - name: Probe macOS Lite
-        if: runner.os == 'macOS'
-        run: out/lite/image/Oneiron.app/Contents/MacOS/oneiron-launcher --probe-only
-      - name: Build GPUI release and all production Node entries
+      - name: Build Creation
+        if: matrix.edition != 'lite'
         run: npm run build
       # A separate signing workflow can omit --installer and start from
       # out/desktop/{oneiron,Oneiron.iss} or out/desktop/image/Oneiron.app.
       - name: Generate one Windows installer with optional Creation
         if: runner.os == 'Windows'
         run: node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --lite out/lite/oneiron --installer
-      - name: Create Creation and optional Full DMGs
+      - name: Create both DMGs for this build
         if: runner.os == 'macOS'
-        run: node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --edition creation --installer
+        run: node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --edition ${{ matrix.edition }} --installer
       - name: Check all four Windows installer selections in fresh runner directories
         if: runner.os == 'Windows'
         shell: pwsh
@@ -155,27 +178,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Oneiron-lite-${{ matrix.target }}
-          path: out/lite/Oneiron-*-lite-macos-*.dmg
-          if-no-files-found: error
-          compression-level: 0
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS'
-        with:
-          name: Oneiron-agent-${{ matrix.target }}
-          path: out/lite/Oneiron-*-agent-macos-*.dmg
-          if-no-files-found: error
-          compression-level: 0
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS'
-        with:
-          name: Oneiron-full-${{ matrix.target }}
-          path: out/desktop/Oneiron-*-full-macos-*.dmg
+          name: Oneiron-${{ matrix.bundled }}-${{ matrix.target }}
+          path: out/desktop/Oneiron-*-${{ matrix.bundled }}-macos-*.dmg
           if-no-files-found: error
           compression-level: 0
       - uses: actions/upload-artifact@v4
         with:
-          name: Oneiron-${{ runner.os == 'Windows' && 'unsigned' || 'creation' }}-${{ matrix.target }}
+          name: Oneiron-${{ matrix.edition || 'unsigned' }}-${{ matrix.target }}
           path: out/desktop/${{ matrix.installer }}
           if-no-files-found: error
           compression-level: 0
@@ -210,11 +219,12 @@ jobs:
           npm ci --include=dev --include=optional --ignore-scripts --no-audit --no-fund
           node scripts/apply-sdk-patches.mjs
           npm rebuild node-pty --nodedir="$(dirname "$(dirname "$(command -v node)")")"
+      - *toolchain
+      - *rust-cache
       - name: Prepare locked Rust sources and target inventory
         working-directory: native/gpui
         shell: bash
         run: |
-          rustup toolchain install --no-self-update
           cargo fetch --locked --target x86_64-unknown-linux-gnu
           cargo tree --locked --offline --target x86_64-unknown-linux-gnu -e normal --prefix none --format '{p}|{l}' |
             sed -E 's/ \(.*\)\|/|/;s/ \(\*\)$//' | LC_ALL=C sort -u > "$RUNNER_TEMP/target-rust.txt"

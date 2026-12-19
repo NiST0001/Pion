@@ -5,7 +5,7 @@ import { basename, dirname, extname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Asset, Clip, CreationEntity, CreationProject, Director, EntityRef, EntityType, GenerationJob, OpenProject, Sequence, Track } from '../../shared/creation'
 import { assetMentions, entityTokens, mentions } from './entities'
-import { assetDestination, assetDirectories, diskKey, diskName, linkAsset, placeAsset, primary, transferFolders } from './folders'
+import { assetDestination, assetDirectories, createAssetFolder, folderBranch, diskKey, diskName, linkAsset, placeAsset, primary, transferFolders } from './folders'
 import { sources, subject } from './lanes'
 import { trackMarks } from './timeline'
 
@@ -414,6 +414,43 @@ async function renameOriginal({ entry, project }: OpenProject, asset: Asset, nam
   updatePaths(project, new Map([[from, to]]))
 }
 
+async function copyFolder({ project, entry }: OpenProject, source: string, parent: string) {
+  const { layout, branch, item } = folderBranch(project, source)
+  if (branch.has(parent)) throw new Error('请选择文件夹以外的目标目录')
+  const names = new Set([...layout.directories.values()].map(diskKey))
+  let title = item.name
+  for (let n = 2; names.has(diskKey(layout.directories.get(parent) + '/' + title)); n++) title = item.name + ' (' + n + ')'
+  const folders = new Map<string, string>()
+  for (const node of layout.tree) {
+    if (node.shortcut || !branch.has(node.id)) continue
+    const target = node.id === source ? parent : folders.get(node.parent)!
+    folders.set(node.id, createAssetFolder(project, node.id === source ? title : node.name, target))
+  }
+  for (const link of [...(project.folderLinks ?? [])]) {
+    const target = folders.get(link.parent)
+    if (target) project.folderLinks!.push({ parent: target, id: folders.get(link.id) ?? link.id })
+  }
+  const root = dirname(entry.file)
+  const directories = assetDirectories(project)
+  await withCopies(root, async copy => {
+    for (const original of [...project.assets]) {
+      const folder = folders.get(primary(original))
+      let asset = original
+      if (folder) {
+        const path = await copy(join(root, original.path), directories.get(folder))
+        asset = { ...original, id: randomUUID(), previewKey: randomUUID(), path, name: basename(path), updatedAt: Date.now() }
+        delete asset.links
+        placeAsset(asset, assetDestination(project, folder))
+        project.assets.push(asset)
+      }
+      for (const id of original.links ?? []) {
+        const target = folders.get(id)
+        if (target) linkAsset(asset, target)
+      }
+    }
+  })
+}
+
 export async function applyAssetEdit(open: OpenProject, op: string, args: Record<string, unknown>, progress?: ItemProgress,
   pending?: AssetRename[]): Promise<void> {
   const { assets } = open.project
@@ -423,6 +460,7 @@ export async function applyAssetEdit(open: OpenProject, op: string, args: Record
         progress, typeof args.entityKind === 'string' ? args.entityKind : undefined)
       return
     case 'assets.copy': {
+      if (typeof args.sourceFolder === 'string') return copyFolder(open, args.sourceFolder, String(args.folderId))
       const selected = strings(args.ids).map(byId(assets).get)
       const root = dirname(open.entry.file)
       const added = await importAssets(open, selected.map(a => join(root, a.path)), args.folderId as string, progress)
@@ -583,7 +621,8 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
   // collect() allocates the new IDs after selecting the requested dependency graph.
   const project = copyContents(source.project, false)
   function producer(asset: Asset) {
-    if (asset.jobId) asset.jobId = jobs.ref(asset.jobId)
+    if (asset.jobId && jobs.index.has(asset.jobId)) asset.jobId = jobs.ref(asset.jobId)
+    else delete asset.jobId
   }
   const assets = collect(project.assets, producer)
   const types = collect(project.types)

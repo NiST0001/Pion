@@ -16,8 +16,14 @@ impl gpui::Global for Faces {}
 fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
     struct Host(Entity<CreationPanel>, Frame);
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            content_glass::collect(self.0.clone(), self.1.clone(), true)
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let inner = content_glass::collect(self.0.clone(), self.1.clone(), true);
+            if self.0.read(cx).form["testDrop"] != true { return inner.into_any_element(); }
+            self.0.update(cx, |p, cx| {
+                let field = p.body_input("image.prompt", "", window, cx);
+                let outer = p.asset_destination(div().absolute().top(px(8.)).left(px(20.)).w(px(400.)).child(field), "image".into(), cx);
+                div().relative().size_full().child(inner).child(outer).into_any_element()
+            })
         }
     }
     gpui_platform::headless().run(|cx| {
@@ -56,6 +62,7 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
                 p.settings = json!({"installed":true,"enabled":true});
                 p.page = CreationPage::Assets;
                 p.data = json!({"assetFolders":[{"id":"image","name":"图像/素材"},{"id":"video:a","name":"视频/海/素材"}],
+                    "assetDirectories":{"image":"assets/图像/素材","video:a":"assets/视频/海/素材"},
                     "assetTree":[{"id":"group:image","name":"图像","parent":"","group":true,"destination":"image"},
                         {"id":"video:","name":"视频","parent":"","group":true},
                         {"id":"group:video:a","name":"海","parent":"video:","group":true,"destination":"video:a"},
@@ -312,11 +319,15 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         key("enter", cx);
         finish("assets.update", json!({"projectId":"p","revision":4,"tagAction":"rename","tag":"水面","newTag":"海浪","tagColor":"#00AA88"}), json!({}), cx);
         choose(menu(0, cx), -5, cx);
-        type_text("海边", cx);
-        key("enter", cx);
-        finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sky","sea"],"folder":"海边"}), json!({"error":"保存失败"}), cx);
+        win.update(cx, |_, window, cx| {
+            panel.read(cx).fields["creation-transfer"].clone().update(cx, |s, cx| {
+                s.set_value("./assets/视频/海/素材/", window, cx);
+            });
+        }).unwrap();
         draw(cx);
-        assert_eq!(panel.read(cx).value(QUICK, cx), "海边");
+        key("enter", cx);
+        finish("assets.move", json!({"projectId":"p","revision":4,"ids":["sky","sea"],"from":null,"folderId":"video:a"}), json!({}), cx);
+        draw(cx);
         click(MouseButton::Left, point(px(2.), px(2.)), cx);
         assert!(panel.read(cx).asset_menu.is_none());
         for field in ["link", "unlink"] {
@@ -353,6 +364,16 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
             cx.notify();
         });
         draw(cx);
+        menu(0, cx);
+        key("ctrl-c", cx);
+        draw(cx);
+        key("ctrl-v", cx);
+        finish("assets.copy", json!({"projectId":"p","revision":4,"folderId":"folder:","ids":["sky","sea"]}), json!({}), cx);
+        draw(cx);
+        menu(0, cx);
+        key("ctrl-x", cx);
+        assert!(requests.borrow().is_empty());
+        draw(cx);
         let first_folder = cx.global::<Faces>().folders.borrow()[0].center();
         let video = cx.global::<Faces>().folders.borrow()[1].center();
         panel.update(cx, |p, _| {
@@ -372,18 +393,30 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         click(MouseButton::Left, shared, cx);
         draw(cx);
         assert_eq!(panel.read(cx).asset_folder().as_deref(), Some("video:a"));
+        key("ctrl-v", cx);
+        finish("assets.move", json!({"projectId":"p","revision":4,"folderId":"video:a","from":null,"ids":["sky","sea"]}), json!({}), cx);
+        draw(cx);
+        key("ctrl-v", cx);
+        assert!(requests.borrow().is_empty());
         assert_eq!(panel.read(cx).page_assets().map(|(i, _)| i).collect::<Vec<_>>(), [0, 2]);
         assert_eq!(panel.read(cx).asset_grid.measured.unwrap().1, 2);
+        let mut after = panel.read(cx).data["project"].clone();
+        let original = studio::id(&after["assets"][2]).to_owned();
+        panel.update(cx, |p, _| p.form["assetIds"] = json!({"sky":true, (original.clone()):true}));
+        choose(menu(0, cx), -2, cx);
+        after["assets"][0]["links"] = json!([]);
+        finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sky"],"unlink":"video:a"}),
+            json!({"project":after}), cx);
+        assert_eq!(panel.read(cx).selected_assets(), [original]);
         panel.update(cx, |p, cx| {
             p.visit_asset_folder("");
-            p.data["project"]["assets"][0]["links"] = json!([]);
             p.form["assetIds"] = json!({"sky":true,"sea":true});
             cx.notify();
         });
         draw(cx);
-        let start = card(0).center();
-        let end = card(2).center();
-        win.update(cx, |_, window, cx| {
+        let drag_batch = |end, cx: &mut App| {
+            let start = card(0).center();
+            win.update(cx, |_, window, cx| {
             let button = MouseButton::Left;
             window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position:start, click_count:1, ..Default::default() }), cx);
             window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent {
@@ -393,7 +426,16 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
             window.draw(cx).clear(cx);
             window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position:end, ..Default::default() }), cx);
             assert!(!cx.has_active_drag());
-        }).unwrap();
+            }).unwrap();
+        };
+        panel.update(cx, |p, _| p.form["testDrop"] = json!(true));
+        draw(cx);
+        drag_batch(point(px(64.), px(32.)), cx);
+        assert!(requests.borrow().is_empty());
+        assert_eq!(panel.read(cx).value("image.prompt", cx), "@【天空.png#sky】 @【海面.png#sea】 ");
+        panel.update(cx, |p, _| p.form["testDrop"] = Value::Null);
+        draw(cx);
+        drag_batch(card(2).center(), cx);
         finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sky","sea"],"link":"video:a"}), json!({}), cx);
 
         choose(menu(1, cx), -1, cx);
@@ -404,7 +446,8 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
             "id":"p","revision":5,"assets":[],"deletedAssets":[{"id":"sky","name":"天空.png"}],
             "entities":[{"id":"hero","name":"主角","coverId":"sky"}]
         }}), cx);
-        assert!(label(&panel.read(cx).data["missingMedia"]).contains("天空.png"));
+        assert!(panel.read(cx).data.get("missingMedia").is_none());
+        assert_eq!(panel.read(cx).data["project"]["entities"][0]["coverId"], "sky");
         // The hit area extends to the bottom of an empty library, even before any grid rows exist.
         panel.update(cx, |p, _| {
             p.switch_page(CreationPage::Assets, "", None);
@@ -423,6 +466,27 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         }), cx);
         assert!(panel.read(cx).asset_menu.is_none());
         assert_eq!(panel.read(cx).form["assetFolder"], "folder:远景");
+        panel.update(cx, |p, _| {
+            p.data["assetTree"] = json!([{"id":"folder:远景","name":"远景","parent":"","group":false}]);
+            p.visit_asset_folder("");
+        });
+        draw(cx);
+        let at = cx.global::<Faces>().folders.borrow()[0].center();
+        click(MouseButton::Right, at, cx);
+        draw(cx);
+        key("ctrl-c", cx);
+        draw(cx);
+        key("ctrl-v", cx);
+        finish("assets.copy", json!({"projectId":"p","revision":6,"folderId":"folder:","sourceFolder":"folder:远景"}), json!({}), cx);
+        draw(cx);
+        click(MouseButton::Right, at, cx);
+        draw(cx);
+        key("f2", cx);
+        assert_eq!(panel.read(cx).value(QUICK, cx), "远景");
+        type_text("山景", cx);
+        key("enter", cx);
+        finish("folders.edit", json!({"projectId":"p","revision":6,"action":"rename","id":"folder:远景","name":"山景"}), json!({}), cx);
+        assert!(panel.read(cx).asset_menu.is_none());
         use crate::system::file_picker::{LocalFilePicker, Mode, WindowPicker};
         let picker = Rc::new(RefCell::new(LocalFilePicker::default()));
         cx.set_global(WindowPicker(picker.clone()));

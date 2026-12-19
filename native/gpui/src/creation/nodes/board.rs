@@ -242,8 +242,7 @@ impl CreationPanel {
         if self.selected.is_empty() && self.board.group.is_empty() { return; }
         let mut area = self.board.rect.get().size;
         let editing = self.node_list().any(|n| id(n) == self.selected);
-        // Leave the floating editor at least one usable strip below a single card.
-        if editing { area.height -= px(148.); }
+        if editing { area.height -= editor_height(area.height) + px(20.); }
         let selected = self.visible_items().filter(|(_, n)| self.picked(id(n)));
         let camera = Camera::fit(selected.map(|(_, n)| self.board.placement(n, None)), area, 30., ACTUAL_SIZE * 1.65);
         self.board.frame_all = false;
@@ -452,6 +451,13 @@ impl CreationPanel {
                     return;
                 }
                 if !matches!(e.button, MouseButton::Left | MouseButton::Middle) { return; }
+                if e.button == MouseButton::Left {
+                    let at = e.position - this.board.rect.get().origin;
+                    if let Some((node, None)) = this.node_at(at)
+                        && kind(node) != "folder" && history_button(this.board.bounds(node)).is_some_and(|b| b.contains(&at)) {
+                        return;
+                    }
+                }
                 window.focus(&focus, cx);
                 this.press_node(e, cx);
                 cx.stop_propagation();
@@ -567,6 +573,17 @@ impl CreationPanel {
                     .text_color(style::hover_ink(p, p.colors().muted, lift)).child("◢")));
         }
         if folder { return box_; }
+        if let Some(rect) = history_button(b) {
+            let node = key.to_owned();
+            let button = style::action_on(None, format!("history-{key}"), "历史".to_owned(), self.ready(),
+                self.wire.scope().epoch, p, window, cx).w_full().h_full().px_1().text_size(type_px(14.))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_node(&node);
+                    this.open_node_history(window, cx);
+                    cx.stop_propagation();
+                }));
+            box_ = box_.child(div().absolute().left(rect.left() - b.left()).top(rect.top() - b.top()).w(rect.size.width).h(rect.size.height).child(button));
+        }
         for output in [false, true] {
             let pin = port(b, output) - b.origin;
             let id = ElementId::from(format!("node-port-{output}-{key}"));
@@ -581,6 +598,11 @@ impl CreationPanel {
         }
         box_
     }
+}
+
+fn history_button(b: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    (b.size.width >= px(148.) && b.size.height >= px(112.)).then(||
+        Bounds::new(point(b.right() - px(78.), b.top() + px(32.)), size(px(58.), px(30.))))
 }
 
 fn grid(b: Bounds<Pixels>, camera: Camera, p: NativePalette, window: &mut Window) {

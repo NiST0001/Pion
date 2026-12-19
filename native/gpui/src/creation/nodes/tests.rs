@@ -191,7 +191,10 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             assert_eq!(panel.read(cx).selected, "v");
             let editor_bounds = |cx: &App| cx.global::<Faces>().editor.get().unwrap();
             let popup = editor_bounds(cx);
-            assert!(popup.top() > cards[1].bottom() && popup.bottom() <= rect.bottom(), "{popup:?} {cards:?}");
+            assert_eq!(popup.size.width, (rect.size.width - px(20.)).min(px(800.)));
+            assert!(popup.size.height >= editor_height(rect.size.height));
+            let expected_top = |card: Bounds<Pixels>| (card.bottom() + px(10.)).min(rect.bottom() - px(10.) - editor_height(rect.size.height));
+            assert!((popup.top() - expected_top(cards[1])).abs() < px(2.) && popup.bottom() <= rect.bottom(), "{popup:?} {cards:?}");
             assert!((popup.center().x - cards[1].center().x).abs() < px(2.));
             let choices = cx.global::<Faces>().choices.take();
             assert_eq!(choices.len(), 4, "{choices:?}");
@@ -236,7 +239,7 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             assert_eq!(panel.read(cx).selected, "i");
             let editor = panel.read(cx).bodies["node:i"].clone();
             let popup = editor_bounds(cx);
-            assert!(popup.left() >= rect.left() && popup.right() <= rect.right() && popup.top() > cards[0].bottom());
+            assert!(popup.left() >= rect.left() && popup.right() <= rect.right() && (popup.top() - expected_top(cards[0])).abs() < px(2.));
             let input = popup.origin + point(px(34.), px(21.));
             drag(input, input, false, cx);
             win.update(cx, |_, window, cx| assert!(editor.focus_handle(cx).is_focused(window))).unwrap();
@@ -257,7 +260,11 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             assert!((edits[1]["x"].as_f64().unwrap() - 20.).abs() < 0.01);
             type_text("过天晴", cx);
             draw(cx);
-            assert!((editor_bounds(cx).top() - popup.top() - px(32. * k)).abs() < px(2.));
+            let moved = editor_bounds(cx);
+            let mut shifted = cards[0];
+            shifted.origin += point(px(20. * k), px(32. * k));
+            let above = (shifted.top() - px(10.)).max(rect.top() + px(10.) + editor_height(rect.size.height));
+            assert!((moved.top() - expected_top(shifted)).abs() < px(2.) || (moved.bottom() - above).abs() < px(2.), "{moved:?} {shifted:?}");
             project["revision"] = json!(4);
             project["nodes"][0]["prompt"] = json!("雨");
             project["nodes"][0]["x"] = json!(20);
@@ -281,7 +288,9 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             assert!((zoomed.center().x - first.center().x).abs() < px(2.));
             let popup = editor_bounds(cx);
             let gap = (popup.top() - zoomed.bottom()).max(zoomed.top() - popup.bottom());
-            assert!((gap - px(10.)).abs() < px(2.), "{popup:?} {zoomed:?} {rect:?}");
+            let room = (rect.bottom() - zoomed.bottom()).max(zoomed.top() - rect.top());
+            let expected = px(10.).min(room - px(10.) - editor_height(rect.size.height));
+            assert!((gap - expected).abs() < px(2.), "{popup:?} {zoomed:?} {rect:?}");
             // The editor can flip above the enlarged card; pan from the free top edge.
             let empty = rect.origin + point(rect.size.width / 2., px(4.));
             pan(empty, empty + point(px(12.), px(17.)), cx);
@@ -292,7 +301,8 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             pan(empty, empty + point(px(0.), rect.bottom() - panned.bottom() - px(40.)), cx);
             let near_bottom = draw(cx).pop().unwrap();
             let popup = editor_bounds(cx);
-            assert!(popup.top() >= rect.top() && popup.bottom() < near_bottom.top(), "{popup:?} {near_bottom:?}");
+            let bottom = (near_bottom.top() - px(10.)).max(rect.top() + px(10.) + editor_height(rect.size.height));
+            assert!(popup.top() >= rect.top() && (popup.bottom() - bottom).abs() < px(2.), "{popup:?} {near_bottom:?}");
             drag(empty, empty, false, cx);
             draw(cx);
             assert!(cx.global::<Faces>().editor.get().is_none());
@@ -333,7 +343,8 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
                 gesture(MouseButton::Right, at, at, false, cx);
                 draw(cx);
                 assert!(requests.borrow().is_empty());
-                assert!(cx.global::<Faces>().editor.get().is_none());
+                assert!(cx.global::<Faces>().editor.get().is_none(), "at {at:?}, selected {}, editor {:?}, viewport {w}",
+                    panel.read(cx).selected, cx.global::<Faces>().editor.get());
                 cx.global::<Faces>().menu.get().unwrap()
             };
             let choose = |bounds: Bounds<Pixels>, from_end: usize, cx: &mut App| {
@@ -389,7 +400,8 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             project["nodes"][0]["name"] = json!("起始帧");
             finish(rename, json!({"project":project}), cx);
             draw(cx);
-            let blank = panel.read(cx).board.rect.get().origin + point(px(20.), px(20.));
+            // A tall editor can flip above the node; use the exposed canvas margin.
+            let blank = panel.read(cx).board.rect.get().origin + point(px(5.), px(20.));
             choose(context(blank, cx), 0, cx);
             name("特写", cx);
             let sub = take("nodes.edit");
@@ -546,14 +558,16 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
                 click(b, cx);
             };
             // Open the selected node's own takes. A selection only previews; only pinning writes.
-            choose(context(focused.center(), cx), 4, cx);
+            let history = point(focused.right() - px(49.), focused.top() + px(47.));
+            drag(history, history, false, cx);
+            draw(cx);
             assert!(panel.read(cx).board.history.is_some());
-            assert_eq!(cx.global::<Faces>().buttons.borrow().len(), 2, "close and job; newest take is already the output");
+            assert_eq!(cx.global::<Faces>().buttons.borrow().len(), 3, "close, job and delete; newest take is already the output");
             key("down", cx);
             draw(cx);
             assert!(requests.borrow().is_empty());
-            assert_eq!(cx.global::<Faces>().buttons.borrow().len(), 3);
-            button(2, cx);
+            assert_eq!(cx.global::<Faces>().buttons.borrow().len(), 4);
+            button(3, cx);
             let pin = take("nodes.edit");
             assert_eq!(pin.params["args"]["edits"], json!([{"op":"set","id":"first","assetId":"mid"}]));
             assert!(panel.read(cx).board.history.is_none());
@@ -564,7 +578,10 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             assert!(panel.read(cx).board.history.is_some());
             let row = cx.global::<Faces>().canvases.borrow()[1];
             click(row, cx);
-            assert_eq!(cx.global::<Faces>().buttons.borrow().len(), 2);
+            assert_eq!(cx.global::<Faces>().buttons.borrow().len(), 3);
+            button(2, cx);
+            assert_eq!(panel.read(cx).form["deleteHistory"]["assetId"], "mid");
+            assert!(requests.borrow().is_empty());
             key("escape", cx);
             draw(cx);
             assert!(panel.read(cx).board.history.is_none());

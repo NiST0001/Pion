@@ -103,18 +103,6 @@ fn references<'a>(project: &'a Value, asset: &Value) -> Vec<Reference<'a>> {
 }
 
 impl CreationPanel {
-    pub(in crate::creation) fn update_missing_media(&mut self) {
-        let project = &self.data["project"];
-        let missing = rows(&project["deletedAssets"]).iter().filter_map(|asset| {
-            if studio::find(&project["assets"], studio::id(asset)).is_some() { return None; }
-            let uses = references(project, asset);
-            let first = uses.first()?;
-            Some(format!("{}（{}）", file_name(asset), first.title))
-        }).collect::<Vec<_>>();
-        self.data["missingMedia"] = if missing.is_empty() { Value::Null }
-            else { json!(format!("素材缺失：{}", missing.join("、"))) };
-    }
-
     pub(super) fn asset_references(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let project = &self.data["project"];
         let Some(asset) = rows(&project["assets"]).iter().find(|a| a["id"] == id) else { return div(); };

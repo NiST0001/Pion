@@ -217,6 +217,11 @@ impl CreationPanel {
         let entering = self.needs_project() && matches!(op, "home" | "open");
         if entering { self.refresh = false; }
         let success = !reply.error && !payload["error"].is_string();
+        #[cfg(feature = "creation")]
+        if self.form["cutPaste"] == op {
+            if success { self.asset_grid.clear_cut(); }
+            self.form["cutPaste"] = Value::Null;
+        }
         if !success {
             let stale = &payload["staleProject"];
             if let (Some(id), Some(revision)) = (stale["id"].as_str(), stale["revision"].as_u64()) {
@@ -245,7 +250,9 @@ impl CreationPanel {
                 self.properties_saved(&payload["project"], cx);
                 self.accept_nodes(op, &payload["project"]);
                 if op == "assets.import" && self.page == CreationPage::Entities { self.accept_entity_import(&payload["project"]); }
-                if matches!(op, "assets.update" | "assets.relink" | "assets.createFolder") { self.asset_edit_saved(cx); }
+                if matches!(op, "assets.update" | "assets.relink" | "assets.createFolder" | "folders.edit") {
+                    self.asset_edit_saved(payload["createdFolder"].as_str(), cx);
+                }
             }
             if let Some((page, ref object)) = opening {
                 // The management form asks for its project's current revision before editing.
@@ -280,8 +287,18 @@ impl CreationPanel {
                 for (key, value) in fields { self.data[key] = value; }
                 #[cfg(feature = "creation")]
                 if project_changed {
-                    self.update_missing_media();
-                    if op == "assets.delete" {
+                    if matches!(op, "assets.update" | "assets.move") && self.page == CreationPage::Assets
+                        && let Some(folder) = self.form["assetFolder"].as_str()
+                    {
+                        let assets = &self.data["project"]["assets"];
+                        let removed: Vec<_> = rows(assets).iter().filter(|a| self.form["assetIds"][studio::id(a)] == true
+                            && !assets::in_folder(a, folder)).map(studio::id).collect();
+                        if !removed.is_empty() {
+                            for id in removed { self.form["assetIds"][id] = Value::Null; }
+                            self.reset_asset_editor();
+                        }
+                    }
+                    if matches!(op, "assets.delete" | "folders.delete") {
                         self.form["assetIds"] = Value::Null;
                         self.reset_asset_editor();
                     }
@@ -356,9 +373,12 @@ impl CreationPanel {
                 |this, cx| this.show(Permissions, cx)).selected(self.page == Permissions));
             if studio {
                 let count = self.module_jobs().count();
-                let title = if count == 0 { "生成任务".into() } else { format!("生成任务 · {count}") };
-                bar = bar.child(studio::active(self.action("creation-inbox", &title, window, cx,
-                    move |this, _| this.show_jobs(!inbox)), inbox, p, window, cx));
+                let title = if self.page == Nodes { format!("本节点任务 · {count}") }
+                    else if count == 0 { "生成任务".into() } else { format!("生成任务 · {count}") };
+                let available = self.page != Nodes || inbox || studio::find(&project["nodes"], &self.selected).is_some();
+                let button = self.action("creation-inbox", &title, window, cx, move |this, _| this.show_jobs(!inbox))
+                    .when(!available, |b| style::Projected(b.0.disabled(true)));
+                bar = bar.child(studio::active(button, inbox, p, window, cx));
             }
             bar = bar.child(self.action("creation-save", "保存工程", window, cx, |this, cx| this.send("save", json!({}), cx)));
             for (key, op, title) in [("canUndo", "undo", "撤销"), ("canRedo", "redo", "重做")] {
@@ -397,10 +417,18 @@ impl CreationPanel {
             bar = bar.child(self.action("creation-tools", if open { "工程工具 ▾" } else { "工程工具 ›" }, window, cx,
                 move |this, _| this.form["projectTools"] = json!(!open)).aria_expanded(open));
             if self.page == Assets {
-                bar = bar.child(self.path_button(Choose::Import, window, cx));
+                let media = self.form["libraryMedia"] == true;
+                bar = bar.child(self.path_button(Choose::Import, window, cx))
+                    .child(self.action("library-media", if media { "预览与代理 ▾" } else { "预览与代理 ›" }, window, cx,
+                        move |this, _| this.form["libraryMedia"] = json!(!media))
+                        .aria_expanded(media).selected(self.form["useProxies"] == true));
                 if !self.form["assetGroup"].is_string() { bar = self.import_target(bar, cx); }
             }
             body = body.child(bar).children(motion::drawer("project-tools", open.then_some((0, tools)), p, window, cx));
+            if self.page == Assets {
+                let panel = (self.form["libraryMedia"] == true).then(|| (0, self.library_media(window, cx)));
+                body = body.children(motion::drawer("library-media-controls", panel, p, window, cx));
+            }
         } else { body = body.child(tools); }
         let content = match if has_project { self.page } else { Home } {
             _ if inbox => self.jobs_view(window, cx),
@@ -436,9 +464,6 @@ impl Render for CreationPanel {
         #[cfg(feature = "creation")]
         let message = self.audition.error.as_ref().or(message).filter(|_| !self.managing_projects());
         if let Some(message) = message { root = root.child(div().px_5().py_2().child(message.clone())); }
-        if let Some(missing) = self.data["missingMedia"].as_str() {
-            root = root.child(div().id("creation-missing-media").max_h(px(72.)).smooth_y(window, cx, None).px_5().child(missing.to_owned()));
-        }
         // Studio desks fill the pane; short or wrapped desks can still scroll as a unit.
         let body = if matches!(self.page, CreationPage::Assets | CreationPage::Video | CreationPage::Nodes | CreationPage::Images) {
             body.flex_grow(1.).flex_shrink_0()

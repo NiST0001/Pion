@@ -83,8 +83,8 @@ impl CreationPanel {
         if extra { choices = choices.child(format!("另附原件 · {} 项", ids.len())); }
         for asset_id in ids {
             let name = if let Some(a) = find(assets, label(asset_id)) {
-                choices = choices.child(self.linked(div().id(format!("{owner}ref-{asset_id}")).underline()
-                    .child(label(&a["name"]).to_owned()), crate::creation::links::asset_link(a), cx));
+                choices = choices.child(self.linked(self.asset_source(div().id(format!("{owner}ref-{asset_id}")).underline()
+                    .child(label(&a["name"]).to_owned()), a, cx), crate::creation::links::asset_link(a), cx));
                 "移除"
             } else { "移除失效素材" };
             let key = owner.to_owned();

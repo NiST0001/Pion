@@ -130,7 +130,7 @@ impl CreationPanel {
         line.child(button.on_click(cx.listener(|this, event, window, cx| {
             if !primary_activation(event) || !this.ready() { return; }
             let trigger = window.focused(cx).unwrap_or_else(|| cx.focus_handle());
-            let menu = Menu { target: this.selected_assets().into_iter().next(), anchor: window.mouse_position(),
+            let menu = Menu { folder: None, target: this.selected_assets().into_iter().next(), anchor: window.mouse_position(),
                 focus: cx.focus_handle(), trigger, editing: None, deleting: None, tags: TagMenu::default() };
             this.quick_edit(menu, Edit::NewTag, window, cx);
             cx.notify();

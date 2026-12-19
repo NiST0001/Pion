@@ -48,8 +48,6 @@ impl CreationPanel {
             "grants", "canUndo", "canRedo", "lastEdit"] {
             if let Some(value) = source.get(key) { self.data[key] = value.clone(); }
         }
-        #[cfg(feature = "creation")]
-        if source.get("project").is_some() { self.update_missing_media(); }
     }
 
     pub(crate) fn share_reply(&mut self, payload: &Value, cx: &mut Context<Self>) {

@@ -96,7 +96,7 @@ impl CreationPanel {
             }).h(px(27.)).flex_none().px_2().text_size(type_px(14.));
             let caption = studio::caption(&tag, p).flex_1().truncate();
             let caption = if let Some(a) = asset {
-                self.linked(caption.id(("node-ref", i)).underline(), crate::creation::links::asset_link(a), cx).into_any_element()
+                self.linked(self.asset_source(caption.id(("node-ref", i)).underline(), a, cx), crate::creation::links::asset_link(a), cx).into_any_element()
             } else { caption.into_any_element() };
             body = body.child(div().flex().items_center().gap_1().child(caption).child(unlink));
         }
@@ -225,13 +225,14 @@ impl CreationPanel {
         let card = self.board.editor_anchor(node)?;
         let area = self.board.rect.get().size;
         let edge = px(10.);
-        let width = (area.width - edge * 2.).clamp(px(1.), px(600.));
+        let width = (area.width - edge * 2.).clamp(px(1.), px(800.));
         let left = (card.center().x - width * 0.5).clamp(edge, (area.width - edge - width).max(edge));
         let above = card.top() - edge * 2.;
         let below = area.height - card.bottom() - edge * 2.;
-        let flip = below < px(128.) && above > below;
+        let minimum = editor_height(area.height);
+        let flip = below < minimum && above > below;
         let room = if flip { above } else { below };
-        let limit = room.clamp(px(128.), px(380.));
+        let limit = room.clamp(minimum, px(520.));
         let inset = area.height - edge - room.max(limit) + px(6. * offset.abs());
 
         // The open picker owns the foreground glass.

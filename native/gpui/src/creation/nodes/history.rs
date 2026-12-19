@@ -88,6 +88,7 @@ impl History {
 
 impl CreationPanel {
     pub(super) fn open_node_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.form["deleteHistory"] = Value::Null;
         self.picker.retire();
         let focus = cx.focus_handle();
         let previous = window.focused(cx);
@@ -227,6 +228,21 @@ impl CreationPanel {
                     this.show_jobs(true);
                     this.form["nodeJob"] = job_id.clone();
                 }));
+            }
+            let args = json!({"nodeId":self.selected,"assetId":asset["id"],"revision":project["revision"],
+                "id":take.job.map(|i| &project["jobs"][i]["id"])});
+            let confirm = self.form["deleteHistory"] == args;
+            let title = if confirm { "确认永久删除此结果和文件" } else { "删除此结果…" };
+            actions = actions.child(self.project_button("node-history-delete", title, &option, window, cx, move |this, _, cx| {
+                if confirm {
+                    this.form["deleteHistory"] = Value::Null;
+                    if let Some(history) = &mut this.board.history { history.player.stop(); }
+                    this.send("history.delete", args.clone(), cx);
+                } else { this.form["deleteHistory"] = args.clone(); }
+            }));
+            if confirm {
+                actions = actions.child(self.project_button("node-history-cancel", "取消", &option, window, cx,
+                    |this, _, _| this.form["deleteHistory"] = Value::Null));
             }
             let target = asset["id"].clone();
             if self.data["nodeOutputs"][&self.selected] == target {

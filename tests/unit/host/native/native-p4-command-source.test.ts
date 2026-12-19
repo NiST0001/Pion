@@ -148,6 +148,19 @@ describe('native command exact existing-client receipts (source only)', () => {
     expect(h.client.compact).not.toHaveBeenCalled()
     expect((h.backend as any).controlDispatchPromises.size).toBe(0)
   })
+  it('wakes the compact queue after both command controls have released', async () => {
+    const h = harness()
+    const backend = h.backend as unknown as BackendRecord
+    const wake = vi.fn(() => backend.controlDispatchPromises?.size)
+    h.bridge.dispatchNextLocalFollowUp = wake
+    h.client.compact.mockImplementation(async () => {
+      backend.localFollowUps!.push({ runId: 'later', text: 'later', images: [] })
+      backend.queueAutoReady = true
+    })
+    await (await h.prepare())!.compact()
+    expect(wake).toHaveLastReturnedWith(0)
+  })
+
   it('retains the real compact Promise and refuses late selection changes', async () => {
     const h = harness(); let finish!: () => void
     h.client.compact.mockImplementation(() => new Promise<void>(resolve => { finish = resolve }))

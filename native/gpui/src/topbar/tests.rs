@@ -559,7 +559,12 @@ fn real_topbar_button_and_key_packets_emit_one_navigation_each() {
             window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);
             window.refresh();
             window.draw(cx).clear(cx);
-            let [left, top, right, bottom] = bar.read(cx).shared.borrow().held_title.unwrap().bounds;
+            let first = bar.read(cx).shared.borrow().held_title.unwrap();
+            bar.update(cx, |v, cx| { v.started -= HOLD / 2; cx.notify(); });
+            window.draw(cx).clear(cx);
+            let held = bar.read(cx).shared.borrow().held_title.unwrap();
+            assert!(held.strength >= first.strength + 0.49 && held.strength < 1.);
+            let [left, top, right, bottom] = held.bounds;
             assert!((top + bottom - 2. * position.y.as_f32()).abs() <= 1.);
             assert!(left > child.left().as_f32() && right < child.right().as_f32());
             window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);

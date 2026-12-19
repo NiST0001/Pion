@@ -260,6 +260,11 @@ export function attachBackendEvents(bridge: BackendEventsPort, backend: BackendR
       forwardedEvent = { ...displayEvent, ...bridge.projectedQueueSnapshot(backend) }
     }
 
+    // A standalone manual compact has no agent_settled. Automatic compaction
+    // stays inside its turn, including when the SDK retries after overflow.
+    const manualEnd = type === 'compaction_end' && backend.compacting
+      && (event as { reason?: string }).reason === 'manual'
+      && !backend.activeRunId && !backend.promptDispatch && !backend.localQueueDispatchPromise
     const backendEffect = applyBackendEvent(
       backend,
       event,
@@ -278,7 +283,15 @@ export function attachBackendEvents(bridge: BackendEventsPort, backend: BackendR
     if (type === 'agent_settled') {
       settleBackendTurn(bridge, backend, client, capability, capabilityEpoch, settledRunId, nativeUnread, unread)
       bridge.retryKnownCapabilityApplication(backend)
-    } else if (type === 'compaction_end') bridge.scheduleCapabilityApplications()
+    } else if (type === 'compaction_end') {
+      bridge.scheduleCapabilityApplications()
+      if (manualEnd && (backend.localFollowUps?.length || backend.controlDispatchPromises?.size)) {
+        backend.queueSettledRunId = undefined
+        backend.queueSettledGeneration = bridge.dispatchLifecycle(backend).generation
+        backend.queueAutoReady = true
+        bridge.dispatchNextLocalFollowUp(backend)
+      }
+    }
     if (runningStateChanged) bridge.pushRunningSessionPaths()
     // Completion means the JSONL is persisted; queue/token events do not.
     // A soft invalidation expires the scan for the next event without repeating IO.

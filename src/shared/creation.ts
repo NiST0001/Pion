@@ -113,7 +113,10 @@ export interface Sequence {
 export interface CreationProject {
   version: 1; id: string; name: string; revision: number; updatedAt: number
   assets: Asset[]; types: EntityType[]; entities: CreationEntity[]; sequences: Sequence[]; jobs: GenerationJob[]
+  retainedOutputs?: { id: string; canvasId: string; name: string }[]
   libraryFolders?: string[]
+  folderLocations?: { id: string; parent: string; name: string }[]
+  folderLinks?: { id: string; parent: string }[]
   libraryTags?: string[]
   tagColors?: Record<string, string>
   deletedAssets?: Pick<Asset, 'id' | 'name' | 'path' | 'jobId'>[]

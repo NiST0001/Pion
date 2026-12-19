@@ -14,10 +14,17 @@ struct Target {
     field: &'static str,
 }
 
+fn paths(data: &Value) -> impl Iterator<Item = (&str, String)> {
+    folder_titles(data).map(|(id, title)| {
+        let path = data["assetDirectories"][id].as_str().map(str::to_owned).unwrap_or(title);
+        (id, path)
+    })
+}
+
 fn link_targets(data: &Value, selection: &Value, query: &str) -> Vec<Target> {
     let counts = folder_counts(rows(&data["project"]["assets"]).iter().filter(|a| selection[studio::id(a)] == true));
     let mut targets = Vec::new();
-    for (id, name) in folder_titles(data) {
+    for (id, name) in paths(data) {
         if !name.to_lowercase().contains(query) && !id.to_lowercase().contains(query) { continue; }
         let (originals, linked) = counts.entries.get(id).copied().unwrap_or_default();
         let missing = counts.total - originals - linked;
@@ -48,13 +55,34 @@ impl CreationPanel {
         self.open_destination(args, false, window, cx);
     }
 
+    pub(super) fn open_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_destination(json!({"action":"move","assetIds":self.selected_assets(),"from":self.asset_folder()}), true, window, cx);
+    }
+
+    fn choose_destination(&mut self, field: &str, target: &str, cx: &mut Context<Self>) {
+        let mut args = self.form[TRANSFER]["args"].take();
+        self.close_transfer();
+        match field {
+            "move" => self.send("assets.move", json!({"ids":args["assetIds"],"from":args["from"],"folderId":target}), cx),
+            "link" | "unlink" => self.send("assets.update", json!({"ids":args["assetIds"], (field):target}), cx),
+            _ => {
+                args[field] = json!(target);
+                self.send(if field == "parent" { "folders.edit" } else { "transfer" }, args, cx);
+            }
+        }
+    }
+
     pub(super) fn open_links(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_destination(json!({"assetIds": self.selected_assets()}), true, window, cx);
     }
 
-    fn open_destination(&mut self, args: Value, links: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn folder_picker(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        (self.ready() && self.form[TRANSFER]["args"]["action"].is_string()).then(|| self.transfer_picker(window, cx))
+    }
+
+    pub(super) fn open_destination(&mut self, args: Value, links: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_transfer();
-        let hint = if links { "搜索图像、视频、画布或目录名" } else { "搜索工程名或路径" };
+        let hint = if links { "搜索或输入工程相对路径，如 assets/图像/素材" } else { "搜索工程名或路径" };
         let search = self.search_input(TRANSFER, hint, window, cx);
         let anchor = window.mouse_position();
         self.form[TRANSFER] = json!({"args":args, "links":links, "x":anchor.x.as_f32(), "y":anchor.y.as_f32()});
@@ -94,9 +122,28 @@ impl CreationPanel {
         let anchor = point(px(menu["x"].as_f64().unwrap_or_default() as f32), px(menu["y"].as_f64().unwrap_or_default() as f32));
         let search = &self.fields[TRANSFER];
         let editor = search.entity_id();
-        let query = search.read(cx).value().trim().to_lowercase();
+        let input = search.read(cx).value().trim().replace('\\', "/");
+        let path = input.trim_start_matches("./").trim_end_matches('/');
+        let query = path.to_lowercase();
         let links = menu["links"] == true;
-        let targets = if links {
+        let folder = menu["args"]["id"].as_str();
+        let moving = menu["args"]["action"] == "move";
+        let targets = if let Some(id) = folder {
+            let branch = folder_branch(&self.data, id);
+            let current = self.form["assetFolder"].as_str().unwrap_or("folder:");
+            paths(&self.data).filter(|(key, name)| !branch.contains(key) && *key != current
+                && name.to_lowercase().contains(&query) && (moving || !rows(&self.data["project"]["folderLinks"]).iter()
+                    .any(|l| l["id"] == id && l["parent"] == *key)))
+                .map(|(key, name)| Target { id: key.to_owned(), name,
+                    detail: if moving { "移到这里" } else { "在这里创建文件夹链接" }.into(), field: "parent" }).collect()
+        } else if moving {
+            let current = menu["args"]["from"].as_str();
+            let assets = rows(&self.data["project"]["assets"]);
+            let images = assets.iter().filter(|a| self.form["assetIds"][studio::id(a)] == true).all(|a| a["kind"] == "image");
+            paths(&self.data).filter(|(id, name)| Some(*id) != current && name.to_lowercase().contains(&query)
+                && (images || !matches!(*id, "image" | "output:image")))
+                .map(|(id, name)| Target { id: id.to_owned(), name, detail: "移到这里".into(), field: "move" }).collect()
+        } else if links {
             link_targets(&self.data, &self.form["assetIds"], &query)
         } else {
             let entries = rows(&self.data["entries"]);
@@ -109,8 +156,10 @@ impl CreationPanel {
         let option = glass.as_ref().map(|g| g.option.clone());
         let viewport = window.viewport_size();
         let count = rows(&menu["args"]["assetIds"]).len();
-        let title = if links { "管理素材链接" } else { TITLE };
+        let title = if folder.is_some() { if moving { "移动文件夹" } else { "链接文件夹" } }
+            else if moving { "移动到目录" } else if links { "管理素材链接" } else { TITLE };
         let title = if count > 1 { format!("{title} · {count} 项") } else { title.to_owned() };
+        let exact = targets.iter().find(|t| moving && t.name == path).map(|t| (t.field, t.id.clone()));
         let mut body = div().id(TRANSFER).relative().occlude().flex().flex_col().gap_2().p_3().rounded(px(16.))
             .w((viewport.width - px(24.)).clamp(px(1.), px(440.))).text_color(rgb(p.colors().text))
             .when(glass.is_none(), |d| d.bg(rgb(p.colors().panel)))
@@ -123,8 +172,15 @@ impl CreationPanel {
                     cx.notify();
                 }
             }))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && !this.settings_composing(window, cx) {
+            .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.settings_composing(window, cx) { return; }
+                if event.keystroke.key == "enter" && !event.is_held && this.ready()
+                    && let Some((field, id)) = &exact
+                    && this.fields.get(TRANSFER).is_some_and(|s| s.entity_id() == editor && s.focus_handle(cx).is_focused(window)) {
+                    this.choose_destination(field, id, cx);
+                    cx.stop_propagation();
+                    window.prevent_default();
+                } else if event.keystroke.key == "escape" {
                     this.close_transfer();
                     cx.stop_propagation();
                     cx.notify();
@@ -158,14 +214,7 @@ impl CreationPanel {
                             .on_click(cx.listener(move |this, event, _, cx| {
                                 if !this.ready() || !primary_activation(event)
                                     || this.fields.get(TRANSFER).is_none_or(|s| s.entity_id() != editor) { return; }
-                                let mut args = this.form[TRANSFER]["args"].take();
-                                this.close_transfer();
-                                if links {
-                                    this.send("assets.update", json!({"ids":args["assetIds"], (field):target}), cx);
-                                } else {
-                                    args["targetId"] = json!(target);
-                                    this.send("transfer", args, cx);
-                                }
+                                this.choose_destination(field, &target, cx);
                                 cx.stop_propagation();
                             })).into_any_element()
                     }).collect()
