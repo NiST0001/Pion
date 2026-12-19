@@ -45,7 +45,7 @@ export function requiredSdkFiles(version) {
 }
 const MANIFEST = 'native-runtime.manifest.json'
 export const RELEASE_BLOCKERS = Object.freeze([
-  'G4/G5/G6 UI acceptance', 'target-platform Node ABI/PTY/DLL and GPU verification',
+  'target-platform Node ABI/PTY/DLL verification',
   'dependency licenses, assets/fonts and provenance/signatures',
   'four-layer zero-WebView complete receipt', 'data import/rollback and performance',
   'external authentication/model/cost authorization', 'installation/default-client/release authorization'

@@ -50,8 +50,14 @@ test('WLR layer-shell file terms are separate from the crate MIT notice', () => 
 })
 
 test('Plasma scope stays blocked even with a supplied crate MIT notice', () => {
-  for (const [name, version] of [['wayland-protocols-plasma', '0.3.12'], ['gpui-pre-linux', '0.3.10']]) {
-    const fixture = snapshot({ name, version }, () => ({}))
-    assert.throws(fixture.verify, /unresolved redistribution scope.*KDE blur XML/)
+  const fixture = snapshot({ name: 'wayland-protocols-plasma', version: '0.3.12' }, () => ({}))
+  assert.throws(fixture.verify, /unresolved redistribution scope.*KDE blur XML/)
+})
+
+test('Linux GPUI uses only the Wayland background effect for blur', () => {
+  for (const path of ['gpui-linux/Cargo.toml', 'gpui/Cargo.lock', 'gpui-linux/src/linux/wayland/client.rs', 'gpui-linux/src/linux/wayland/window.rs']) {
+    assert.doesNotMatch(text('native/' + path).toString(), /wayland[-_]protocols[-_]plasma|org_kde_kwin_blur/)
   }
+  assert.match(text('native/gpui-linux/src/linux/wayland/window.rs').toString(), /effect\.set_blur_region/)
+  assert.equal(snapshot({ name: 'gpui-pre-linux', version: '0.3.10' }, () => ({})).verify().release, 'blocked')
 })

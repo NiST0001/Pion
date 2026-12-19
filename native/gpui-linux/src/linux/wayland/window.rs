@@ -29,7 +29,6 @@ use wayland_protocols::{
     xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1,
 };
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
-use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
@@ -110,7 +109,6 @@ pub struct WaylandWindowState {
     app_id: Option<String>,
     appearance: WindowAppearance,
     background_effect: Option<ExtBackgroundEffectSurfaceV1>,
-    blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
     viewport: Option<wp_viewport::WpViewport>,
     outputs: HashMap<ObjectId, Output>,
     display: Option<(ObjectId, Output)>,
@@ -613,7 +611,6 @@ impl WaylandWindowState {
             surface,
             app_id: options.app_id,
             background_effect: None,
-            blur: None,
             viewport,
             globals,
             outputs: HashMap::default(),
@@ -869,9 +866,6 @@ impl Drop for WaylandWindow {
 
         if let Some(effect) = &state.background_effect {
             effect.destroy();
-        }
-        if let Some(blur) = &state.blur {
-            blur.release();
         }
 
         // Decorations must be destroyed before the xdg state.
@@ -2455,20 +2449,6 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
             }
         } else if let Some(effect) = state.background_effect.take() {
             effect.destroy();
-        }
-    } else if let Some(ref blur_manager) = state.globals.blur_manager {
-        if state.background_appearance == WindowBackgroundAppearance::Blurred {
-            if state.blur.is_none() {
-                let blur = blur_manager.create(&state.surface, &state.globals.qh, ());
-                state.blur = Some(blur);
-            }
-            state.blur.as_ref().unwrap().commit();
-        } else {
-            // It probably doesn't hurt to clear the blur for opaque windows
-            blur_manager.unset(&state.surface);
-            if let Some(b) = state.blur.take() {
-                b.release()
-            }
         }
     }
 

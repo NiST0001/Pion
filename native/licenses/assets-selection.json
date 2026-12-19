@@ -31,7 +31,7 @@
     "distribution": "Rust include_str concatenation; actual target binary pending G7"
   },
   "excludedFromSelectedSourceGraph": ["gpui-kit-assets 0.8.1 and its default/all SVG bundle, including 12 P0 unresolved icons and the four Segoe-derived titlebar paths", "repository Electron icon/logo resources as native package inputs"],
-  "unresolvedActiveInputs": ["KDE blur XML and generated bindings redistribution scope; see assets/wayland-notice-sources.json", "Final linked/implicit assets and notices await artifact inspection"],
+  "unresolvedActiveInputs": ["Final linked/implicit assets and notices await artifact inspection"],
   "ownedProceduralInput": {"source":"native/raytrace/src/background.rs and native/raytrace/src/lens_preview.rs; native/gpui/src/controls/icons.rs","license":"MIT (project declaration)","description":"Procedural renderers, embedded raytrace WGSL and code-drawn controls; no standalone media selected."},
   "blockedHistoricalInput": {"path":"native/gpui/fixtures/controls-synthetic.png","sha256":"b3bd4b344a10dc351ac42574129686d80bd013b0a0077a6aa52d1345f55531fe","status":"no active compile reference; retained historical file, no new rights granted; rejected by candidate digest policy"},
   "otherInputs": [{"path":"native/gpui/fixtures/terminal-replay.vt","sha256":"b1da45f153189098b2626daab5e09bf4bbc00f27ba8d4beb07e237d28bb3f833","origin":"Pion repository synthetic VT fixture","license":"MIT (project)","notice":"LICENSE","distribution":"historical compile input; no current Rust include found"}, {"path":"src/shared/slash-commands.ts","notice":"LICENSE","distribution":"compile-time include in GPUI slash_catalog.rs; final binary pending"}],

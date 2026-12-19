@@ -118,7 +118,7 @@ export function verifyNativeLicenseEvidence(plan, snapshots, { sha256, packagePa
       if (!Array.isArray(c.attributions)) fail('Invalid file-level attributions')
       for (const ref of c.attributions) evidence(ref)
     }
-    verifyKnownNativeNotices(c, plan.platform)
+    verifyKnownNativeNotices(c)
     for (const source of c.sources) evidence(source, false)
     if (c.sourceOffer !== undefined) evidence(c.sourceOffer)
     if (selected[0].includes('MPL-2.0')) {

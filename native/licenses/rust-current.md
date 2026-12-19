@@ -1,6 +1,6 @@
 # Rust · GPUI all-target lock inputs
 
-Input: `Cargo.lock` · SHA-256 `eba31e175998e7ba432c73b0cc834924714c18598a68c0d299b37efb80202361`. Source inventory, not a linked binary SBOM or a grant of rights.
+Input: `Cargo.lock` · SHA-256 `c084a43f395e6ef67cc762ba86ac8119201790747d03e38a9c56836d89cb0a1e`. Source inventory, not a linked binary SBOM or a grant of rights.
 
 | Package | Version | Declared | Source |
 |---|---|---|---|
@@ -559,7 +559,6 @@ Input: `Cargo.lock` · SHA-256 `eba31e175998e7ba432c73b0cc834924714c18598a68c0d2
 | wayland-client | 0.31.15 | MIT | [registry](rust-selection.json) |
 | wayland-cursor | 0.31.14 | MIT | [registry](rust-selection.json) |
 | wayland-protocols | 0.32.13 | MIT | [registry](rust-selection.json) |
-| wayland-protocols-plasma | 0.3.12 | MIT | [registry](rust-selection.json) |
 | wayland-protocols-wlr | 0.3.12 | MIT | [registry](rust-selection.json) |
 | wayland-scanner | 0.31.11 | MIT | [registry](rust-selection.json) |
 | wayland-sys | 0.31.11 | MIT | [registry](rust-selection.json) |

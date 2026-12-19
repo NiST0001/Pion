@@ -20,13 +20,11 @@ const pins = {
   ],
 }
 
-export function verifyKnownNativeNotices(component, platform) {
+export function verifyKnownNativeNotices(component) {
   const { ecosystem, name, version, notices } = component
   const id = `${name}@${version}`
-  // The current Linux GPUI source imports KDE blur bindings directly. Listing
-  // gpui-pre-linux while dropping the Plasma row does not clear the blocker.
-  if ((ecosystem === 'cargo' && id === 'wayland-protocols-plasma@0.3.12') ||
-      (ecosystem === 'cargo' && id === 'gpui-pre-linux@0.3.10' && platform === 'linux')) {
+  // Older builds with the Plasma bindings still require separate review.
+  if (ecosystem === 'cargo' && id === 'wayland-protocols-plasma@0.3.12') {
     throw new Error('License evidence: unresolved redistribution scope: wayland-protocols-plasma@0.3.12 KDE blur XML (LGPL-2.1-or-later) and generated bindings')
   }
   const isFork = id === 'gpui-pre-wgpu@0.3.10' && ['project', 'cargo'].includes(ecosystem)

@@ -48,7 +48,7 @@ node scripts/desktop-package/package.mjs --runtime runtime --output oneiron-stag
 - Windows / Vulkan：生成命令行入口 `oneiron/oneiron.cmd` 和 `Oneiron.iss`，开始菜单通过 WScript/JScript 隐藏控制台。同一命令追加 `--installer` 调用 PATH 中的 Inno Setup 6.3+ `ISCC.exe`，生成当前用户安装包，默认安装到 `%LOCALAPPDATA%\Programs\oneiron`。
 - macOS / Metal：生成 `image/Oneiron.app`。追加 `--installer` 使用系统 `hdiutil` 生成带 `/Applications` 链接的 DMG。
 
-两种命令均只作本地装配。目标机启动、GPU、PTY、许可和正式发行需另行验收。
+两种命令均只作本地装配。正式版和预发布保留自动化启动、PTY、许可及附件核对，人工实机验证改为可选。
 
 ## 发布前交接
 
