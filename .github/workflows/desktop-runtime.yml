@@ -40,12 +40,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: cmd
         run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
-          set INCLUDE>> "%GITHUB_ENV%"
-          set LIB>> "%GITHUB_ENV%"
-          set PATH>> "%GITHUB_ENV%"
-          choco install winflexbison3 -y --no-progress
-          python -m pip install meson ninja
+          choco install winflexbison3 -y --no-progress || exit /b 1
+          python -m pip install meson ninja || exit /b 1
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          where nmake || exit /b 1
+          set "CC=cl"
+          set "CXX=cl"
+          mkdir out\dependencies
+          cd out\dependencies
+          python -B ..\..\scripts\desktop-runtime\build.py ${{ matrix.target }}
       - name: Prepare macOS parser tools
         if: runner.os == 'macOS'
         run: |
@@ -53,6 +57,7 @@ jobs:
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
       - name: Build pinned database, Python and memory service
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p out/dependencies
