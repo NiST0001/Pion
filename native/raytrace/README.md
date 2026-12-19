@@ -1,6 +1,6 @@
 # GPU 混合渲染开发窗口
 
-`native/raytrace/` 是 GPUI 使用的 Vulkan 渲染库，负责背景、玻璃光学、HDR 和画面参数。`scripts/dev-native.mjs` → `native/gpui` 的 `pion-native-dev` 管理窗口与输入，调用 `Renderer::new_shared` 和 `render_into` 系列接口，复用同一设备、队列和目标。
+`native/raytrace/` 是 GPUI 使用的 Vulkan 渲染库，负责背景、玻璃光学、HDR 和画面参数。`scripts/dev-native.mjs` → `native/gpui` 的 `oneiron` 管理窗口与输入，调用 `Renderer::new_shared` 和 `render_into` 系列接口，复用同一设备、队列和目标。
 
 ## 内置程序背景、本机 SVG 与显式媒体
 

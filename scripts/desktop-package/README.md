@@ -9,11 +9,11 @@
 | Windows x64 | `Oneiron-unsigned-x86_64-pc-windows-msvc` | Inno Setup EXE，首次安装默认基础版，勾选「创作工作台」装创作版 |
 | macOS Apple Silicon | `Oneiron-<edition>-aarch64-apple-darwin` | 未签名 DMG |
 | macOS Intel | `Oneiron-<edition>-x86_64-apple-darwin` | 未签名 DMG |
-| Linux x64 | `Oneiron-<edition>-x86_64-unknown-linux-gnu` | Wayland 应用 tar.gz，解压后执行 `./Oneiron/pion` |
+| Linux x64 | `Oneiron-<edition>-x86_64-unknown-linux-gnu` | Wayland 应用 tar.gz，解压后执行 `./Oneiron/oneiron` |
 
 `edition` 为 `lite`（基础）、`creation`（创作）、`agent`（智能体）或 `full`（创作和智能体）。每种架构只编译两次，先装配 Lite 和 Creation，再分别加入完整智能体依赖得到 Agent 和 Full。macOS 装配命令分别追加 `--edition lite --installer` 或 `--edition creation --installer`，每次使用独立输出目录，保留现有单版本装配入口。
 
-Windows 本地制作双版本安装包时，先用 `npm run build -- --without-creation` 构建，运行 `node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/lite --edition lite` 暂存基础版，再用 `npm run build -- --with-creation` 构建创作版，运行 `node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --lite out/lite/pion --installer`。两次使用同一源码与目标架构。省略 `--lite` 时只装配当前构建。
+Windows 本地制作双版本安装包时，先用 `npm run build -- --without-creation` 构建，运行 `node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/lite --edition lite` 暂存基础版，再用 `npm run build -- --with-creation` 构建创作版，运行 `node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --lite out/lite/oneiron --installer`。两次使用同一源码与目标架构。省略 `--lite` 时只装配当前构建。
 
 Linux 在 Ubuntu 24.04 上编译 node-pty，复用临时用户目录内的本机安装，再从解压目录核对启动和 PTY 加载。桌面菜单和本机绝对路径启动器留在临时目录。macOS 使用 GitHub 托管的 Mac 构建，无需提供 Apple 账号。Developer ID 签名与公证另见[签名说明](../desktop-sign/README.md)。
 
@@ -43,9 +43,9 @@ node scripts/native-node-pty-cli.mjs --probe --platform darwin --arch arm64 --no
 node scripts/desktop-package/package.mjs --runtime runtime --output oneiron-stage
 ```
 
-输出目录须为新路径。默认读取 `native/gpui/target/release/pion-native-dev[.exe]`，沿用环境或 `native/gpui/dev-runtime.local.json` 的 `CARGO_TARGET_DIR` 和环境变量 `CARGO_BUILD_TARGET`；自定义布局按构建日志传 `--binary`，`--main` 和 `--modules` 可分别指定 `out/main` 和 `node_modules`。装配只复制已备文件，保留本次入口引用的共享块，跳过旧块。
+输出目录须为新路径。默认读取 `native/gpui/target/release/oneiron[.exe]`，沿用环境或 `native/gpui/dev-runtime.local.json` 的 `CARGO_TARGET_DIR` 和环境变量 `CARGO_BUILD_TARGET`；自定义布局按构建日志传 `--binary`，`--main` 和 `--modules` 可分别指定 `out/main` 和 `node_modules`。装配只复制已备文件，保留本次入口引用的共享块，跳过旧块。
 
-- Windows / Vulkan：生成命令行入口 `pion/pion.cmd` 和 `Oneiron.iss`，开始菜单通过 WScript/JScript 隐藏控制台。同一命令追加 `--installer` 调用 PATH 中的 Inno Setup 6.3+ `ISCC.exe`，生成当前用户安装包，默认安装到 `%LOCALAPPDATA%\Programs\pion`。
+- Windows / Vulkan：生成命令行入口 `oneiron/oneiron.cmd` 和 `Oneiron.iss`，开始菜单通过 WScript/JScript 隐藏控制台。同一命令追加 `--installer` 调用 PATH 中的 Inno Setup 6.3+ `ISCC.exe`，生成当前用户安装包，默认安装到 `%LOCALAPPDATA%\Programs\oneiron`。
 - macOS / Metal：生成 `image/Oneiron.app`。追加 `--installer` 使用系统 `hdiutil` 生成带 `/Applications` 链接的 DMG。
 
 两种命令均只作本地装配。目标机启动、GPU、PTY、许可和正式发行需另行验收。

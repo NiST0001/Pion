@@ -13,7 +13,7 @@ import { auditDependencies, auditNativeWebview, auditRuntime, auditSources } fro
 const identity = { version: 'v24.1.0', modules: '137', platform: 'linux', arch: 'x64', sha256: 'a'.repeat(64) }
 function planFixture(sdkVersion = '1.4.0') {
   const paths = [
-    ['bin/pion-native', 'gpui'], ['node/bin/node', 'node'],
+    ['bin/oneiron', 'gpui'], ['node/bin/node', 'node'],
     ...Object.keys(NATIVE_ENTRIES).map(name => [`service/${name}.mjs`, 'service']),
     ...requiredSdkFiles(sdkVersion).map(path => [path, 'sdk']),
     ...['node-probe.json', 'bundle-receipt.json', 'production-dependencies.json', 'rust-dependencies.json', 'license-evidence.json'].map(path => [`metadata/${path}`, 'metadata'])
@@ -65,7 +65,7 @@ test('ordinary launch checks real runtime entries without SDK pins or release re
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pion-runtime-files-')))
   try {
     const entries = Object.fromEntries(Object.keys(NATIVE_ENTRIES).map(name => [name, `service/${name}.mjs`]))
-    const paths = ['bin/pion-native', 'node/bin/node', ...Object.values(entries),
+    const paths = ['bin/oneiron', 'node/bin/node', ...Object.values(entries),
       'service/node_modules/@earendil-works/pi-coding-agent/dist/config.js',
       'service/node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-client.js']
     for (const path of paths) {
@@ -77,7 +77,7 @@ test('ordinary launch checks real runtime entries without SDK pins or release re
     await writeFile(join(root, 'native-runtime.manifest.json'), JSON.stringify(manifest))
     assert.equal((await checkNativeCandidate(root, { runtimeOnly: true })).status, 'candidate-runtime-ready')
     await assert.rejects(checkNativeCandidate(root), /Invalid schemaVersion/)
-    for (const file of ['bin/pion-native', 'node/bin/node']) {
+    for (const file of ['bin/oneiron', 'node/bin/node']) {
       await rm(join(root, file))
       await assert.rejects(checkNativeCandidate(root, { runtimeOnly: true }), { code: 'ENOENT' })
       await writeFile(join(root, file), 'synthetic runtime bytes')
@@ -92,7 +92,7 @@ test('schema 2 inspect validates explicit supplied target facts without touching
     plan.platform = plan.node.platform = platform
     if (platform === 'win32') {
       plan.files.find(file => file.component === 'node').path = 'node/node.exe'
-      plan.files.find(file => file.component === 'gpui').path = 'bin/pion-native.exe'
+      plan.files.find(file => file.component === 'gpui').path = 'bin/oneiron.exe'
     }
     assert.equal(inspectNativePlan(plan).platform, platform)
   }
@@ -167,7 +167,7 @@ test('paths, sensitive payloads, forbidden engines, missing provenance and ident
     const plan = planFixture(); plan.files[2].source = resolve(source)
     assert.throws(() => inspectNativePlan(plan), /Excluded/)
   }
-  for (const path of ['bin/pion-native', ...requiredSdkFiles('1.4.0'), 'metadata/license-evidence.json']) {
+  for (const path of ['bin/oneiron', ...requiredSdkFiles('1.4.0'), 'metadata/license-evidence.json']) {
     const plan = planFixture(); plan.files.find(file => file.path === path).path = path.toUpperCase()
     assert.throws(() => inspectNativePlan(plan), /controlled layout|Case-colliding|Missing explicit/)
   }
@@ -241,7 +241,7 @@ for (const [sdkVersion, sdkModules] of [
     }
     const elf = Buffer.alloc(64)
     Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1]).copy(elf); elf.writeUInt16LE(62, 18)
-    await put('bin/pion-native', elf)
+    await put('bin/oneiron', elf)
     plan.node.sha256 = (await put('node/bin/node', elf)).sha256
     await put('metadata/node-probe.json', plan.node)
     const bundle = { schemaVersion: 2, mode: 'single-batch-esm-splitting', outputs: [], externalDependencies: [], metafile: { inputs: {}, outputs: {} } }
@@ -257,7 +257,7 @@ for (const [sdkVersion, sdkModules] of [
     const component = (ecosystem, name, version, files, extra = {}) => ({ id: name, ecosystem, name, version,
       declared: 'MIT', selected: 'MIT', files, notices: [notice], sources: [], ...extra })
     const crate = { name: 'fixture-crate', version: '1', license: 'MIT', checksum: 'b'.repeat(64) }
-    const components = [component('cargo', crate.name, crate.version, ['bin/pion-native'], { checksum: crate.checksum }),
+    const components = [component('cargo', crate.name, crate.version, ['bin/oneiron'], { checksum: crate.checksum }),
       component('runtime', 'node', plan.node.version, ['node/bin/node'], { identity: plan.node }),
       component('project', 'fixture-project', '1', Object.keys(NATIVE_ENTRIES).map(name => `service/${name}.mjs`))]
     const npm = []

@@ -15,7 +15,7 @@ const project = resolve(import.meta.dirname, '../..')
 const json = file => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
 const usage = `node scripts/desktop-package/package.mjs --runtime TARGET_ROOT --output NEW_DIR
   [--binary GPUI_RELEASE] [--main out/main] [--modules node_modules] [--lite LITE_PION_DIR] [--edition lite|creation] [--installer]
-默认复用 npm run build 的 release/pion-native-dev[.exe] 和 out/main。
+默认复用 npm run build 的 release/oneiron[.exe] 和 out/main。
 目标取 TARGET_ROOT/metadata/node-probe.json。默认只装配；--installer 在目标系统调用 ISCC.exe 或 hdiutil。`
 
 function copy(source, dest, executable = false) {
@@ -146,16 +146,16 @@ async function desktopIcon(runtime, source, windows) {
 function windowsPackage(output, root, version, arch, icon, lite) {
   const architecture = arch === 'arm64' ? 'arm64' : 'x64compatible'
   const name = `Oneiron-${version}-windows-${arch}-setup`
-  writeFileSync(join(root, 'pion.cmd'), '@echo off\r\n"%~dp0node\\node.exe" "%~dp0scripts\\desktop-package\\launch.mjs" %*\r\n')
+  writeFileSync(join(root, 'oneiron.cmd'), '@echo off\r\n"%~dp0node\\node.exe" "%~dp0scripts\\desktop-package\\launch.mjs" %*\r\n')
   // Keep the terminal entry above; launch the Start menu entry without a visible Node console.
-  writeFileSync(join(root, 'pion.js'), String.raw`var shell = WScript.CreateObject("WScript.Shell");
+  writeFileSync(join(root, 'oneiron.js'), String.raw`var shell = WScript.CreateObject("WScript.Shell");
 shell.CurrentDirectory = WScript.ScriptFullName.slice(0, WScript.ScriptFullName.lastIndexOf("\\"));
 shell.Run('".\\node\\node.exe" ".\\scripts\\desktop-package\\launch.mjs"', 0, false);
 `)
   writeFileSync(join(root, 'Oneiron.ico'), icon)
   // Both builds share Node, npm dependencies and launchers.
   // Select the GPUI executable and its matching Vite graph together.
-  const shared = String.raw`Source: "pion\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs`
+  const shared = String.raw`Source: "oneiron\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs`
   const assets = join(root, 'runtime-assets/stage2')
   const bots = existsSync(join(assets, 'postgres'))
   const memory = existsSync(join(assets, 'hindsight-facts-v1-dev4'))
@@ -175,11 +175,11 @@ shell.Run('".\\node\\node.exe" ".\\scripts\\desktop-package\\launch.mjs"', 0, fa
     '[Files]',
     excludes.length ? `${shared}; Excludes: "${excludes.join(',')}"` : shared
   ]
-  if (bots) files.push(String.raw`Source: "pion\runtime-assets\*"; DestDir: "{app}\runtime-assets"; Tasks: bots; Flags: ignoreversion recursesubdirs createallsubdirs`)
-  if (lite) files.push(String.raw`Source: "pion\service\node_modules\*"; DestDir: "{app}\service\node_modules"; Flags: ignoreversion recursesubdirs createallsubdirs
-${['lite', 'pion'].map(dir => {
+  if (bots) files.push(String.raw`Source: "oneiron\runtime-assets\*"; DestDir: "{app}\runtime-assets"; Tasks: bots; Flags: ignoreversion recursesubdirs createallsubdirs`)
+  if (lite) files.push(String.raw`Source: "oneiron\service\node_modules\*"; DestDir: "{app}\service\node_modules"; Flags: ignoreversion recursesubdirs createallsubdirs
+${['lite', 'oneiron'].map(dir => {
     const when = dir === 'lite' ? 'not creation' : 'creation'
-    return String.raw`Source: "${dir}\bin\pion-native.exe"; DestDir: "{app}\bin"; Tasks: ${when}; Flags: ignoreversion
+    return String.raw`Source: "${dir}\bin\oneiron.exe"; DestDir: "{app}\bin"; Tasks: ${when}; Flags: ignoreversion
 Source: "${dir}\service\*.mjs"; DestDir: "{app}\service"; Tasks: ${when}; Flags: ignoreversion`
   }).join('\n')}`)
   const iss = String.raw`[Setup]
@@ -190,18 +190,18 @@ VersionInfoVersion=${version.split(/[+-]/)[0]}.0
 ArchitecturesAllowed=${architecture}
 ArchitecturesInstallIn64BitMode=${architecture}
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\pion
+DefaultDirName={localappdata}\Programs\oneiron
 DisableProgramGroupPage=yes
 RestartApplications=no
 OutputDir=.
 OutputBaseFilename=${name}
-SetupIconFile=pion\Oneiron.ico
+SetupIconFile=oneiron\Oneiron.ico
 UninstallDisplayIcon={app}\Oneiron.ico
 
 ${files.join('\n')}
 
 [Icons]
-Name: "{userprograms}\Oneiron"; Filename: "{sys}\wscript.exe"; Parameters: "//nologo //E:JScript ""{app}\pion.js"""; WorkingDir: "{app}"; AppUserModelID: "dev.pion.native"; IconFilename: "{app}\Oneiron.ico"
+Name: "{userprograms}\Oneiron"; Filename: "{sys}\wscript.exe"; Parameters: "//nologo //E:JScript ""{app}\oneiron.js"""; WorkingDir: "{app}"; AppUserModelID: "dev.pion.native"; IconFilename: "{app}\Oneiron.ico"
 `
   writeFileSync(join(output, 'Oneiron.iss'), (tasks.length ? '\uFEFF' + iss : iss).replaceAll('\n', '\r\n'))
   return { tool: 'ISCC.exe', args: ['Oneiron.iss'], file: `${name}.exe` }
@@ -218,7 +218,7 @@ function macPackage(root, version, arch, icon, edition) {
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>Oneiron</string>
   <key>CFBundleDisplayName</key><string>Oneiron</string>
-  <key>CFBundleExecutable</key><string>pion</string>
+  <key>CFBundleExecutable</key><string>oneiron-launcher</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${bundleVersion}</string>
   <key>CFBundleVersion</key><string>${bundleVersion}</string>
@@ -228,8 +228,8 @@ function macPackage(root, version, arch, icon, edition) {
   <key>NSLocalNetworkUsageDescription</key><string>连接你配置的局域网模型与工具服务。</string>
 </dict></plist>
 `)
-  writeFileSync(join(contents, 'MacOS/pion'), `#!/bin/sh
-app="$(/usr/bin/dirname "$0")/../Resources/pion"
+  writeFileSync(join(contents, 'MacOS/oneiron-launcher'), `#!/bin/sh
+app="$(/usr/bin/dirname "$0")/../Resources/oneiron"
 case "$1" in -psn_*) shift ;; esac
 exec "$app/node/bin/node" "$app/scripts/desktop-package/launch.mjs" "$@"
 `, { mode: 0o755 })
@@ -248,8 +248,8 @@ export async function stageDesktop({ binary, runtime, output, main, modules, lit
   }
   const windows = node.platform === 'win32'
   binary ??= join(nativeBuildRuntime(source).target, process.env.CARGO_BUILD_TARGET ?? '', 'release',
-    windows ? 'pion-native-dev.exe' : 'pion-native-dev')
-  const root = join(output, windows ? 'pion' : 'image/Oneiron.app/Contents/Resources/pion')
+    windows ? 'oneiron.exe' : 'oneiron')
+  const root = join(output, windows ? 'oneiron' : 'image/Oneiron.app/Contents/Resources/oneiron')
   const paths = desktopPaths(root, node.platform)
   const nodeFile = desktopPaths(runtime, node.platform).node
   const nodeBytes = readFileSync(nodeFile)

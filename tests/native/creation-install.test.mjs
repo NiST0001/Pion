@@ -23,7 +23,7 @@ test('build and install default to creation; a reused GPUI binary requires a mat
     assert.throws(() => parse(['--with-creation', '--without-creation']))
     assert.throws(() => parse(['--without-creation', '--without-creation']))
   }
-  const binary = '/local build/pion-native-dev'
+  const binary = '/local build/oneiron'
   assert.deepEqual(installOptions(['--binary', binary]), { binary, creation: true })
   assert.deepEqual(installOptions(['--binary', binary, '--without-creation']), { binary, creation: false })
   assert.throws(() => installOptions(['--binary', 'relative']))

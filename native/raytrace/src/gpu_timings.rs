@@ -171,7 +171,7 @@ impl Group {
         let reflections = recipe & 2 != 0;
         let ui_lights = recipe & 1 != 0;
         eprintln!(
-            "[pion-raytrace] gpu pass_intervals_only static_idle={static_idle} frames={} viewport={width}x{height} seq_min/max={}/{} moving={moving}/{}{} reflections={reflections} ui_lights={ui_lights}",
+            "[oneiron-raytrace] gpu pass_intervals_only static_idle={static_idle} frames={} viewport={width}x{height} seq_min/max={}/{} moving={moving}/{}{} reflections={reflections} ui_lights={ui_lights}",
             self.frames, self.seq_min, self.seq_max, self.frames, phases,
         );
     }
@@ -212,7 +212,7 @@ impl Aggregate {
         if !idle_due && since.elapsed() < REPORT_INTERVAL { return; }
         for mut group in self.groups.drain(..) { group.report(static_idle); }
         if self.no_slot_attempts != 0 || self.group_overflow_frames != 0 {
-            eprintln!("[pion-raytrace] gpu timing_coverage no_slot_attempts={} group_overflow_frames={}", self.no_slot_attempts, self.group_overflow_frames);
+            eprintln!("[oneiron-raytrace] gpu timing_coverage no_slot_attempts={} group_overflow_frames={}", self.no_slot_attempts, self.group_overflow_frames);
         }
         self.since = None;
         self.last_report = Some(Instant::now());
@@ -242,7 +242,7 @@ impl GpuTimings {
     /// Called only when the enabled device has TIMESTAMP_QUERY.
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let period = queue.get_timestamp_period();
-        if !period.is_finite() || period <= 0.0 { eprintln!("[pion-raytrace] gpu timestamp period invalid; pass timings unmeasurable"); }
+        if !period.is_finite() || period <= 0.0 { eprintln!("[oneiron-raytrace] gpu timestamp period invalid; pass timings unmeasurable"); }
         let slots = std::array::from_fn(|_| Slot {
             queries: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("gpu timings"), ty: wgpu::QueryType::Timestamp, count: (STAGES * 2) as u32 }),
             resolve: device.create_buffer(&wgpu::BufferDescriptor { label: Some("gpu timings resolve"), size: SIZE, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false }),
@@ -286,13 +286,13 @@ impl GpuTimings {
                 State::Pending { rx, info, mask, publication } => match rx.try_recv() {
                     Ok(result) => Some((result, *info, *mask, publication.clone())),
                     Err(mpsc::TryRecvError::Empty) => None,
-                    Err(mpsc::TryRecvError::Disconnected) => { eprintln!("[pion-raytrace] gpu timing callback disconnected; slot retired"); slot.state = State::Retired; None }
+                    Err(mpsc::TryRecvError::Disconnected) => { eprintln!("[oneiron-raytrace] gpu timing callback disconnected; slot retired"); slot.state = State::Retired; None }
                 },
                 _ => None,
             };
             if let Some((result, info, mask, publication)) = result {
                 if let Err(error) = result {
-                    eprintln!("[pion-raytrace] gpu timing map failed; slot retired: {error}");
+                    eprintln!("[oneiron-raytrace] gpu timing map failed; slot retired: {error}");
                     slot.state = State::Retired;
                     continue;
                 }
@@ -306,7 +306,7 @@ impl GpuTimings {
                         slot.state = State::Free;
                     }
                     Err(error) => {
-                        eprintln!("[pion-raytrace] gpu timing mapped view failed; slot retired: {error}");
+                        eprintln!("[oneiron-raytrace] gpu timing mapped view failed; slot retired: {error}");
                         slot.readback.unmap();
                         slot.state = State::Retired;
                     }

@@ -31,7 +31,7 @@ function fixture(t, platform) {
   } else {
     bytes.writeUInt32LE(0xfeedfacf); bytes.writeUInt32LE(0x0100000c, 4)
   }
-  const binary = put(`native/gpui/target/release/pion-native-dev${windows ? '.exe' : ''}`, bytes)
+  const binary = put(`native/gpui/target/release/oneiron${windows ? '.exe' : ''}`, bytes)
   put('target/metadata/node-probe.json', JSON.stringify({ platform, arch, version: 'v24.1.0', modules: '137', sha256: sha256(bytes) }))
   put(windows ? 'target/node/node.exe' : 'target/node/bin/node', bytes)
   put('target/node/LICENSE', 'fixture Node license')
@@ -75,9 +75,9 @@ function fixture(t, platform) {
   for (const name of windows ? ['conpty.node', 'conpty_console_list.node', 'conpty/conpty.dll', 'conpty/OpenConsole.exe'] : ['pty.node', 'spawn-helper']) {
     put(`node_modules/node-pty/prebuilds/${platform}-${arch}/${name}`, bytes)
   }
-  for (const name of Object.keys(NATIVE_ENTRIES)) put(`out/main/${name}.mjs`, 'import "./pion-chunk-live.mjs"')
-  put('out/main/pion-chunk-live.mjs', 'export const foo = () => import("./pion-chunk-lazy.mjs")')
-  put('out/main/pion-chunk-lazy.mjs', 'export * from "./pion-chunk-live.mjs"')
+  for (const name of Object.keys(NATIVE_ENTRIES)) put(`out/main/${name}.mjs`, 'import "./oneiron-chunk-live.mjs"')
+  put('out/main/oneiron-chunk-live.mjs', 'export const foo = () => import("./oneiron-chunk-lazy.mjs")')
+  put('out/main/oneiron-chunk-lazy.mjs', 'export * from "./oneiron-chunk-live.mjs"')
   put('out/main/pion-chunk-old.mjs', 'retired build')
   return { source, options: { binary, main: join(source, 'out/main'), runtime: join(source, 'target'), output: join(source, 'new output') } }
 }
@@ -102,7 +102,7 @@ for (const platform of ['win32', 'darwin']) test(`${platform} local package pres
   assert.equal(read(join(root, windows ? 'Oneiron.ico' : '../Oneiron.icns')), 'icon')
   for (const path of ['profile', 'node/unused.txt', 'runtime-assets/stage2/unrelated', 'service/pion-chunk-old.mjs',
     'service/node_modules/node-pty/build', `service/${sdk}/node_modules/unlisted`]) assert.ok(!existsSync(join(root, path)), path)
-  for (const path of ['native/licenses/THIRD_PARTY_NOTICES.md', 'service/pion-chunk-lazy.mjs', `service/${sdk}/node_modules/nested/package.json`,
+  for (const path of ['native/licenses/THIRD_PARTY_NOTICES.md', 'service/oneiron-chunk-lazy.mjs', `service/${sdk}/node_modules/nested/package.json`,
     ...Object.keys(NATIVE_ENTRIES).map(name => `service/${name}.mjs`)]) assert.ok(existsSync(join(root, path)), path)
   if (windows) {
     assert.deepEqual(installer, { tool: 'ISCC.exe', args: ['Oneiron.iss'], file: 'Oneiron-1.2.3-windows-x64-setup.exe' })
@@ -111,18 +111,18 @@ for (const platform of ['win32', 'darwin']) test(`${platform} local package pres
     assert.match(iss, /Name: "bots"; Description: "智能体运行环境（心智和普通模式）.*Flags: unchecked/)
     assert.doesNotMatch(iss, /Name: "creation"/)
     assert.ok(iss.includes('Excludes: "\\runtime-assets"'))
-    assert.ok(iss.includes('DefaultDirName={localappdata}\\Programs\\pion'))
-    assert.ok(iss.includes('Filename: "{sys}\\wscript.exe"; Parameters: "//nologo //E:JScript ""{app}\\pion.js"""'))
+    assert.ok(iss.includes('DefaultDirName={localappdata}\\Programs\\oneiron'))
+    assert.ok(iss.includes('Filename: "{sys}\\wscript.exe"; Parameters: "//nologo //E:JScript ""{app}\\oneiron.js"""'))
     assert.doesNotMatch(iss, /runminimized/i)
     const cwd = 'D:\\中文 & 100% Oneiron'
     let invocation
     const shell = { Run: (...args) => { invocation = args } }
-    runInNewContext(read(join(root, 'pion.js')), { WScript: { ScriptFullName: `${cwd}\\pion.js`, CreateObject: () => shell } })
+    runInNewContext(read(join(root, 'oneiron.js')), { WScript: { ScriptFullName: `${cwd}\\oneiron.js`, CreateObject: () => shell } })
     assert.equal(shell.CurrentDirectory, cwd)
     assert.deepEqual(invocation, ['".\\node\\node.exe" ".\\scripts\\desktop-package\\launch.mjs"', 0, false])
     assert.ok(iss.includes('OutputDir=.\r\nOutputBaseFilename=Oneiron-1.2.3-windows-x64-setup'))
-    assert.ok(iss.includes('SetupIconFile=pion\\Oneiron.ico'))
-    assert.ok(read(join(root, 'pion.cmd')).includes('"%~dp0node\\node.exe" "%~dp0scripts\\desktop-package\\launch.mjs" %*'))
+    assert.ok(iss.includes('SetupIconFile=oneiron\\Oneiron.ico'))
+    assert.ok(read(join(root, 'oneiron.cmd')).includes('"%~dp0node\\node.exe" "%~dp0scripts\\desktop-package\\launch.mjs" %*'))
     assert.doesNotMatch(iss, /\[(InstallDelete|Run|UninstallDelete)\]/i)
     for (const path of ['lib/worker/conoutSocketWorker.js', 'lib/shared/conout.js', 'lib/conpty_console_list_agent.js',
       'prebuilds/win32-x64/conpty/conpty.dll', 'prebuilds/win32-x64/conpty/OpenConsole.exe']) {
@@ -132,22 +132,22 @@ for (const platform of ['win32', 'darwin']) test(`${platform} local package pres
     assert.equal(installer.tool, '/usr/bin/hdiutil')
     assert.equal(installer.file, 'Oneiron-1.2.3-macos-arm64.dmg')
     assert.deepEqual(installer.args, ['create', '-volname', 'Oneiron', '-srcfolder', 'image', '-format', 'UDZO', installer.file])
-    const entry = read(join(root, '../../MacOS/pion'))
-    assert.ok(entry.includes('/../Resources/pion"'))
+    const entry = read(join(root, '../../MacOS/oneiron-launcher'))
+    assert.ok(entry.includes('/../Resources/oneiron"'))
     assert.ok(entry.includes('exec "$app/node/bin/node" "$app/scripts/desktop-package/launch.mjs" "$@"'))
     const plist = read(join(root, '../../Info.plist'))
-    assert.match(plist, /CFBundleExecutable<\/key><string>pion</)
+    assert.match(plist, /CFBundleExecutable<\/key><string>oneiron-launcher</)
     assert.match(plist, /CFBundleIconFile<\/key><string>Oneiron\.icns</)
     assert.match(plist, /NSMicrophoneUsageDescription/)
     assert.match(plist, /CFBundleVersion<\/key><string>1\.2\.3</)
-    for (const path of ['../../MacOS/pion', '../../MacOS/Oneiron', 'node/bin/node', 'service/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper']) {
+    for (const path of ['../../MacOS/oneiron-launcher', '../../MacOS/Oneiron', 'node/bin/node', 'service/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper']) {
       if (process.platform !== 'win32') assert.ok(statSync(join(root, path)).mode & 0o111, path)
     }
   }
   const moved = join(source, 'moved package #1')
   renameSync(options.output, moved)
   renameSync(join(source, 'node_modules'), join(source, 'offline sources'))
-  const installed = join(moved, windows ? 'pion' : 'image/Oneiron.app/Contents/Resources/pion')
+  const installed = join(moved, windows ? 'oneiron' : 'image/Oneiron.app/Contents/Resources/oneiron')
   const launch = join(installed, 'scripts/desktop-package/launch.mjs')
   const require = createRequire(join(installed, 'service/agent-sidecar.mjs'))
   assert.equal(require.resolve('node-pty'), join(installed, 'service/node_modules/node-pty/lib/index.js'))
@@ -160,7 +160,7 @@ for (const platform of ['win32', 'darwin']) test(`${platform} local package pres
     console.log(JSON.stringify(await Promise.all([[], ['--probe-only']].map(args => desktopLaunch(args, '${platform}')))))`]))
   const [app, probe] = result
   assert.equal(app.cwd, installed)
-  assert.equal(app.executable, join(installed, windows ? 'bin/pion-native.exe' : '../../MacOS/Oneiron'))
+  assert.equal(app.executable, join(installed, windows ? 'bin/oneiron.exe' : '../../MacOS/Oneiron'))
   assert.deepEqual(readFileSync(app.executable), readFileSync(options.binary))
   const base = ['--node', join(installed, windows ? 'node/node.exe' : 'node/bin/node'), '--sidecar', join(installed, 'service/diagnostic-sidecar.mjs')]
   assert.deepEqual(app.argv, [...base, '--interactive', '--read-only-entry', join(installed, 'service/agent-sidecar.mjs'),
@@ -173,7 +173,7 @@ for (const platform of ['win32', 'darwin']) test(`${platform} local package pres
     const node = join(installed, 'node/bin/node')
     rmSync(node)
     symlinkSync(process.execPath, node)
-    const version = execFileSync(join(installed, '../../MacOS/pion'), ['-psn_0_123', '--version'], { env, cwd: source, encoding: 'utf8' })
+    const version = execFileSync(join(installed, '../../MacOS/oneiron-launcher'), ['-psn_0_123', '--version'], { env, cwd: source, encoding: 'utf8' })
     assert.equal(version.trim(), 'Oneiron 1.2.3')
   }
   assert.ok(!existsSync(env.PION_USER_DATA_DIR))
@@ -215,8 +215,8 @@ test('Windows optional creation selects the executable and service graph as a pa
   assert.ok(iss.includes('Excludes: "\\bin,\\service,\\runtime-assets"'))
   assert.match(iss, /Name: "bots"; .*Flags: unchecked/)
   assert.ok(iss.includes('DestDir: "{app}\\runtime-assets"; Tasks: bots;'))
-  for (const [dir, condition] of [['lite', 'not creation'], ['pion', 'creation']]) {
-    for (const file of ['bin\\pion-native.exe', 'service\\*.mjs']) {
+  for (const [dir, condition] of [['lite', 'not creation'], ['oneiron', 'creation']]) {
+    for (const file of ['bin\\oneiron.exe', 'service\\*.mjs']) {
       assert.ok(iss.split('\n').some(line => line.includes(`Source: "${dir}\\${file}"`) && line.includes(`Tasks: ${condition};`)))
     }
   }
@@ -255,9 +255,9 @@ test('package command reuses Cargo release and out/main without build or install
       import { runDesktopPackage } from ${JSON.stringify(cli.href)}
       await runDesktopPackage(['--runtime', 'target', '--output', 'new output'], process.cwd())
     `], { env, cwd: source })
-    const executable = platform === 'win32' ? 'pion/bin/pion-native.exe' : 'image/Oneiron.app/Contents/MacOS/Oneiron'
+    const executable = platform === 'win32' ? 'oneiron/bin/oneiron.exe' : 'image/Oneiron.app/Contents/MacOS/Oneiron'
     assert.ok(existsSync(join(options.output, executable)))
-    const data = readFileSync(join(options.output, platform === 'win32' ? 'pion' : 'image/Oneiron.app/Contents/Resources', icon))
+    const data = readFileSync(join(options.output, platform === 'win32' ? 'oneiron' : 'image/Oneiron.app/Contents/Resources', icon))
     const dimensions = offset => {
       assert.equal(data.toString('ascii', offset + 1, offset + 4), 'PNG')
       assert.equal(data.readUInt32BE(offset + 16), data.readUInt32BE(offset + 20))
@@ -309,7 +309,7 @@ test('staging rejects a different GPUI machine and a missing lazy chunk without 
   assert.ok(!existsSync(options.output))
   bytes.writeUInt16LE(0x8664, 68)
   writeFileSync(options.binary, bytes)
-  rmSync(join(options.main, 'pion-chunk-lazy.mjs'))
-  await assert.rejects(stageDesktop(options, source), /pion-chunk-lazy/)
+  rmSync(join(options.main, 'oneiron-chunk-lazy.mjs'))
+  await assert.rejects(stageDesktop(options, source), /oneiron-chunk-lazy/)
   assert.ok(!existsSync(join(options.output, 'Oneiron.iss')))
 })

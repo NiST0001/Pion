@@ -783,7 +783,7 @@ Screen 保 wall 与 Composer／Topbar／Popup 独立源 Frost、guide／去重�
 
 ## 安装与发布
 
-GPUI 支持 Linux Wayland 源码开发与[显式本机安装](development.md#本机安装linux-wayland)。`npm run install:local` 或 `bash scripts/install-local.sh` 按当前 manifest 版本构建并切换 `pion` 和菜单入口。程序按实际安装根绑定，桌面项和启动器分别转义。GPUI 与当次 Node 服务、共享块、生产依赖及百合图标一起安装；已备好的[智能体运行包](bots.md#运行条件)随本机安装复制。运行沿 Oneiron 配置目录和 SDK 根。安装期间无用户资料写入、窗口启动或联网安装。同版重装与升级只替换所属程序，旧程序无备份，已有独立备份保留。P7 候选维护、平台 ABI、许可和正式发行仍各自验收授权。见[切换台账](native/gpui-transition-ledger.md)和[P7](native/migration/gpui-p7-delivery.md)。
+GPUI 支持 Linux Wayland 源码开发与[显式本机安装](development.md#本机安装linux-wayland)。`npm run install:local` 或 `bash scripts/install-local.sh` 按当前 manifest 版本构建并切换 `oneiron` 和菜单入口。开发和安装共用 `oneiron` 主程序，Windows 为 `oneiron.exe`。Linux 本机安装写入 `oneiron/versions/<版本>`，保留旧目录，移除旧版生成的 `pion` 启动脚本，原菜单入口隐藏。程序按实际安装根绑定，桌面项和启动器分别转义。GPUI 与当次 Node 服务、共享块、生产依赖及百合图标一起安装；已备好的[智能体运行包](bots.md#运行条件)随本机安装复制。运行沿 Oneiron 配置目录和 SDK 根。安装期间无用户资料写入、窗口启动或联网安装。同版重装与升级只替换所属程序，旧程序无备份，已有独立备份保留。P7 候选维护、平台 ABI、许可和正式发行仍各自验收授权。见[切换台账](native/gpui-transition-ledger.md)和[P7](native/migration/gpui-p7-delivery.md)。
 
 以下两条只记录 `6280ed10` 的旧 Electron 安装与发行：
 

@@ -10,7 +10,7 @@ if (args.length === 1 && ['--version', '-v'].includes(args[0])) {
 } else {
   const root = join(import.meta.dirname, '..')
   const service = join(root, 'service')
-  const executable = join(root, 'bin/pion-native-dev')
+  const executable = join(root, 'bin/oneiron')
   let dirs, useProfile = false
   const launch = nativeWorkspaceArguments(args, nativeWindowConfig({}), () => { useProfile = true; return [] })
   if (launch.binary) throw new Error('--binary 仅用于开发启动或安装')

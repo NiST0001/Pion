@@ -2,7 +2,7 @@
 
 桌面工作流的 Windows 安装包首次默认基础版，可勾选「创作工作台」。macOS 和 Linux 的 `creation`、`full` 含创作工作台，`lite`、`agent` 省去创作；`agent`、`full` 内置完整智能体依赖。详见[装配步骤](../../scripts/desktop-package/README.md)。
 
-源码构建默认含[创作工作台](creation.md)。**基础版（Lite）保留「设置 → 创作」的安装说明和 Node 设置路由，裁掉创作编辑器、工程服务、媒体处理和工具工厂。** 两版共用版本号、`pion` 命令、用户配置和 Pi 根。选装参数最多指定一次。
+源码构建默认含[创作工作台](creation.md)。**基础版（Lite）保留「设置 → 创作」的安装说明和 Node 设置路由，裁掉创作编辑器、工程服务、媒体处理和工具工厂。** 两版共用版本号、`oneiron` 命令、用户配置和 Pi 根。选装参数最多指定一次。
 
 在仓库根目录操作。沿用[本机安装](../development.md#本机安装linux-wayland)的 Node ≥ 22.19、本地项目依赖（含 Vite 和已打补丁的 Pi SDK）及 Rust 离线缓存。构建与安装脚本均无自动补依赖步骤。
 
@@ -18,7 +18,7 @@ node scripts/build-native.mjs --node-only --without-creation
 node scripts/build-native.mjs --node-only --with-creation
 ```
 
-`npm run build` 默认含创作。两版共用目标路径：GPUI 默认生成 `native/gpui/target/release/pion-native-dev`（自定义时以构建日志为准），Node 入口和 `pion-chunk-*.mjs` 写到 `out/main/`。`--node-only` 只更新 Node。旧哈希块留给原进程；核对裁剪时，从本次六个入口沿静态和动态导入检查工程、媒体实现，避免混入旧块或仅凭工具名判断。
+`npm run build` 默认含创作。两版共用目标路径：GPUI 默认生成 `native/gpui/target/release/oneiron`（自定义时以构建日志为准），Node 入口和 `oneiron-chunk-*.mjs` 写到 `out/main/`。`--node-only` 只更新 Node。旧哈希块留给原进程；核对裁剪时，从本次六个入口沿静态和动态导入检查工程、媒体实现，避免混入旧块或仅凭工具名判断。
 
 ## 本地选装、更换与移除
 
@@ -29,9 +29,9 @@ npm run install:local -- --with-creation     # 安装创作，或从基础版换
 npm run install:local -- --without-creation  # 安装基础版，或移除创作组件
 ```
 
-[安装脚本](../../scripts/install-local.mjs)先校验 SDK 补丁，独立构建到本次暂存区，使用 `bin/pion-native-dev`、`node/bin/node` 和 `service/` 下的六个 Node 入口、共享块及生产依赖。安装目录为 `$XDG_DATA_HOME/pion/versions/<版本>`，默认在 `~/.local/share/` 下，版本取 `package.json`。重新安装替换当前程序，无备份；配置、工程、素材、授权和已保存任务保留。
+[安装脚本](../../scripts/install-local.mjs)先校验 SDK 补丁，独立构建到本次暂存区，使用 `bin/oneiron`、`node/bin/node` 和 `service/` 下的六个 Node 入口、共享块及生产依赖。安装目录为 `$XDG_DATA_HOME/oneiron/versions/<版本>`，默认在 `~/.local/share/` 下，版本取 `package.json`。重新安装替换当前程序，无备份；配置、工程、素材、授权和已保存任务保留。
 
-菜单和 `~/.local/bin/pion` 共用[已装程序](../../scripts/launch-local.mjs)，启动无需 Vite 或 Cargo。`~/.local/bin/pion --version` 只显示产品和版本号；在「设置 → 创作」区分未安装、已关闭和已开启。选装参数只在构建、安装或开发启动时使用。
+菜单和 `~/.local/bin/oneiron` 共用[已装程序](../../scripts/launch-local.mjs)，启动无需 Vite 或 Cargo。`~/.local/bin/oneiron --version` 只显示产品和版本号；在「设置 → 创作」区分未安装、已关闭和已开启。选装参数只在构建、安装或开发启动时使用。
 
 ## 开发与构建选择
 
@@ -46,7 +46,7 @@ node scripts/dev-native.mjs --with-creation        # 直接指定含创作版
 
 - `./dev.sh`、`npm run dev` 和 `npm start` 用环境变量选择版本。`PION_NATIVE_DEV_CREATION=0` 只影响开发构建。命令行选装参数请直接传给 `scripts/dev-native.mjs`，优先于环境变量。
 - [共用构建脚本](../../scripts/native-dev-runtime.mjs)默认启用 Cargo feature `creation`，Lite 传 `--no-default-features`；Vite 将 `__PION_CREATION__` 替换为对应布尔值。开发构建只用 `agent-sidecar`、`agent-runtime`、`policy-client` 三入口，缓存键区分两版。生产另含 `profile-sidecar`、`diagnostic-sidecar` 和 `data-migration`。
-- 开发和安装的 `--binary /绝对路径/pion-native-dev` 原样复用二进制，脚本未检测其编译选项。使用 Lite 二进制时同时选 Lite 后端。显式提供业务入口时也需自行配对。
+- 开发和安装的 `--binary /绝对路径/oneiron` 原样复用二进制，脚本未检测其编译选项。使用 Lite 二进制时同时选 Lite 后端。显式提供业务入口时也需自行配对。
 
 ## Node 依赖与裁剪范围
 

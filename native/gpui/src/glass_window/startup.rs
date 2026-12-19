@@ -19,7 +19,7 @@ pub(super) fn after_material_present(owner: Weak<RefCell<GraphicsState>>, app: A
             let kind = if state.preferences.forced_colors { "high-contrast GPUI" } else { "shared glass/GPUI" };
             eprintln!("[oneiron-native] {kind} frame submitted at {}x{}", size.0, size.1);
             if let Some(start) = state.startup_probe {
-                eprintln!("[pion-startup] stage=first_material_present_return elapsed_ms={:.3} size={}x{} present_feedback=none",
+                eprintln!("[oneiron-startup] stage=first_material_present_return elapsed_ms={:.3} size={}x{} present_feedback=none",
                     ms(start.elapsed()), size.0, size.1);
             }
             (false, state.startup_probe)
@@ -27,7 +27,7 @@ pub(super) fn after_material_present(owner: Weak<RefCell<GraphicsState>>, app: A
     };
     if failed || probe.is_some() {
         if let Some(start) = probe {
-            eprintln!("[pion-startup] stage=normal_quit_requested elapsed_ms={:.3}", ms(start.elapsed()));
+            eprintln!("[oneiron-startup] stage=normal_quit_requested elapsed_ms={:.3}", ms(start.elapsed()));
         }
         shutdown::request(&state, &app);
     }
@@ -56,9 +56,9 @@ impl GraphicsState {
         let gpu_frame_profile = context.gpu_frame_profile_requested();
         if gpu_frame_profile {
             if self.preferences.forced_colors {
-                eprintln!("[pion-gpu-profile] stage=startup status=no_samples reason=forced_colors");
+                eprintln!("[oneiron-gpu-profile] stage=startup status=no_samples reason=forced_colors");
             } else if !device.features().contains(gpui_wgpu::wgpu::Features::TIMESTAMP_QUERY) {
-                eprintln!("[pion-gpu-profile] stage=startup status=no_samples reason=TIMESTAMP_QUERY_unsupported");
+                eprintln!("[oneiron-gpu-profile] stage=startup status=no_samples reason=TIMESTAMP_QUERY_unsupported");
             }
         }
         // A saved Reference/legacy choice must avoid the Post graph's allocation
@@ -75,7 +75,7 @@ impl GraphicsState {
         if let (Some(start), Some(build)) = (self.startup_probe, build) {
             let info = context.adapter.get_info();
             let includes = if self.preferences.forced_colors { "scene,validation" } else { "pipelines,resources,validation" };
-            eprintln!("[pion-startup] stage=new_shared init_ms={:.3} duration_ms={:.3} includes={includes} backend={:?} device={:?} adapter={:?}",
+            eprintln!("[oneiron-startup] stage=new_shared init_ms={:.3} duration_ms={:.3} includes={includes} backend={:?} device={:?} adapter={:?}",
                 ms(build - start), ms(build.elapsed()), info.backend, info.device_type, info.name);
         }
 

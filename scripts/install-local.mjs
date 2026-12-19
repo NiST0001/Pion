@@ -49,7 +49,7 @@ async function prepare(stage, options) {
     mkdirSync(dirname(dest), { recursive: true })
     copyFileSync(source, dest)
   }
-  copy(executable, 'bin/pion-native-dev')
+  copy(executable, 'bin/oneiron')
   copy(process.execPath, 'node/bin/node')
   const nodeLicense = join(dirname(process.execPath), '../LICENSE')
   if (existsSync(nodeLicense)) copy(nodeLicense, 'node/LICENSE')
@@ -94,10 +94,12 @@ Exec=${desktopString(exec)}
 Icon=${desktopString(icon)}
 Terminal=false
 Categories=Development;
-Keywords=ai;coding;agent;pi;pion;gpui;
+Keywords=ai;coding;agent;pi;oneiron;gpui;
 StartupWMClass=dev.pion.native
 `
-  writeFileSync(join(menus, 'pion.desktop'), entry)
+  writeFileSync(join(menus, 'oneiron.desktop'), entry)
+  const legacy = join(menus, 'pion.desktop')
+  if (existsSync(legacy)) writeFileSync(legacy, entry + 'NoDisplay=true\n')
   // Match the Wayland app_id without adding a second menu item.
   writeFileSync(join(menus, 'dev.pion.native.desktop'), entry + 'NoDisplay=true\n')
   spawnSync('update-desktop-database', [menus], { stdio: 'inherit' })
@@ -108,8 +110,8 @@ async function install(options) {
   const home = homedir()
   const xdg = process.env.XDG_DATA_HOME
   const data = xdg && isAbsolute(xdg) ? xdg : join(home, '.local/share')
-  const versions = join(data, 'pion/versions')
-  const launcher = join(home, '.local/bin/pion')
+  const versions = join(data, 'oneiron/versions')
+  const launcher = join(home, '.local/bin/oneiron')
   mkdirSync(versions, { recursive: true })
   const installed = realpathSync(versions)
   const dest = join(installed, app.version)
@@ -127,13 +129,19 @@ async function install(options) {
       if (active === dest) renameSync(retired, dest)
       throw error
     }
-    const script = `#!/bin/sh\n${binding(dest)}\nexec "$APP_DIR/node/bin/node" "$APP_DIR/scripts/launch-local.mjs" "$@"\n`
+    const launch = 'exec "$APP_DIR/node/bin/node" "$APP_DIR/scripts/launch-local.mjs" "$@"\n'
+    const script = `#!/bin/sh\n${binding(dest)}\n${launch}`
     const temp = `${launcher}.${process.pid}`
     writeFileSync(temp, script, { mode: 0o755 })
     renameSync(temp, launcher)
     const icon = join(dest, 'lily.png')
-    copyFileSync(icon, join(data, 'pion/icon.png'))
+    copyFileSync(icon, join(data, 'oneiron/icon.png'))
     registerDesktop(data, launcher, icon)
+    const legacy = join(home, '.local/bin/pion')
+    if (existsSync(legacy)) {
+      const old = readFileSync(legacy, 'utf8')
+      if (old.startsWith("#!/bin/sh\nAPP_DIR='") && old.endsWith(`'\n${launch}`)) rmSync(legacy)
+    }
     if (active && active !== dest) rmSync(active, { recursive: true })
     console.log(`[Oneiron] ${app.version} 已安装到 ${dest}。从应用菜单或 ${launcher} 启动。`)
   } finally {

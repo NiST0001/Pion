@@ -2,7 +2,7 @@
 
 > GPUI 与 probe 统一采用用户确认性能达标的唯一 Screen 配方。原 SDF／L4 法线乘有界虚拟厚度作单次 UV／RGB 偏移，透射按模糊质量使用 4／8／16 次正权 mip Frost 采样，零模糊精确旁路；反射保持背景屏幕近似和有限 UI 灯形状屏幕光瓣，以及实际灯面 Z、接收朝向与 clip 距离。`RenderOptions` 仅保 `render_scale`、`glass_reflections`、`ui_lights`。旧物理参考、Full／Coarse、Post 与灯缓存退出，原直视灯、guide、去重、输入／IME、帧预算和 owner 保持。用户拒绝的 mirror／compactbell 修整保持撤回；用户性能确认与历史 CPU／GPU／窗口收据分别记账。见[唯一 Screen 记录](../../docs/native/history/gpui-screen-space-glass.md)。
 
-[`src/main.rs`](src/main.rs) 是 `pion-native-dev` 统一开发 wrapper，由 [`scripts/dev-native.mjs`](../../scripts/dev-native.mjs) 启动。当前 Linux Wayland 窗口调用 `glass_window::run_with_preferences`，GPUI 承载 `gpui-base::Textarea` 和按钮；背景与输入框底板复用 `raytrace::Renderer`，F12 直达设置的外观页。开发启动器默认打开业务工作区，`--diagnostics` 仅作本地预览。诊断与业务 sidecar 各自等待实际关闭。渲染细节见 [`../raytrace/README.md`](../raytrace/README.md)。
+[`src/main.rs`](src/main.rs) 是 `oneiron` 的开发与正式版共用入口，由 [`scripts/dev-native.mjs`](../../scripts/dev-native.mjs) 启动。当前 Linux Wayland 窗口调用 `glass_window::run_with_preferences`，GPUI 承载 `gpui-base::Textarea` 和按钮；背景与输入框底板复用 `raytrace::Renderer`，F12 直达设置的外观页。开发启动器默认打开业务工作区，`--diagnostics` 仅作本地预览。诊断与业务 sidecar 各自等待实际关闭。渲染细节见 [`../raytrace/README.md`](../raytrace/README.md)。
 
 [`src/lib.rs`](src/lib.rs) 保留协议、所有权、业务纯数据模型与原生适配，包含会话和历史投影、主题、认证状态、终端状态、显示与停靠布局、剪贴板等模块；这些库的保留与当前窗口的业务绘制分开。`Cargo.toml` 同时依赖 [`raytrace`](../raytrace/Cargo.toml) 和纯计算库 [`ui`](../ui/README.md)，后者也由 raytrace 使用。
 

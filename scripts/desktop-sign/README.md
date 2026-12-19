@@ -15,7 +15,7 @@ node scripts/desktop-sign/sign.mjs --stage oneiron-stage @sign
 node scripts/desktop-sign/sign.mjs --media 'oneiron-stage/Oneiron-<版本>-windows-<架构>-setup.exe' @sign
 ```
 
-目录步骤处理 `pion/bin` 直属的自有 EXE 和 DLL，保留第三方 Node、PTY 和智能体运行包原签名，请另行核验。介质步骤只签选定的安装程序。每次签名使用 SHA-256 摘要和时间戳，随后 `signtool verify /pa /all /v`。Inno 生成的卸载程序签名需单独配置。
+目录步骤处理 `oneiron/bin` 直属的自有 EXE 和 DLL，保留第三方 Node、PTY 和智能体运行包原签名，请另行核验。介质步骤只签选定的安装程序。每次签名使用 SHA-256 摘要和时间戳，随后 `signtool verify /pa /all /v`。Inno 生成的卸载程序签名需单独配置。
 
 ## macOS / Developer ID
 
@@ -30,6 +30,6 @@ node scripts/desktop-sign/sign.mjs --media "$dmg" --identity "$identity"
 node scripts/desktop-sign/sign.mjs --media "$dmg" --notarize --keychain-profile 'Oneiron Release'
 ```
 
-- 目录步骤将暂存的 `Contents/MacOS/pion` Shell 入口换成与 GPUI 同架构的 [Mach-O 启动器](launcher.m)，仍转交随包 Node 和 `desktop-package/launch.mjs`。按从内到外的顺序重签资源目录内的 Mach-O（含 Node、PTY 和随包工具）、GPUI 与 `Oneiron.app`，逐个验证，最终深度验证应用包。启用 Hardened Runtime，仅 Node 使用 [JIT 权限](node.entitlements.plist)。提前核对第三方重签许可、原有权限与实际加载的库。
+- 目录步骤将暂存的 `Contents/MacOS/oneiron-launcher` Shell 入口换成与 GPUI 同架构的 [Mach-O 启动器](launcher.m)，仍转交随包 Node 和 `desktop-package/launch.mjs`。按从内到外的顺序重签资源目录内的 Mach-O（含 Node、PTY 和随包工具）、GPUI 与 `Oneiron.app`，逐个验证，最终深度验证应用包。启用 Hardened Runtime，仅 Node 使用 [JIT 权限](node.entitlements.plist)。提前核对第三方重签许可、原有权限与实际加载的库。
 - 制作介质：在 `oneiron-stage` 内建立 `ln -s /Applications image/Applications`，再运行 `hdiutil create -volname Oneiron -srcfolder image -format UDZO 'Oneiron-<版本>-macos-<架构>.dmg'`，回仓库根目录签 DMG。文件名中的版本和架构替换为实际值（`arm64` 或 `x64`）。
 - 公证步骤先验证 DMG 签名，执行 `notarytool submit --wait`，仅在结果为 `Accepted` 后执行 `stapler staple` 和 `validate`。中断时先从 Apple 查询原提交。已确认同一 DMG 获批后，可用 `node scripts/desktop-sign/sign.mjs --media "$dmg" --staple` 单独计划贴票和验证，执行时需联网获取票据，无重复提交。最后另验离线 Gatekeeper、首次启动、Node JIT 与原生模块。

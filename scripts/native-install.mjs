@@ -20,7 +20,7 @@ function normalize(o) {
   return { ...Object.fromEntries([...keys, 'installationId', 'mode'].map(k => [k, o[k]])),
     ...(launch.notificationExecutable === undefined ? {} : { notificationExecutable: launch.notificationExecutable }) }
 }
-const paths = o => ({ version: join(o.prefix, 'versions', o.installationId), launcher: join(o.prefix, 'bin', `pion-native-${o.installationId}`), inventory: join(o.prefix, `inventory-${o.installationId}.json`) })
+const paths = o => ({ version: join(o.prefix, 'versions', o.installationId), launcher: join(o.prefix, 'bin', `oneiron-${o.installationId}`), inventory: join(o.prefix, `inventory-${o.installationId}.json`) })
 const removalReceipt = o => join(o.prefix, `uninstalled-${o.installationId}.json`)
 function launcher(o, manifest) {
   const cmd = nativeLaunchCommand({ ...o, candidate: paths(o).version }, manifest)

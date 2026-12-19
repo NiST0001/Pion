@@ -73,7 +73,7 @@ const workspaceArgs = [
 test('complete explicit paths select read-only; interactive forwards the opt-in and system helpers', () => {
   const config = { nodePtyRoot: '/helpers/pty', notificationExecutable: '/helpers/notify', uiPreferences: '/local/ui.json' }
   const uiArgs = ['--ui-preferences', '/local/ui.json']
-  const binary = '/local build/pion-native-dev'
+  const binary = '/local build/oneiron'
   assert.deepEqual(nativeWorkspaceArguments(['--binary', binary], config), {
     mode: 'diagnostics', binary, probe: false, argv: uiArgs
   })
@@ -248,7 +248,7 @@ test('explicit public metadata configuration requires both roots without stat or
 test('Cargo reports the current platform executable even with a namespaced Windows manifest', () => {
   const manifest = join(process.cwd(), 'native', 'gpui', 'Cargo.toml')
   const report = nativeCargoReport(manifest)
-  const artifact = { reason: 'compiler-artifact', target: { name: 'pion-native-dev', kind: ['bin'] }, executable: process.execPath }
+  const artifact = { reason: 'compiler-artifact', target: { name: 'oneiron', kind: ['bin'] }, executable: process.execPath }
   report.onLine(JSON.stringify({ ...artifact, manifest_path: join(process.cwd(), 'other', 'Cargo.toml') }))
   report.onLine(JSON.stringify({ ...artifact, manifest_path: windows ? toNamespacedPath(manifest.toLowerCase()) : manifest }))
   report.onLine(JSON.stringify({ reason: 'build-finished', success: true }))

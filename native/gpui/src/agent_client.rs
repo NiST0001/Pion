@@ -254,7 +254,7 @@ impl ReadOnlyClient {
         let (close_tx,closed)=mpsc::sync_channel(1);
         let stop=commands.closing.clone();let wake=commands.wake.clone();
         // The guardian exists before Child::spawn; no child is handed to a failing thread spawn.
-        let guardian=thread::Builder::new().name("pion-readonly-owner".into()).spawn(move || {
+        let guardian=thread::Builder::new().name("oneiron-readonly-owner".into()).spawn(move || {
             let result=guardian::own(paths,epoch,rx,tx,stop,mode,history_wake,wake,hints);
             let _=close_tx.send(result);
         }).map_err(|_|"guardian start failed")?;

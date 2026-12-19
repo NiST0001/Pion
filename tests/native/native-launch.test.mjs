@@ -12,7 +12,7 @@ const roots = { candidate: '/synthetic/candidate', userData: '/synthetic/native-
 const environment = { WAYLAND_DISPLAY: 'wayland-fixture', XDG_RUNTIME_DIR: '/synthetic/runtime' }
 function manifestFixture({ pty = false, sdkVersion = '1.4.0' } = {}) {
   const node = { version: 'v24.1.0', modules: '137', platform: 'linux', arch: 'x64', sha256: 'a'.repeat(64) }
-  const paths = [['bin/pion-native', 'gpui'], ['node/bin/node', 'node'],
+  const paths = [['bin/oneiron', 'gpui'], ['node/bin/node', 'node'],
     ...Object.keys(NATIVE_ENTRIES).map(name => [`service/${name}.mjs`, 'service']),
     ...requiredSdkFiles(sdkVersion).map(path => [path, 'sdk']),
     ...['node-probe.json', 'bundle-receipt.json', 'production-dependencies.json', 'rust-dependencies.json', 'license-evidence.json'].map(file => [`metadata/${file}`, 'metadata']),
@@ -58,7 +58,7 @@ test('CLI has unique explicit action and no make-default/install/fallback surfac
 
 test('argv uses checked package identities, paired library roots and independent config root', () => {
   const command = nativeLaunchCommand(prepareNativeLaunch({ ...roots, cwd: '/synthetic/project with spaces' }), manifestFixture({ sdkVersion: '1.5.2', pty: true }))
-  assert.equal(command.executable, '/synthetic/candidate/bin/pion-native')
+  assert.equal(command.executable, '/synthetic/candidate/bin/oneiron')
   for (const name of ['agent-sidecar', 'profile-sidecar', 'diagnostic-sidecar', 'agent-runtime', 'policy-client', 'data-migration']) assert.equal(command.layout.entries[name], `/synthetic/candidate/service/${name}.mjs`)
   assert.equal(command.layout.manifest, '/synthetic/candidate/native-runtime.manifest.json')
   assert.deepEqual(command.argv.slice(0, 4), ['--node', '/synthetic/candidate/node/bin/node', '--sidecar', '/synthetic/candidate/service/diagnostic-sidecar.mjs'])
@@ -76,7 +76,7 @@ test('SDK pins and administrative release evidence stay outside ordinary launch 
   manifest.sdk = { version: 'future-sdk', hostPatchVersion: 99 }
   manifest.blockers = []
   manifest.release = 'local-only'
-  assert.equal(nativeLaunchCommand(roots, manifest).executable, '/synthetic/candidate/bin/pion-native')
+  assert.equal(nativeLaunchCommand(roots, manifest).executable, '/synthetic/candidate/bin/oneiron')
 })
 
 test('interactive helpers require explicit mode, candidate P6 identity and helper path', () => {
@@ -145,7 +145,7 @@ test('check failure, aliases into old roots, mismatched target and missing Wayla
 test('installation/upgrade/uninstall remain immutable blocked proposals with program ownership only', () => {
   const options = { ...roots, prefix: '/synthetic/native-install', versionDirectory: '/synthetic/native-install/v-next', manifest: manifestFixture() }
   const plan = planNativeInstallation(options), removal = planNativeUninstall(options)
-  assert.equal(plan.status, 'blocked'); assert.equal(plan.launcherName, 'pion-native')
+  assert.equal(plan.status, 'blocked'); assert.equal(plan.launcherName, 'oneiron')
   assert.ok(Object.isFrozen(plan.files)); assert.ok(Object.isFrozen(removal.files))
   assert.ok(removal.files.every(file => file.startsWith(options.versionDirectory + '/')))
   assert.ok(!removal.files.some(file => file.startsWith(roots.userData) || file.startsWith(roots.sdkAgentDir) || file.startsWith(roots.legacyRoot)))

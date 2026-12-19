@@ -40,7 +40,7 @@ for (const production of [false, true]) {
       const stage = await mkdtemp(join(root, 'stage-'))
       const files = await buildNativeNode(root, stage, { production })
       assert.ok(files.includes('policy-client.mjs'))
-      assert.equal(files.filter(name => !name.startsWith('pion-chunk-')).length, production ? 6 : 3)
+      assert.equal(files.filter(name => !name.startsWith('oneiron-chunk-')).length, production ? 6 : 3)
       const code = (await Promise.all(files.map(name => readFile(join(stage, 'main', name), 'utf8')))).join('\n')
       assert.match(code, /["']1\.2\.3["']/)
       assert.doesNotMatch(code, /__PION_APP_VERSION__|package\.json/)

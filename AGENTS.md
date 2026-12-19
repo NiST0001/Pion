@@ -1,6 +1,6 @@
 # Oneiron 开发约定
 
-Oneiron 是 pi coding agent 的 GPUI 桌面应用，采用 MIT 许可证。产品名用 Oneiron，npm 包名用 `oneiron`；默认配置目录为 `oneiron`，安装目录沿用 `pion`，保留 `PION_*` 环境变量、可执行命令与内部 ID。内置工具按 `src/shared/capabilities.ts` 的 `ONEIRON_TOOLS` 以 `oneiron_*` 注册。旧工具名仅兼容历史与已存设置，匹配原始调用和结果时保留原名。GPUI 是唯一桌面前端；Node/TypeScript 业务服务、Pi SDK 与业务 sidecar 仍必需。见 [GPUI 切换台账](docs/native/gpui-transition-ledger.md)。
+Oneiron 是 pi coding agent 的 GPUI 桌面应用，采用 MIT 许可证。产品名用 Oneiron，npm 包名用 `oneiron`；默认配置目录、安装目录、桌面主进程和命令统一用 `oneiron`，保留 `PION_*` 环境变量与内部 ID。内置工具按 `src/shared/capabilities.ts` 的 `ONEIRON_TOOLS` 以 `oneiron_*` 注册。旧工具名仅兼容历史与已存设置，匹配原始调用和结果时保留原名。GPUI 是唯一桌面前端；Node/TypeScript 业务服务、Pi SDK 与业务 sidecar 仍必需。见 [GPUI 切换台账](docs/native/gpui-transition-ledger.md)。
 输出和编辑要精简高效，不要冗余和废话。能复用的一定要复用，特别是前端。少做测试。
 禁止使用“不是A而是B”这种句式，除非有绝对必要。
 禁止使用“不能/不等于/不把/不是/不能看作/”等类似内容。
@@ -33,7 +33,7 @@ GPUI 的 `PION_NATIVE_UI_LIGHTS`、`PION_NATIVE_GLASS_REFLECTIONS` 缺省均为 
 旧实体光学、Full／Coarse、快速磨砂与 Post 的实现取舍和验收仅归历史快照，见[透射成本](docs/native/history/gpui-glass-transmission-cost-cleanup.md)、[快速磨砂](docs/native/history/gpui-fast-frost-sampling.md)及[后模糊](docs/native/history/gpui-post-transmission-frost.md)。历史证据、未知完成 owner 与许可范围保持；当前渲染契约见[渲染说明](native/raytrace/README.md)。无背景 Bloom、玻璃/UI 全屏 Bloom、跨帧玻璃历史或预热。
 
 历史区域 GPU、粗格、火花抑制及实时路径收据见[接线记录](docs/native/gpui-glass-composer.md)，各守所属快照；#3/#21 与旧 GPU 287205 的未知完成状态保原 owner。
-当前使用 `native/raytrace/` 混合渲染库，GPUI 是唯一窗口入口。开发入口经 `scripts/dev-native.mjs` → `native/gpui` 的 `pion-native-dev`，当前由 `glass_window::run_with_preferences` 承载 GPUI 本地输入框，`gpui-base` 现成输入/按钮复用编辑与 IME，底板沿已有光追玻璃材质；`native/gpui-wgpu/` 固定来源本地补丁在同一设备、队列、surface 的 GPUI 绘制链合成材质。Node 诊断与业务各自的关闭屏障保留；诊断预览的本地草稿与选择路径仅存内存，本地状态嵌入 Composer，picker/IME/动效与 unknown 原生命周期保持；Composer 由实测布局映射，显式媒体路径另登记 Z 分离的圆形附件玻璃，设备与注册错误锁存，正常关闭先等实际 GPU，未知持原 App/窗口/设备。GPUI 业务纯库、主题和 clipboard 适配继续保留。旧曲线／粒子背景、体积雾平流／合成／深度积分及点阵 Bloom 退出；黎明的像素薄雾与辉光在背景着色器内生成。历史记录及收据守所属快照，见[背景记录](docs/gpui-ui-background-reset.md)。
+当前使用 `native/raytrace/` 混合渲染库，GPUI 是唯一窗口入口。开发入口经 `scripts/dev-native.mjs` → `native/gpui` 的 `oneiron`，当前由 `glass_window::run_with_preferences` 承载 GPUI 本地输入框，`gpui-base` 现成输入/按钮复用编辑与 IME，底板沿已有光追玻璃材质；`native/gpui-wgpu/` 固定来源本地补丁在同一设备、队列、surface 的 GPUI 绘制链合成材质。Node 诊断与业务各自的关闭屏障保留；诊断预览的本地草稿与选择路径仅存内存，本地状态嵌入 Composer，picker/IME/动效与 unknown 原生命周期保持；Composer 由实测布局映射，显式媒体路径另登记 Z 分离的圆形附件玻璃，设备与注册错误锁存，正常关闭先等实际 GPU，未知持原 App/窗口/设备。GPUI 业务纯库、主题和 clipboard 适配继续保留。旧曲线／粒子背景、体积雾平流／合成／深度积分及点阵 Bloom 退出；黎明的像素薄雾与辉光在背景着色器内生成。历史记录及收据守所属快照，见[背景记录](docs/gpui-ui-background-reset.md)。
 
 当前玻璃工作区首阶段已接业务源码：默认 GPUI 开发启动器复用常规 Oneiron profile 与 Pi agent 根并启用交互；工作树用于构建和启动，初始项目由 profile 的项目登记决定。Oneiron 业务与诊断入口均默认显示首页，进入工作区后恢复侧栏和原分栏；交互首页在列表就绪后按当前选择准备 Pi SDK，已保存会话走恢复，空项目走 UUID 新稿启动，复用信任、策略与原选择回执，无消息发送，重绘及普通失败保持单次；普通诊断页以本地示例标明来源；手动覆盖须向内部启动器传齐四项业务路径，默认只读，显式加 `--interactive` 才开放文本发送、流式回复、停止和所属会话的权限/提问卡片。参数见[开发说明](docs/development.md#当前玻璃工作区显式业务入口)。后续业务接线见[当前功能约束](docs/feature-contracts.md#当前-gpui-玻璃入口补迁仅源码)。启动器回归使用临时 HOME/XDG/Pi 根和 fixture 可执行文件，真实资料、GUI 和提供商请求另行验收。
 
@@ -259,6 +259,6 @@ Oneiron 首页开场与「设置 → 外观 → 启动动画」共用 `native/gp
 
 - 用户要求安装 Oneiron 时，默认将当前版本末位加一（patch），明确指定版本时以指定值为准。同一次安装重试沿用本次版本。同步 `package.json`、`package-lock.json` 两处根版本、依赖清单中的锁文件摘要与 `src/shared/release-notes.ts`。此约定仅适用于助手执行安装请求，安装脚本本身保持按 manifest 安装。
 
-- Linux Wayland [本机安装](docs/development.md#本机安装linux-wayland)沿 `npm run install:local` → `scripts/install-local.sh` / `install-local.mjs`，复用 GPUI release 和六入口 Node 构建，`launch-local.mjs` 直接启动已装程序。版本取根 manifest，同版重装、升级均直接替换所属 GPUI 程序，无备份。当前用户的 `pion` 和菜单共用实际安装路径，百合图标取 `native/gpui/icons/lily.png`。显式安装与 P7 候选维护分开，资料、既有备份及历史程序保留。
+- Linux Wayland [本机安装](docs/development.md#本机安装linux-wayland)沿 `npm run install:local` → `scripts/install-local.sh` / `install-local.mjs`，复用 GPUI release 和六入口 Node 构建，`launch-local.mjs` 直接启动已装程序。版本取根 manifest，同版重装、升级均直接替换所属 GPUI 程序，无备份。当前用户的 `oneiron` 和菜单共用实际安装路径，升级时移除旧版生成的 `pion` 启动脚本，百合图标取 `native/gpui/icons/lily.png`。显式安装与 P7 候选维护分开，资料、既有备份及历史程序保留。
 - 旧 Electron `dist*`、本机安装、Playwright/CDP 与旧 quality/release 只归历史快照。开发构建不生产安装包；候选包与发行阻断，实际平台、G4–G7、许可与 notices、安装/默认切换分别验收和授权。Linux Wayland 保原入口；Windows Win32 固定 Vulkan、macOS AppKit 固定 Metal，共用 `native/gpui-wgpu/`。`scripts/dev.mjs` 负责 npm 开发入口，`scripts/desktop-runtime/` 与 `scripts/desktop-package/` 负责本地资源与安装介质装配。`.github/workflows/desktop-installers.yml` 手动构建 Windows x64 未签名安装包、macOS ARM64／x64 未签名 DMG 和 Linux x64 Wayland 应用压缩包，平台检查同范围。Windows 首次安装默认基础版，创作和随包智能体独立勾选，主程序和服务按创作选项配套安装。macOS 和 Linux 由两次构建产出 Lite、Creation，以及内置完整智能体依赖的 Agent、Full。缺目标资源时仅提供前两版。`scripts/desktop-sign/` 仅在明确授权后签名或公证。Windows/macOS Git 文件事务走同版主程序的 `--git-fs-worker`。源码交叉检查与实机验收分开，详见[平台矩阵](docs/development.md#桌面平台支持矩阵)。
 - 打包/打标签前准备 `src/shared/release-notes.ts`，按版本倒序，只写实际交付变化；发布后核对并同步 GitHub Release。不把本地安装当正式发布，包生成后改日志不能声称已进旧包。

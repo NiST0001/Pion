@@ -5,7 +5,7 @@
 # 用法:
 #   ./dev.sh                    # 启动当前工作树的 GPUI 开发版（Linux Wayland）
 #   ./dev.sh --native           # 兼容旧用法，等同 ./dev.sh
-#   ./dev.sh --binary /绝对路径/pion-native-dev  # 复用已有原生二进制
+#   ./dev.sh --binary /绝对路径/oneiron  # 复用已有原生二进制
 #   ./dev.sh --probe-only       # 仅验证 sidecar 握手与关闭，无 GUI
 #   ./dev.sh --branch           # 交互选择本地分支后启动
 #   ./dev.sh --branch <name>    # 启动指定本地分支的现有工作树（也支持 -b / --branch=<name>）

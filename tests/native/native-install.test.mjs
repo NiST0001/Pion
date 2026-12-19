@@ -154,7 +154,7 @@ async function syntheticPackage(root, sdkVersion) {
   const entries = Object.fromEntries(Object.keys(NATIVE_ENTRIES).map(name => [name, `service/${name}.mjs`]))
   const files = []
   for (const [path, component] of [
-    ['bin/pion-native', 'gpui'], ['node/bin/node', 'node'],
+    ['bin/oneiron', 'gpui'], ['node/bin/node', 'node'],
     ...Object.values(entries).map(path => [path, 'service']),
     ...requiredSdkFiles(sdkVersion).map(path => [path, 'sdk']),
     ...['node-probe', 'bundle-receipt', 'production-dependencies', 'rust-dependencies', 'license-evidence'].map(name => [`metadata/${name}.json`, 'metadata'])
@@ -251,7 +251,7 @@ test('isolated CLI lifecycle removes only the chosen offline version and leaves 
   const ownFiles = [original.launcher, ...[manifestName, ...manifest.files.map(file => file.path)].map(path => join(original.version, path))]
   const before = await Promise.all(ownFiles.map(path => fs.readFile(path)))
   assert.ok((await fs.stat(original.launcher)).mode & 0o100)
-  assert.ok((await fs.stat(join(original.version, 'bin/pion-native'))).mode & 0o100)
+  assert.ok((await fs.stat(join(original.version, 'bin/oneiron'))).mode & 0o100)
   assert.match(before[0].toString(), /env -i/)
   for (const path of [upgrade.launcher, join(cfg.prefix, 'inventory-v2.json'),
     ...[manifestName, ...manifest.files.map(file => file.path)].map(path => join(upgrade.version, path))]) {

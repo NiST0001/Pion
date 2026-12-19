@@ -1,11 +1,14 @@
 [package]
-name = "pion-native-dev"
+name = "oneiron"
 description = "Oneiron GPUI desktop application"
 version = "0.1.0"
 edition = "2024"
 publish = false
-default-run = "pion-native-dev"
+default-run = "oneiron"
 license = "MIT"
+
+[lib]
+name = "pion_native_dev"
 
 [features]
 default = ["creation"]
@@ -66,7 +69,7 @@ debug = 0
 
 # Keep native UI, layout and rendering hot paths optimized in the dev launcher.
 # Retain the dev profile's debug assertions and overflow checks.
-[profile.dev.package.pion-native-dev]
+[profile.dev.package.oneiron]
 opt-level = 2
 [profile.dev.package.gpui-pre]
 opt-level = 2

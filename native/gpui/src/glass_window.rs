@@ -732,7 +732,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
     let application = gpui_platform::application();
     application.with_assets(()).run(move |cx: &mut App| {
         if let Some(start) = startup_probe {
-            eprintln!("[pion-startup] stage=app_ready pid={} elapsed_ms={:.3}", std::process::id(), ms(start.elapsed()));
+            eprintln!("[oneiron-startup] stage=app_ready pid={} elapsed_ms={:.3}", std::process::id(), ms(start.elapsed()));
         }
         cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(pion_native_dev::emoji::FONT)])
             .expect("register embedded Noto Color Emoji");
@@ -757,7 +757,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
         };
         let result = cx.open_window(window_options, move |window, cx| {
             if let Some(start) = startup_probe {
-                eprintln!("[pion-startup] stage=window_builder_enter elapsed_ms={:.3}", ms(start.elapsed()));
+                eprintln!("[oneiron-startup] stage=window_builder_enter elapsed_ms={:.3}", ms(start.elapsed()));
                 window.set_window_title(&format!("Oneiron startup probe ({})", std::process::id()));
             } else {
                 window.set_window_title(if configured_workspace {

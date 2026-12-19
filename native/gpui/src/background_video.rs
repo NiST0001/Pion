@@ -92,7 +92,7 @@ impl VideoSource {
             done: AtomicBool::new(false), closed: AtomicBool::new(true), error: Mutex::new(None), queued: AtomicUsize::new(0), process: Mutex::new(None) });
         let (tx, frames) = mpsc::sync_channel(1);
         let state = shared.clone();
-        let worker = thread::Builder::new().name("pion-video-decode".into()).spawn(move || {
+        let worker = thread::Builder::new().name("oneiron-video-decode".into()).spawn(move || {
             let result = run(source, &state, tx);
             if let Err(error) = result { if let Ok(mut slot) = state.error.lock() { *slot = Some(error); } }
             let closed = state.process.lock().is_ok_and(|slot| slot.is_none());

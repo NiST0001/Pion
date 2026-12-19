@@ -41,7 +41,7 @@ pub(super) fn register(window: &Window, cx: &mut App, window_state: &Graphics,
             let (width, height) = frame.size;
             if material && !state.reported_frame {
                 if let Some(start) = startup_probe {
-                    eprintln!("[pion-startup] stage=first_frame_submit elapsed_ms={:.3} size={}x{} present_feedback=none",
+                    eprintln!("[oneiron-startup] stage=first_frame_submit elapsed_ms={:.3} size={}x{} present_feedback=none",
                         ms(start.elapsed()), width, height);
                 }
                 let owner = Rc::downgrade(&frame_state);
@@ -399,7 +399,7 @@ impl GraphicsState {
                 clear_frame(frame);
             }
             if let Some(start) = self.startup_probe.filter(|_| !self.reported_frame) {
-                eprintln!("[pion-startup] stage=glass_submit_return elapsed_ms={:.3}", ms(start.elapsed()));
+                eprintln!("[oneiron-startup] stage=glass_submit_return elapsed_ms={:.3}", ms(start.elapsed()));
             }
         } else {
             if let Some(svg) = &mut self.svg && svg.uploaded > 0.0 && !svg.reported {

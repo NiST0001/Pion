@@ -22,7 +22,7 @@ runtime-assets/stage2/
 本机安装会将 PostgreSQL 和已备好的 Hindsight dev4 一起复制到安装目录。已安装的旧版若提示 `initdb ENOENT`，可先退出 Oneiron，在备有上述 Bot 工作树的主线仓库根目录运行：
 
 ```bash
-PION_BOT_RUNTIME_ROOT="$PWD/.pion-worktrees/Pion-feature-bot" ~/.local/bin/pion
+PION_BOT_RUNTIME_ROOT="$PWD/.pion-worktrees/Pion-feature-bot" ~/.local/bin/oneiron
 ```
 
 启动时显式指定的资源根优先于安装目录。宿主在第一次打开集群时加载 `pg`，先查服务模块的依赖，再查资源根目录的依赖。此变量只指定程序资源，智能体数据由创建位置决定。

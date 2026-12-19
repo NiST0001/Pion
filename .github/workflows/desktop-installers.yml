@@ -138,30 +138,30 @@ jobs:
       - name: Probe Windows Lite
         if: runner.os == 'Windows'
         shell: cmd
-        run: call out\lite\pion\pion.cmd --probe-only
+        run: call out\lite\oneiron\oneiron.cmd --probe-only
       - name: Probe macOS Lite
         if: runner.os == 'macOS'
-        run: out/lite/image/Oneiron.app/Contents/MacOS/pion --probe-only
+        run: out/lite/image/Oneiron.app/Contents/MacOS/oneiron-launcher --probe-only
       - name: Build GPUI release and all production Node entries
         run: npm run build
       # A separate signing workflow can omit --installer and start from
-      # out/desktop/{pion,Oneiron.iss} or out/desktop/image/Oneiron.app.
+      # out/desktop/{oneiron,Oneiron.iss} or out/desktop/image/Oneiron.app.
       - name: Generate one Windows installer with optional Creation
         if: runner.os == 'Windows'
-        run: node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --lite out/lite/pion --installer
+        run: node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --lite out/lite/oneiron --installer
       - name: Create Creation and optional Full DMGs
         if: runner.os == 'macOS'
         run: node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --edition creation --installer
       - name: Probe the assembled Windows diagnostic sidecar without opening a window
         if: runner.os == 'Windows'
         shell: cmd
-        run: call out\desktop\pion\pion.cmd --probe-only
+        run: call out\desktop\oneiron\oneiron.cmd --probe-only
       - name: Probe the assembled macOS diagnostic sidecar without opening a window
         if: runner.os == 'macOS'
-        run: out/desktop/image/Oneiron.app/Contents/MacOS/pion --probe-only
+        run: out/desktop/image/Oneiron.app/Contents/MacOS/oneiron-launcher --probe-only
       - name: Exercise the packaged Git worker on isolated worktree fixtures
         env:
-          PION_GIT_FS_HELPER: ${{ github.workspace }}/out/desktop/${{ runner.os == 'Windows' && 'pion/bin/pion-native.exe' || 'image/Oneiron.app/Contents/MacOS/Oneiron' }}
+          PION_GIT_FS_HELPER: ${{ github.workspace }}/out/desktop/${{ runner.os == 'Windows' && 'oneiron/bin/oneiron.exe' || 'image/Oneiron.app/Contents/MacOS/Oneiron' }}
         run: npm run test:backend -- tests/unit/host/native/native-p4-git-source.test.ts tests/unit/host/native/native-p4-discard-transaction.test.ts
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
@@ -244,7 +244,7 @@ jobs:
           export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
           HOME="$stage" XDG_DATA_HOME="$stage/.local/share" bash scripts/install-local.sh ${{ matrix.flag }}
           app="$stage/Oneiron"
-          mv "$stage/.local/share/pion/versions/$version" "$app"
+          mv "$stage/.local/share/oneiron/versions/$version" "$app"
           mkdir -p "$app/native/licenses/gpui-linux"
           cp native/gpui-linux/{NOTICE,LICENSE-APACHE} "$app/native/licenses/gpui-linux/"
           cp "$RUNNER_TEMP/target-rust.txt" "$app/native/licenses/"
@@ -255,8 +255,8 @@ jobs:
           mkdir -p build/Release
           mv ../pty.node build/Release/
           cd "$GITHUB_WORKSPACE"
-          cp scripts/desktop-package/linux-launch.sh "$app/pion"
-          chmod +x "$app/pion"
+          cp scripts/desktop-package/linux-launch.sh "$app/oneiron"
+          chmod +x "$app/oneiron"
           tar -czf "Oneiron-$version-${{ matrix.edition }}-linux-x64.tar.gz" -C "$stage" Oneiron
       - name: Bundle the complete agent runtime with the same application
         id: linux
@@ -285,7 +285,7 @@ jobs:
           for file in Oneiron-*-linux-x64.tar.gz; do
             dir=$(mktemp -d)
             tar -xzf "$file" -C "$dir"
-            (cd "$dir/Oneiron" && ./pion --version && ./pion --probe-only && ./node/bin/node -e "require('./service/node_modules/node-pty')")
+            (cd "$dir/Oneiron" && ./oneiron --version && ./oneiron --probe-only && ./node/bin/node -e "require('./service/node_modules/node-pty')")
           done
       - uses: actions/upload-artifact@v4
         if: steps.linux.outputs.bundled == 'true'

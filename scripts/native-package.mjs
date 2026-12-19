@@ -75,7 +75,7 @@ export function buildNativeArtifactLayout({ root, platform, pty = false }) {
   absolutePath(root)
   if (!['linux', 'darwin', 'win32'].includes(platform)) fail('Explicit target platform required')
   const entries = Object.fromEntries(Object.keys(NATIVE_ENTRIES).map(name => [name, join(root, 'service', `${name}.mjs`)]))
-  return { root, gpuiExecutable: join(root, 'bin', platform === 'win32' ? 'pion-native.exe' : 'pion-native'),
+  return { root, gpuiExecutable: join(root, 'bin', platform === 'win32' ? 'oneiron.exe' : 'oneiron'),
     nodeExecutable: platform === 'win32' ? join(root, 'node/node.exe') : join(root, 'node/bin/node'),
     entries, sdkCodeRoot: join(root, 'service/node_modules/@earendil-works/pi-coding-agent'),
     nodePtyRoot: pty ? join(root, 'native-modules/node-pty') : undefined,
@@ -83,7 +83,7 @@ export function buildNativeArtifactLayout({ root, platform, pty = false }) {
 }
 
 function sensitivePath(value) {
-  return /(?:^|\/)(?:auth\.json|credentials(?:\.json)?|settings\.json|\.env(?:\..*)?|\.npmrc|\.ssh|\.pion(?:-native-dev)?|\.pi|userData|profiles?|sdk-agent|sessions|ui-preferences\.local\.json|pion-[^/]+\.json|\.pion-native-build-[^/]*)(?:\/|$)/i.test(value)
+  return /(?:^|\/)(?:auth\.json|credentials(?:\.json)?|settings\.json|\.env(?:\..*)?|\.npmrc|\.ssh|\.pion(?:-native-dev)?|\.pi|userData|profiles?|sdk-agent|sessions|ui-preferences\.local\.json|pion-[^/]+\.json|\.(?:pion-native|oneiron)-build-[^/]*)(?:\/|$)/i.test(value)
 }
 const excludedHostPath = path => {
   const normalized = resolve(path).replaceAll('\\', '/')
@@ -135,7 +135,7 @@ export function inspectNativePlan(plan) {
     if (file.path.startsWith('service/node_modules/') && file.component !== 'sdk') fail('Package code must retain SDK component identity')
     if (/\.node$/i.test(file.path)) validateNodePtyIdentity(file.node, plan.node)
   }
-  const required = ['bin/' + (plan.platform === 'win32' ? 'pion-native.exe' : 'pion-native'),
+  const required = ['bin/' + (plan.platform === 'win32' ? 'oneiron.exe' : 'oneiron'),
     plan.platform === 'win32' ? 'node/node.exe' : 'node/bin/node',
     ...Object.keys(NATIVE_ENTRIES).map(servicePath),
     ...sdkFiles,

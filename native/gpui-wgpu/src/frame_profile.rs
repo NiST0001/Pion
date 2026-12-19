@@ -274,7 +274,7 @@ impl Drop for Profile {
         let mut stderr = io::stderr().lock();
         let _ = writeln!(
             stderr,
-            "[pion-frame-profile] clock=monotonic_cpu boundary=wgpu_queue_present_return feedback=none size={}x{} backend={backend:?} configured_mode={mode:?} desired_latency={desired_latency:?} stop={} target_returns={} intervals={}/{} elapsed_ms={:.3} returns_per_s={per_second:.2} slow_threshold_ns={SLOW_NS} slow_intervals={} draws_without_recorded_return={} deadline_s={} unclosed_tail_ms={:.3} cause_scope=interval_end optics_dispatched={optics} resolve_only={resolve} cached_copy={cached} underlay_unknown={work_unknown} layout_lamps_changed={lamps_changed} layout_lamps_unchanged={lamps_unchanged} layout_lamps_unknown={lamps_unknown} continuous_status_sampled={status_sampled} continuous_status_layout_lamps_changed={status_lamps_changed} continuous_status_layout_lamps_unchanged={status_lamps_unchanged} continuous_status_changed_optics={status_changed_optics} continuous_status_changed_optics_per_s={:.2}",
+            "[oneiron-frame-profile] clock=monotonic_cpu boundary=wgpu_queue_present_return feedback=none size={}x{} backend={backend:?} configured_mode={mode:?} desired_latency={desired_latency:?} stop={} target_returns={} intervals={}/{} elapsed_ms={:.3} returns_per_s={per_second:.2} slow_threshold_ns={SLOW_NS} slow_intervals={} draws_without_recorded_return={} deadline_s={} unclosed_tail_ms={:.3} cause_scope=interval_end optics_dispatched={optics} resolve_only={resolve} cached_copy={cached} underlay_unknown={work_unknown} layout_lamps_changed={lamps_changed} layout_lamps_unchanged={lamps_unchanged} layout_lamps_unknown={lamps_unknown} continuous_status_sampled={status_sampled} continuous_status_layout_lamps_changed={status_lamps_changed} continuous_status_layout_lamps_unchanged={status_lamps_unchanged} continuous_status_changed_optics={status_changed_optics} continuous_status_changed_optics_per_s={:.2}",
             SIZE.0,
             SIZE.1,
             self.reason,
@@ -293,7 +293,7 @@ impl Drop for Profile {
                 let (p50, p95, max) = stats(&mut column[..self.samples]);
                 let _ = writeln!(
                     stderr,
-                    "[pion-frame-profile] {name}_ms p50={p50:.3} p95={p95:.3} max={max:.3}"
+                    "[oneiron-frame-profile] {name}_ms p50={p50:.3} p95={p95:.3} max={max:.3}"
                 );
             }
         }

@@ -92,7 +92,7 @@ test('npm portable entry selects only an existing native worktree and forwards p
 
 const vitePath = 'node_modules/vite/dist/node/index.js'
 const sdkPath = 'node_modules/@earendil-works/pi-coding-agent'
-const stagePrefix = '.pion-native-build-'
+const stagePrefix = '.oneiron-build-'
 const devInputs = {
   'agent-sidecar': 'src/host/agent-sidecar.ts',
   'agent-runtime': 'src/main/agent-runtime.ts',
@@ -106,7 +106,7 @@ const releaseInputs = {
 }
 const entryFiles = inputs => Object.keys(inputs).map(name => `${name}.mjs`)
 const nodeEntries = entryFiles(devInputs)
-const sharedChunk = 'pion-chunk-fixture.mjs'
+const sharedChunk = 'oneiron-chunk-fixture.mjs'
 const freshNodeBytes = '// fresh fixture\n'
 
 async function developmentTree(root, actualSdkConfig = false) {
@@ -162,7 +162,7 @@ exit ${appExit}
   await mkdir(join(cargoHome, 'bin'), { recursive: true })
   await mkdir(join(target, 'debug'), { recursive: true })
   const artifact = JSON.stringify({ reason: 'compiler-artifact', manifest_path: join(root, 'native/gpui/Cargo.toml'),
-    target: { name: 'pion-native-dev', kind: ['bin'] }, executable: join(target, 'debug/pion-native-dev'), fresh: true })
+    target: { name: 'oneiron', kind: ['bin'] }, executable: join(target, 'debug/oneiron'), fresh: true })
   await executable(join(cargoHome, 'bin/cargo'), `#!/bin/sh
 printf '%s\\n' "$@" >> '${cargoRecord}'
 [ "$CARGO_NET_OFFLINE" = true ] && [ "$RUSTUP_AUTO_INSTALL" = 0 ] || exit 98
@@ -174,7 +174,7 @@ done
 exit 97` : cargoMode === 'missing-artifact' ? '' : `printf '%s\\n' '${artifact}'`}
 printf '%s\\n' '{"reason":"build-finished","success":true}'
 `)
-  await copyFile(binary, join(target, 'debug/pion-native-dev'))
+  await copyFile(binary, join(target, 'debug/oneiron'))
   const launcher = join(root, 'scripts/dev-native.mjs')
   const env = {
     HOME: home, PATH: `${cargoHome}/bin:/usr/bin:/bin`, CARGO_HOME: cargoHome, CARGO_TARGET_DIR: target,
@@ -240,12 +240,12 @@ export async function build(config) {
   assert.deepEqual(input, Object.fromEntries(Object.entries(${JSON.stringify(inputs)})
     .map(([name, source]) => [name, join(cwd, source)])))
   assert.equal(preserveEntrySignatures, 'strict')
-  assert.deepEqual(output, { format: 'es', entryFileNames: '[name].mjs', chunkFileNames: 'pion-chunk-[hash].mjs' })
+  assert.deepEqual(output, { format: 'es', entryFileNames: '[name].mjs', chunkFileNames: 'oneiron-chunk-[hash].mjs' })
   assert.equal(external('node:fs'), true)
   assert.equal(external('@earendil-works/pi-coding-agent'), true)
   assert.equal(external('electron'), false)
   appendFileSync(${JSON.stringify(buildRecord)}, JSON.stringify({ cwd, stage }) + '\\n')
-  ${guardModule === undefined ? '' : `config.plugins?.find(plugin => plugin.name === 'pion-native-dev-source')?.load.handler(realpathSync(join(cwd, ${JSON.stringify(guardModule)})))`}
+  ${guardModule === undefined ? '' : `config.plugins?.find(plugin => plugin.name === 'oneiron-source')?.load.handler(realpathSync(join(cwd, ${JSON.stringify(guardModule)})))`}
   ${profileMarker === undefined ? '' : `writeFileSync(${JSON.stringify(profileMarker)}, 'fixture marker\\n', { flag: 'wx' })`}
   if (${waitForStop}) {
     const timer = setInterval(() => {}, 100)
@@ -288,7 +288,7 @@ async function stagedBuilds(root, buildRecord, fallbackBase) {
     assert.equal(cwd, physicalRoot)
     if (fallbackBase) assert.equal(dirname(dirname(stage)), fallbackBase)
     else assert.equal(dirname(stage), join(physicalRoot, 'out'))
-    assert.match(basename(stage), /^\.pion-native-build-.+$/)
+    assert.match(basename(stage), /^\.oneiron-build-.+$/)
     return stage
   })
 }
@@ -302,7 +302,7 @@ linuxTest('local GPUI install replaces only the active program, preserves versio
   const base = await realpath(await mkdtemp(join(tmpdir(), 'oneiron-install-')))
   try {
     const root = join(base, 'checkout'), home = join(base, "home ' %d"), data = join(base, "data ' $folder")
-    const versions = join(data, 'pion/versions'), launcher = join(home, '.local/bin/pion')
+    const versions = join(data, 'oneiron/versions'), launcher = join(home, '.local/bin/oneiron')
     const fixture = await recordingLauncher(root, home)
     for (const name of ['install-local.sh', 'install-local.mjs', 'launch-local.mjs', 'build-native.mjs']) await copyScript(root, name)
     const put = async (path, value) => {
@@ -329,6 +329,7 @@ linuxTest('local GPUI install replaces only the active program, preserves versio
     }
     await put(join(home, '.config/pion/settings.json'), 'keep user settings')
     await put(join(data, 'pion/app/package.json'), 'keep legacy app')
+    await put(join(data, 'applications/pion.desktop'), 'Name=Oneiron\n')
     await put(join(versions, 'unrelated/keep'), 'untouched')
     const env = { ...fixture.env, PATH: `${dirname(process.execPath)}:${fixture.env.PATH}`, XDG_DATA_HOME: data }
     const install = (...args) => exec('/bin/sh', [join(root, 'scripts/install-local.sh'), ...args], { cwd: base, env })
@@ -339,9 +340,14 @@ linuxTest('local GPUI install replaces only the active program, preserves versio
     assert.match(await readFile(fixture.cargoRecord, 'utf8'), /--release/)
     assert.equal(await readFile(join(root, 'package.json'), 'utf8'), version('0.2.0'))
     const first = join(versions, '0.2.0')
+    const legacy = join(home, '.local/bin/pion')
+    await assert.rejects(lstat(legacy), { code: 'ENOENT' })
+    await put(legacy, await readFile(launcher, 'utf8'))
     await put(join(first, 'stale'), 'old program file')
     await install('--binary', join(root, 'native-fixture'))
     await assert.rejects(lstat(join(first, 'stale')), { code: 'ENOENT' })
+    await assert.rejects(lstat(legacy), { code: 'ENOENT' })
+    await put(legacy, 'unrelated command')
     await put(join(root, 'package.json'), version('0.2.1'))
     await bundle({ exitCode: 1 })
     await assert.rejects(install(), /fixture Node build failed/)
@@ -366,9 +372,12 @@ linuxTest('local GPUI install replaces only the active program, preserves versio
       '--read-only-runtime-entry', join(service, 'agent-runtime.mjs'), '--ui-preferences', join(home, '.config/oneiron/ui-preferences.local.json')])
     assert.equal(await readFile(join(home, '.config/pion/settings.json'), 'utf8'), 'keep user settings')
     assert.equal(await readFile(join(data, 'pion/app/package.json'), 'utf8'), 'keep legacy app')
-    const menu = await readFile(join(data, 'applications/pion.desktop'), 'utf8')
-    assert.match(menu, /Exec=\/usr\/bin\/env ".*%%d\/.local\/bin\/pion"/)
+    assert.ok((await lstat(join(current, 'bin/oneiron'))).isFile())
+    assert.equal(await readFile(legacy, 'utf8'), 'unrelated command')
+    const menu = await readFile(join(data, 'applications/oneiron.desktop'), 'utf8')
+    assert.match(menu, /Exec=\/usr\/bin\/env ".*%%d\/.local\/bin\/oneiron"/)
     assert.ok(menu.includes(`Icon=${join(current, 'lily.png')}`))
+    assert.equal(await readFile(join(data, 'applications/pion.desktop'), 'utf8'), menu + 'NoDisplay=true\n')
     assert.equal(await readFile(join(current, 'lily.png'), 'utf8'), 'native/gpui/icons/lily.png')
     assert.equal(await readFile(join(data, 'applications/dev.pion.native.desktop'), 'utf8'), menu + 'NoDisplay=true\n')
   } finally { await rm(base, { recursive: true, force: true }) }
@@ -497,7 +506,7 @@ linuxTest('default launches warm reuse per checkout, with distinct stages and un
       assert.notEqual(warmStage, stages[0])
       assert.deepEqual(await recorded(), expected(warmStage))
       await assert.rejects(lstat(warmStage), { code: 'ENOENT' })
-      assert.deepEqual(await readdir(join(root, 'out')), ['.pion-native-dev-cache'])
+      assert.deepEqual(await readdir(join(root, 'out')), ['.oneiron-cache'])
       assert.match(await readFile(cargoRecord, 'utf8'), /^build\n/)
       for (const dir of [profile, sdk]) assert.equal(await readFile(join(dir, 'existing'), 'utf8'), 'keep me\n')
     }
@@ -549,7 +558,7 @@ if (recordPermissionIntent + takePermissionIntent !== 3 || fileURLToPath((await 
       assert.equal(dirname(warm), parent)
       assert.equal(parent, out)
       parents.push(parent)
-      assert.deepEqual((await readdir(parent)).sort(), ['.pion-native-dev-cache', ...(unsafe === 'out' ? [`${stagePrefix}retained`] : [])].sort())
+      assert.deepEqual((await readdir(parent)).sort(), ['.oneiron-cache', ...(unsafe === 'out' ? [`${stagePrefix}retained`] : [])].sort())
       if (unsafe === 'out') assert.equal(await readFile(join(out, `${stagePrefix}retained`), 'utf8'), 'keep')
     }
     assert.equal(new Set(parents).size, 2)
@@ -567,7 +576,7 @@ linuxTest('private fallback prefers the user cache to system tmp and reports quo
     const builds = await stubBundler(root, { fallbackBase: cache })
     assert.match((await launch()).stderr, /built and cached/)
     const [cold] = await stagedBuilds(root, builds, cache)
-    const parent = dirname(cold), archive = join(parent, '.pion-native-dev-cache/.pion-native-dev-bundle-v1')
+    const parent = dirname(cold), archive = join(parent, '.oneiron-cache/.oneiron-bundle-v1')
     const bundle = await readFile(archive)
     await rm(record)
     await writeFile(mock, `import fs from 'node:fs'
@@ -585,7 +594,7 @@ syncBuiltinESMExports()
     env.NODE_OPTIONS = `--import=${pathToFileURL(mock).href}`
     await assert.rejects(launch(), { code: 1, stderr: /Native Node stage write failed at .*\/main\/agent-sidecar\.mjs \(EDQUOT: user disk quota exceeded\)/ })
     assert.deepEqual(await readFile(archive), bundle)
-    assert.deepEqual(await readdir(parent), ['.pion-native-dev-cache'])
+    assert.deepEqual(await readdir(parent), ['.oneiron-cache'])
     await assert.rejects(lstat(record), { code: 'ENOENT' })
     delete env.NODE_OPTIONS
     assert.match((await launch()).stderr, /cache hit/)
@@ -672,7 +681,7 @@ linuxTest('source, manifests, toolchain, branch and additions invalidate the one
     const { launch } = await recordingLauncher(root)
     const loader = 'src/host/native/system/node-pty-loader.mjs'
     const build = await stubBundler(root, { guardModule: loader })
-    const cache = join(root, 'out/.pion-native-dev-cache')
+    const cache = join(root, 'out/.oneiron-cache')
     await mkdir(dirname(join(root, loader)), { recursive: true })
     await mkdir(join(root, '.git'))
     for (const [path, bytes] of [
@@ -683,7 +692,7 @@ linuxTest('source, manifests, toolchain, branch and additions invalidate the one
       await writeFile(join(root, path), bytes)
       assert.match((await launch()).stderr, /built and cached/)
       assert.match((await launch()).stderr, /cache hit/)
-      assert.deepEqual(await readdir(cache), ['.pion-native-dev-bundle-v1'])
+      assert.deepEqual(await readdir(cache), ['.oneiron-bundle-v1'])
     }
     await writeFile(join(root, 'scripts/native-node-pty.mjs'), '// CLI-only change')
     assert.match((await launch()).stderr, /cache hit/)
@@ -729,7 +738,7 @@ linuxTest('explicit esbuild override is validated, narrowly forwarded and never 
     const { launch, env, record } = await recordingLauncher(root, root, { overrides: { VITE_FAKE_SECRET: 'fixture-only' } })
     const path = join(root, 'tool with spaces')
     const build = await stubBundler(root, { esbuildOverride: path })
-    const archive = join(root, 'out/.pion-native-dev-cache/.pion-native-dev-bundle-v1')
+    const archive = join(root, 'out/.oneiron-cache/.oneiron-bundle-v1')
     await launch()
     const cached = await readFile(archive)
     // Leave the normal cache inputs unchanged; the executable lives outside the scanned tree.
@@ -755,12 +764,12 @@ linuxTest('corruption is rebuilt; unknown and symlink cache artifacts are preser
   try {
     const { launch } = await recordingLauncher(root)
     const build = await stubBundler(root)
-    const dir = join(root, 'out/.pion-native-dev-cache')
-    const archive = join(dir, '.pion-native-dev-bundle-v1')
+    const dir = join(root, 'out/.oneiron-cache')
+    const archive = join(dir, '.oneiron-bundle-v1')
     await launch()
     assert.equal((await lstat(archive)).mode & 0o777, 0o400)
     await chmod(archive, 0o600)
-    await writeFile(archive, 'pion-native-dev-bundle-v1\npartial')
+    await writeFile(archive, 'oneiron-bundle-v1\npartial')
     await chmod(archive, 0o400)
     assert.match((await launch()).stderr, /built and cached/)
     await chmod(archive, 0o600)
@@ -803,7 +812,7 @@ linuxTest('concurrent cold builds own separate stages and mid-build edits allow 
     }
     for (const stage of stages) await assert.rejects(lstat(stage), { code: 'ENOENT' })
     assert.ok((await readFile(record, 'utf8')).length > 0)
-    assert.equal((await readdir(join(root, 'out/.pion-native-dev-cache'))).length, 1)
+    assert.equal((await readdir(join(root, 'out/.oneiron-cache'))).length, 1)
     const cold = await Promise.all([launch(), launch()])
     assert.ok(cold.some(result => result.stderr.includes('built and cached')))
     assert.match((await launch()).stderr, /cache hit/)
@@ -852,7 +861,7 @@ linuxTest('default chat skips exact SDK patch preflight while retaining actual d
 })
 
 linuxTest('failed or incomplete Node builds remove the stage without spawning the app', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'pion-native-build-failure-'))
+  const root = await mkdtemp(join(tmpdir(), 'oneiron-build-failure-'))
   try {
     const { launch, record } = await recordingLauncher(root)
     const buildRecord = await stubBundler(root, { exitCode: 17 })
@@ -912,7 +921,7 @@ linuxTest('Cargo success without an artifact receipt does not start an old binar
   const root = await mkdtemp(join(tmpdir(), 'pion-native-build-receipt-'))
   try {
     const { launchWithCargo, record } = await recordingLauncher(root, root, { cargoMode: 'missing-artifact' })
-    await assert.rejects(launchWithCargo('--diagnostics'), /no unique current pion-native-dev executable reported/)
+    await assert.rejects(launchWithCargo('--diagnostics'), /no unique current oneiron executable reported/)
     await assert.rejects(lstat(record), { code: 'ENOENT' })
   } finally { await rm(root, { recursive: true, force: true }) }
 })
@@ -1110,7 +1119,7 @@ linuxTest('branch handoff uses the checked-out native entry without running the 
         join(stage, 'main/agent-runtime.mjs')
       ), '--ui-preferences', join(target, 'native/gpui/ui-preferences.local.json')])
       const cargoArgs = await readFile(app.cargoRecord, 'utf8')
-      assert.equal(cargoArgs, `build\n--offline\n--locked\n--manifest-path\n${join(target, 'native/gpui/Cargo.toml')}\n--bin\npion-native-dev\n--message-format=json-render-diagnostics\n`)
+      assert.equal(cargoArgs, `build\n--offline\n--locked\n--manifest-path\n${join(target, 'native/gpui/Cargo.toml')}\n--bin\noneiron\n--message-format=json-render-diagnostics\n`)
       await assert.rejects(lstat(stage), { code: 'ENOENT' })
       for (const path of [configHome, dataHome, cacheHome, sdk]) {
         await assert.rejects(lstat(path), { code: 'ENOENT' })

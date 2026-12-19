@@ -14,9 +14,9 @@ const stamp = info => `${id(info)}:${info.mode}:${info.size}:${info.mtimeNs}:${i
 const digest = value => createHash('sha256').update(value).digest('hex')
 const windows = process.platform === 'win32'
 const euid = () => BigInt(process.geteuid())
-const cacheFile = '.pion-native-dev-bundle-v1'
-const magic = 'pion-native-dev-bundle-v1\n'
-const receipt = '.pion-build-outputs.json'
+const cacheFile = '.oneiron-bundle-v1'
+const magic = 'oneiron-bundle-v1\n'
+const receipt = '.oneiron-build-outputs.json'
 const maxBundleBytes = 32 * 1024 * 1024
 
 // POSIX opens also reject a final symlink and avoid blocking on a FIFO.
@@ -150,7 +150,7 @@ export async function buildNativeDevStage(root, stage) {
 function makeStage(root, parent, fallback) {
   const { path: out } = parent
   {
-    const created = mkdtempSync(join(out, '.pion-native-build-'))
+    const created = mkdtempSync(join(out, '.oneiron-build-'))
     const name = basename(created), path = join(out, name), info = stat(created)
     const link = join(created, 'node_modules'), modules = join(root, 'node_modules')
     let linked
@@ -186,7 +186,7 @@ export function ownNativeDevStage(worktree) {
 
   const modules = nativeWorktreeRealpath(root, join(root, 'node_modules'))
   if (!stat(modules)?.isDirectory()) throw new Error(`Expected this worktree's node_modules directory: ${modules}`)
-  const name = `.pion-native-dev-${windows ? 'win32' : euid()}-${digest(root)}`
+  const name = `.oneiron-${windows ? 'win32' : euid()}-${digest(root)}`
   // statfs free space is filesystem-wide: a shared /tmp may have almost no per-user quota.
   // Keep a caller's non-default temp location first; otherwise use the user's cache before /tmp.
   const temp = tmpdir()
@@ -209,7 +209,7 @@ export function ownNativeDevStage(worktree) {
 const ownedFile = info => !windows && info?.isFile() && info.uid === euid() && (info.mode & 0o777n) === 0o400n && info.nlink === 1n
 function withCacheFile(stage, use) {
   stage.check()
-  const dir = stageParent(stage.out, '.pion-native-dev-cache', 0o700)
+  const dir = stageParent(stage.out, '.oneiron-cache', 0o700)
   // Cache failure is a miss; launch continues from its private stage.
   stage.check()
   return use(join(dir.path, cacheFile))

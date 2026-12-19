@@ -49,7 +49,7 @@ jobs:
       - name: Check the GPUI desktop application
         run: cargo check --locked --lib --bins --target ${{ matrix.target }}
       - name: Check the desktop application without Creation
-        run: cargo check --locked --bin pion-native-dev --no-default-features --target ${{ matrix.target }}
+        run: cargo check --locked --bin oneiron --no-default-features --target ${{ matrix.target }}
 
   node:
     if: inputs.authorize_ci_dependencies

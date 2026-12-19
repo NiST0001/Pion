@@ -36,9 +36,9 @@ function* macCode(root) {
 
 function macStage(stage, sign) {
   const app = join(stage, 'image/Oneiron.app')
-  const root = join(app, 'Contents/Resources/pion')
+  const root = join(app, 'Contents/Resources/oneiron')
   const { executable, node } = desktopPaths(root, 'darwin')
-  const launcher = join(app, 'Contents/MacOS/pion')
+  const launcher = join(app, 'Contents/MacOS/oneiron-launcher')
   const commands = []
   if (header(launcher).toString('ascii', 0, 2) === '#!') {
     const arch = { 0x01000007: 'x86_64', 0x0100000c: 'arm64' }[header(executable).readUInt32LE(4)]
@@ -80,11 +80,11 @@ function signingPlan(args) {
     if (v.execute && !v.timestamp?.trim()) throw new Error('Authenticode 需 --timestamp RFC3161_URL')
     const files = v.media ? [target] : []
     if (v.stage) {
-      const bin = join(target, 'pion/bin')
+      const bin = join(target, 'oneiron/bin')
       for (const entry of readdirSync(bin, { withFileTypes: true })) {
         if (entry.isFile() && /\.(exe|dll)$/i.test(entry.name)) files.push(join(bin, entry.name))
       }
-      if (!files.includes(desktopPaths(join(target, 'pion'), 'win32').executable)) throw new Error('缺少 Windows 主程序')
+      if (!files.includes(desktopPaths(join(target, 'oneiron'), 'win32').executable)) throw new Error('缺少 Windows 主程序')
     }
     for (const file of files) {
       commands.push(['signtool.exe', 'sign', '/s', 'My', '/n', identity || '<subject>', '/fd', 'SHA256', '/tr', v.timestamp || '<RFC3161_URL>', '/td', 'SHA256', file],

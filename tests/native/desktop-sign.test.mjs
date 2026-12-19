@@ -30,11 +30,11 @@ function fixture(t, platform) {
 test('Windows signs only staged first-party PE files and the separately selected setup, then verifies each', t => {
   const { stage, put, calls, invoke } = fixture(t, 'win32')
   put('Oneiron.iss')
-  const app = put('pion/bin/pion-native.exe')
-  const dll = put('pion/bin/owned.dll')
-  put('pion/node/node.exe')
-  put('pion/service/node_modules/node-pty/prebuilds/win32-x64/conpty/conpty.dll')
-  put('pion/bin/NOTICE')
+  const app = put('oneiron/bin/oneiron.exe')
+  const dll = put('oneiron/bin/owned.dll')
+  put('oneiron/node/node.exe')
+  put('oneiron/service/node_modules/node-pty/prebuilds/win32-x64/conpty/conpty.dll')
+  put('oneiron/bin/NOTICE')
   const media = put('Oneiron-1.2.3-windows-x64-setup.exe')
   const target = ['--stage', stage]
   assert.equal(invoke(target).dryRun, true)
@@ -58,9 +58,9 @@ test('Windows signs only staged first-party PE files and the separately selected
 
 test('macOS plans a native launcher, signs Mach-O payloads inside out and grants JIT only to Node', t => {
   const { stage, put, calls, invoke } = fixture(t, 'darwin')
-  const name = 'image/Oneiron.app', root = `${name}/Contents/Resources/pion`
+  const name = 'image/Oneiron.app', root = `${name}/Contents/Resources/oneiron`
   const bytes = Buffer.from('cffaedfe0c000001', 'hex')
-  const launcher = put(`${name}/Contents/MacOS/pion`, '#!/bin/sh\n', 0o755)
+  const launcher = put(`${name}/Contents/MacOS/oneiron-launcher`, '#!/bin/sh\n', 0o755)
   const gpui = put(`${name}/Contents/MacOS/Oneiron`, bytes, 0o755)
   const node = put(`${root}/node/bin/node`, bytes, 0o755)
   const pty = `${root}/service/node_modules/node-pty/prebuilds/darwin-arm64`

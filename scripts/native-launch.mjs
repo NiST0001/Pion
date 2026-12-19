@@ -114,7 +114,7 @@ export function planNativeInstallation({ candidate, prefix, versionDirectory, le
   const destination = path(versionDirectory), root = path(prefix)
   if (!inside(root, destination) || destination === root || [launch.candidate, launch.legacyRoot, launch.userData, launch.sdkAgentDir].some(other => overlaps(root, other))) fail('Explicit new independent native prefix/version directory required')
   return freeze({ action: 'installation-plan', status: 'blocked', release: 'blocked', prefix: root, versionDirectory: destination,
-    launcherName: 'pion-native', source: launch.candidate,
+    launcherName: 'oneiron', source: launch.candidate,
     files: ['native-runtime.manifest.json', ...manifest.files.map(file => packagePath(file.path))].map(file => ({ source: join(launch.candidate, file), destination: join(destination, file) })),
     preserve: ['pion/Electron launcher', 'default desktop entry', 'all user profiles, SDK sessions, credentials, guest partitions and old versions'],
     blockers: blockers(), apply: 'unavailable; separate authorization and implementation required' })

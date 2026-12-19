@@ -2,6 +2,7 @@
 // must already have been checked against the candidate's actual byte snapshot.
 const pion = [['MIT', 'Oneiron project license', 'ff5f987e4374b082deafc6ea8248eefa9aafdd3003adfdf8ae71f0b8c57ab1aa']]
 const pins = {
+  'oneiron@0.1.0': pion,
   'pion-native-dev@0.1.0': pion,
   'pion-raytrace-lab@0.1.0': pion,
   'pion-ui@0.1.0': pion,

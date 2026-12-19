@@ -22,7 +22,7 @@ GPUI 的 `--background-mode` 仅接受 `dots` 或 `media`，旧 `scene` 参数�
 
 临时图片示例：`node scripts/dev-native.mjs --background-image /absolute/path/to/image.png`，也可配置绝对路径 `backgroundImage` 后显式选择 `media`。图片按内容识别 PNG/JPEG、居中等比铺满，玻璃共读该图。视频示例：`node scripts/dev-native.mjs --background-video /absolute/path/clip.mp4 --ffmpeg /absolute/path/ffmpeg --ffprobe /absolute/path/ffprobe`，也可配置 `backgroundVideo`、`ffmpegPath`、`ffprobePath` 后显式选择 `media`。图片与视频互斥；视频限明确 SDR BT.709/sRGB、固定尺寸无旋转的本地 flat 容器，静音一次播放，EOF 保末帧；默认曝光 EV 0。媒体只作本机开发资源，无上传或捆绑。
 
-GPUI 工作树的 `./dev.sh` 经 `scripts/dev-native.mjs` → `native/gpui` 的 `pion-native-dev` 调用 `glass_window::run_with_preferences`。GPUI 管理窗口和现成输入组件，`native/raytrace` 仅提供渲染库；详见[输入框接线](native/gpui-glass-composer.md)及[光追说明](../native/raytrace/README.md)。
+GPUI 工作树的 `./dev.sh` 经 `scripts/dev-native.mjs` → `native/gpui` 的 `oneiron` 调用 `glass_window::run_with_preferences`。GPUI 管理窗口和现成输入组件，`native/raytrace` 仅提供渲染库；详见[输入框接线](native/gpui-glass-composer.md)及[光追说明](../native/raytrace/README.md)。
 
 所有显卡默认使用常规材质。仅显式设置 `PION_NATIVE_FORCED_COLORS=1` 才启用黑底高对比：保留编辑器、IME 和 F12，跳过玻璃与光学背景。未设置或 `0` 都使用常规配色；其他值报错。此开关只作用于本次启动。RTX 5090 搭配 NVIDIA 620.73.04 在常规材质下曾触发 [Xid 109 驱动超时](native/history/gpui-dev-startup-cold-warm.md#后续rtx-5090-驱动超时与兼容启动)，原因仍待定位。
 
@@ -61,7 +61,7 @@ Oneiron Composer 的四枚橙色切角灯仅调整 Z：取 3000 实际正面与�
 ```bash
 ./dev.sh --branch                          # 选择分支/工作树并启动其中的当前源码
 ./dev.sh --probe-only                      # 验证真实 sidecar 握手及退出，无 GUI
-./dev.sh --binary /绝对路径/pion-native-dev # 复用已有 Rust 开发二进制
+./dev.sh --binary /绝对路径/oneiron # 复用已有 Rust 开发二进制
 node scripts/dev-native.mjs --diagnostics   # 内部诊断预览，不加载业务
 node --test tests/native/dev-sidecar.test.mjs
 ```
@@ -108,9 +108,9 @@ F12 直达「设置 → 外观 → 画面参数」，再次按 F12 返回工作�
 
 玻璃会话的「提供商登录管理」默认只查看缓存。Linux 交互入口默认用系统 `xdg-open` 打开用户明确激活的外链与 OAuth 链接，无需额外开关；`PION_NATIVE_EXTERNAL_OPENER` 可显式覆盖为可信本机 URL 打开程序的绝对路径。目录准备、登录、打开链接及登出分别由用户点击，原 operation/owner 与实际 helper 收尾保持。
 
-GPUI 工作树的 `./dev.sh` 从当前源码离线增量编译 Rust；可加 `--binary ABS_NATIVE_BIN` 显式复用已有 Rust 二进制。默认业务启动先只读核验工作树内锁定 Pi SDK 的两份 RPC 文件和 Oneiron 宿主补丁；发现原版、混合补丁或缺依赖时直接提示对应恢复方式。预检通过后并行准备 Rust 与 Node 后端。Rust 每次由 Cargo 检查当前 `pion-native-dev` 目标，日志区分增量命中和重新构建，只采用本次 Cargo 报告的可执行文件。多个工作树并发开发时应分别配置 `CARGO_TARGET_DIR`，可共享依赖缓存和工具链。
+GPUI 工作树的 `./dev.sh` 从当前源码离线增量编译 Rust；可加 `--binary ABS_NATIVE_BIN` 显式复用已有 Rust 二进制。默认业务启动先只读核验工作树内锁定 Pi SDK 的两份 RPC 文件和 Oneiron 宿主补丁；发现原版、混合补丁或缺依赖时直接提示对应恢复方式。预检通过后并行准备 Rust 与 Node 后端。Rust 每次由 Cargo 检查当前 `oneiron` 目标，日志区分增量命中和重新构建，只采用本次 Cargo 报告的可执行文件。多个工作树并发开发时应分别配置 `CARGO_TARGET_DIR`，可共享依赖缓存和工具链。
 
-Node 按工作树复用 `.pion-native-dev-cache`，每次从独立的 `0700` 暂存目录运行。支持 Unix 权限的安全工作树优先使用 `out/`；在 NTFS/FUSE 等模拟权限的挂载上，启动器在用户缓存目录（`$XDG_CACHE_HOME`、`~/.cache`）下创建该工作树专用的私有目录，并打印 `using private staging`。显式指定的安全临时目录（如 `TMPDIR` 指向另一块盘）优先，系统 `/tmp` 最后尝试。若报 `EDQUOT`，请查看日志所列目录的用户配额；`df` 显示的是全盘余量。依赖仍从所选工作树解析。命中时校验缓存并还原到本次暂存区；未命中、缓存不可用或需绕过时由 Vite 现建。真实 SDK 补丁预检仍执行；输入变动或暂存产物校验失败仍会报错。Vite 只准备 `agent-sidecar`、`agent-runtime`、`policy-client` 与共享 ESM 块，无需预建 `out/main`，无 Web UI、设置域 sidecar 或依赖安装。
+Node 按工作树复用 `.oneiron-cache`，每次从独立的 `0700` 暂存目录运行。支持 Unix 权限的安全工作树优先使用 `out/`；在 NTFS/FUSE 等模拟权限的挂载上，启动器在用户缓存目录（`$XDG_CACHE_HOME`、`~/.cache`）下创建该工作树专用的私有目录，并打印 `using private staging`。显式指定的安全临时目录（如 `TMPDIR` 指向另一块盘）优先，系统 `/tmp` 最后尝试。若报 `EDQUOT`，请查看日志所列目录的用户配额；`df` 显示的是全盘余量。依赖仍从所选工作树解析。命中时校验缓存并还原到本次暂存区；未命中、缓存不可用或需绕过时由 Vite 现建。真实 SDK 补丁预检仍执行；输入变动或暂存产物校验失败仍会报错。Vite 只准备 `agent-sidecar`、`agent-runtime`、`policy-client` 与共享 ESM 块，无需预建 `out/main`，无 Web UI、设置域 sidecar 或依赖安装。
 
 构建失败或收到 SIGINT/SIGTERM 时停止本次在途构建；暂存区仅在写入方退出且应用未启动或已正常退出时清理。退出未确认则保留暂存区，其他启动的暂存区不动。
 
@@ -164,7 +164,7 @@ PION_NATIVE_DEV_FIXTURE=controls PION_NATIVE_DEV_PALETTE=contrast node scripts/d
 
 ### 历史：P3 只读与交互 GUI 源码入口
 
-`PION_NATIVE_DEV_FIXTURE=readonly` 选择“历史”页；`chat` 选择“合成”页，两者分别走真实只读管道与内存样本。内部 `pion-native-dev` 二进制保原 `--node ABS_NODE --sidecar ABS_DIAGNOSTIC_ENTRY`，可同时附四项 `--read-only-entry ABS_BUSINESS_ENTRY --read-only-user-data ABS_FRESH_PROFILE --read-only-sdk-agent-dir ABS_ISOLATED_SDK --read-only-runtime-entry ABS_RUNTIME_ENTRY`，可选 `--read-only-cwd ABS_CWD`。这些参数限定显式隔离测试根；正式 profile/认证源保持原样。该历史入口有完整路径时采用只读；内部二进制额外提供 `--interactive` 才开放业务意图，元数据选择仍不启动 SDK，显式发送才进入已有 Bridge。隔离补丁 SDK/faux 的进程和本机交互、跨重启阅读收据见[业务纵切](native/history/gpui-p3-conversation.md)，冻结范围 G3 已签收，真实模型/认证与完整产品矩阵仍另行验收。开发 launcher 当前未自动装配业务路径；内部二进制普通工作区的首帧会单次启动已显式配置的本机 child，缺配置仅提示。失败/退休无自动重启，probe-only 拒绝上述 GUI 配置。
+`PION_NATIVE_DEV_FIXTURE=readonly` 选择“历史”页；`chat` 选择“合成”页，两者分别走真实只读管道与内存样本。内部 `oneiron` 二进制保原 `--node ABS_NODE --sidecar ABS_DIAGNOSTIC_ENTRY`，可同时附四项 `--read-only-entry ABS_BUSINESS_ENTRY --read-only-user-data ABS_FRESH_PROFILE --read-only-sdk-agent-dir ABS_ISOLATED_SDK --read-only-runtime-entry ABS_RUNTIME_ENTRY`，可选 `--read-only-cwd ABS_CWD`。这些参数限定显式隔离测试根；正式 profile/认证源保持原样。该历史入口有完整路径时采用只读；内部二进制额外提供 `--interactive` 才开放业务意图，元数据选择仍不启动 SDK，显式发送才进入已有 Bridge。隔离补丁 SDK/faux 的进程和本机交互、跨重启阅读收据见[业务纵切](native/history/gpui-p3-conversation.md)，冻结范围 G3 已签收，真实模型/认证与完整产品矩阵仍另行验收。开发 launcher 当前未自动装配业务路径；内部二进制普通工作区的首帧会单次启动已显式配置的本机 child，缺配置仅提示。失败/退休无自动重启，probe-only 拒绝上述 GUI 配置。
 
 交互源码另接原生文件选择、顺序图片文字 chip/删除确认及队列移除/编辑/单项发送；Node 私有保原图，UI 仅获 opaque 收据，G1 显示投影剥离 `image.data`，SDK 原始输入沿既有 Bridge。附件 ID 与文字/图片合并预算在 SDK 启动前预验，明确调用前失败保原 UI target、草稿/图片；Stop 仅读既有 backend，不 prepare/open SDK。后续 `references.list` 显式点击菜单、ReferencePanel 受控插入及 `NativeTextReferenceStore` 私有快照 prepare/release 已接源码；prepare 只传 metadata，Send 的 referenceIds 在 SDK 启动前解析并核合并预算，拼接后的 SDK 用户文本沿有界 G1 显示。附件/队列已有离线及隔离 SDK/faux 进程证据，附件顺序与 Tab/队列取回已有本机分层定向 GUI 证据，图片预览、未知取回恢复 UI 与跨后台复杂矩阵继续保留，详见[阶段证据](native/history/gpui-p3-conversation.md#附件与队列阶段证据含定向-gui)。GUI 启动须继续采用另行获准的新隔离根。后续 PNG 私有快照预览（Root clip 外常驻 Dialog、Node 完整 CPU 解码/单次重编码、Rust CRC/实际解码）、真实用户/branch 轮末计时、unknown 原 ticket 链恢复及跨现存后台控制也已接源码。P3 冻结快照已完成离线构建、types、定向回归、实际 SDK/faux 与集中 GUI/正常重开验收，按冻结三门签收 P3/G3，见[签收记录](native/history/gpui-p3-g3-acceptance.md)。interactive Node 的 host-owned `nativeScopedEvents` 发布已有后台的 scoped 事件，逐次核 owner/backend/client/capability，保 Electron/默认/只读行为。JPEG 发送原样支持、预览明确 unsupported；图片双击编号引用及完整矩阵移交 P4/P7。失败收据与成功重验分层保存，无本轮新增后台实例。
 
@@ -242,15 +242,15 @@ Windows 和 macOS 的 Git 目录快照与单文件写入使用主程序私有 `-
 ```bash
 npm run install:local                   # 默认含创作，等价于 bash scripts/install-local.sh
 npm run install:local -- --without-creation  # 选装基础版，和上一行二选一
-~/.local/bin/pion --version             # 查看安装版本
-~/.local/bin/pion --probe-only          # 仅核对诊断管道，无窗口
+~/.local/bin/oneiron --version             # 查看安装版本
+~/.local/bin/oneiron --probe-only          # 仅核对诊断管道，无窗口
 ```
 
-安装按 `package.json` 当前版本构建 GPUI release 和本次的六个 Node 入口、共享块。已有同平台 GPUI 程序时可用 `bash scripts/install-local.sh --binary /绝对路径/pion-native-dev` 省去 Rust 构建，Node 后端照常重建。脚本复用当前 Node 和锁文件列出的本机生产依赖，包含嵌套依赖。安装与启动都无需从源码目录加载旧构建结果。
+安装按 `package.json` 当前版本构建 GPUI release 和本次的六个 Node 入口、共享块。已有同平台 GPUI 程序时可用 `bash scripts/install-local.sh --binary /绝对路径/oneiron` 省去 Rust 构建，Node 后端照常重建。脚本复用当前 Node 和锁文件列出的本机生产依赖，包含嵌套依赖。安装与启动都无需从源码目录加载旧构建结果。
 
 [智能体运行包](bots.md#运行条件)按 `PION_BOT_RUNTIME_ROOT`、当前工作树、`.pion-worktrees/Pion-feature-bot` 的顺序定位。安装脚本将已准备的 PostgreSQL 和 Hindsight dev4 复制到程序的 `runtime-assets/stage2/`，两种版本共用。缺少运行包时会提示启动前指定资源根。
 
-- 默认位置为 `~/.local/share/pion/versions/<版本>`。绝对 `XDG_DATA_HOME` 可替代 `~/.local/share`。安装完成后，`~/.local/bin/pion` 绑定实际程序目录，应用菜单显示 Oneiron，百合图标来自 `native/gpui/icons/lily.png`。Wayland 按 `dev.pion.native` 匹配窗口。
+- 默认位置为 `~/.local/share/oneiron/versions/<版本>`。绝对 `XDG_DATA_HOME` 可替代 `~/.local/share`。安装完成后，`~/.local/bin/oneiron` 绑定实际程序目录，安装时移除旧版生成的 `~/.local/bin/pion`，同名的其他命令保留。旧安装目录保留。应用菜单显示 Oneiron，百合图标来自 `native/gpui/icons/lily.png`。Wayland 按 `dev.pion.native` 匹配窗口。
 - 同版重装直接替换；升级后移除本安装根内原启动器指向的 GPUI 程序，无备份、无自动版本递增。构建失败保留现有入口。历史 Electron 目录、已有独立备份与其他程序目录保持原样。
 - 安装只写程序和桌面入口。启动使用上述 Oneiron 配置目录和 Pi 根，外观偏好使用 profile 下的 `ui-preferences.local.json`。安装结束后自行启动。P7 候选维护、许可验收及正式发行仍独立。
 

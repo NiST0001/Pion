@@ -90,7 +90,7 @@ export const nativeNodeSupportsSdk = version => {
   return major > 22 || (major === 22 && minor >= 19)
 }
 export const retiredUiSource = path => /(?:^|\/)src\/(?:(?:preload|renderer)(?:\/|$)|main\/index(?:\.[cm]?[jt]sx?)?$)/.test(path.replaceAll('\\', '/'))
-const chunkName = /^pion-chunk-[\w-]+\.mjs$/
+const chunkName = /^oneiron-chunk-[\w-]+\.mjs$/
 export const nativeViteEntry = 'node_modules/vite/dist/node/index.js'
 export const nativeDevEntryFiles = Object.freeze(Object.keys(nodeEntries).map(name => `${name}.mjs`))
 export const nativeDevOutputName = name => nativeDevEntryFiles.includes(name) || chunkName.test(name)
@@ -135,7 +135,7 @@ export function ensureNativeOutputDirectory(path) {
 export function createNativeNodeStage(root) {
   const out = join(root, 'out')
   ensureNativeOutputDirectory(out)
-  return mkdtempSync(join(out, '.pion-native-build-'))
+  return mkdtempSync(join(out, '.oneiron-build-'))
 }
 
 // Build switches belong to the launcher, not the installed app or the GPUI argv.
@@ -177,7 +177,7 @@ export async function buildNativeNode(root, stage, { production = false, creatio
         // The generated gate imports policy-client by file URL and shares its state with the runtime.
         preserveEntrySignatures: 'strict',
         // Keep chunks next to entries: runtime lookup also uses the caller's import.meta.url.
-        output: { format: 'es', entryFileNames: '[name].mjs', chunkFileNames: 'pion-chunk-[hash].mjs' }
+        output: { format: 'es', entryFileNames: '[name].mjs', chunkFileNames: 'oneiron-chunk-[hash].mjs' }
       }
     }
   })
@@ -448,7 +448,7 @@ export function nativeNodeBuildEnvironment(stage, creation, esbuild) {
 }
 
 export function nativeCargoArguments(manifest, { creation = true } = {}) {
-  return ['build', '--offline', '--locked', '--manifest-path', manifest, '--bin', 'pion-native-dev',
+  return ['build', '--offline', '--locked', '--manifest-path', manifest, '--bin', 'oneiron',
     ...(creation ? [] : ['--no-default-features'])]
 }
 
@@ -463,7 +463,7 @@ export function nativeCargoReport(manifest) {
     if (message?.reason === 'compiler-artifact' && typeof message.manifest_path === 'string' &&
         (windows ? win32.relative(win32.toNamespacedPath(message.manifest_path), win32.toNamespacedPath(manifest)) === ''
           : message.manifest_path === manifest) &&
-        message.target?.name === 'pion-native-dev' && Array.isArray(message.target.kind) && message.target.kind.includes('bin') &&
+        message.target?.name === 'oneiron' && Array.isArray(message.target.kind) && message.target.kind.includes('bin') &&
         typeof message.executable === 'string' && isAbsolute(message.executable)) {
       ambiguous ||= !!artifact
       artifact = message
@@ -471,7 +471,7 @@ export function nativeCargoReport(manifest) {
   }
   function result() {
     if (!artifact || !finished || ambiguous || !statSync(artifact.executable).isFile()) {
-      throw new Error('Cargo: no unique current pion-native-dev executable reported')
+      throw new Error('Cargo: no unique current oneiron executable reported')
     }
     return artifact
   }
