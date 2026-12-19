@@ -94,6 +94,18 @@ test('desktop workflows build Windows, macOS and Linux; Linux probes the unpacke
   assert.doesNotMatch(source, /Oneiron-bots-|bots-.*\.tar\.gz/)
 })
 
+test('dependency builds cover every installer architecture and verify the relocated payload before upload', () => {
+  const runtime = parse(readFileSync(new URL('../../.github/workflows/desktop-runtime.yml', import.meta.url), 'utf8'))
+  assert.deepEqual(Object.keys(runtime.on).sort(), ['workflow_call', 'workflow_dispatch'])
+  const build = runtime.jobs.runtime
+  const rows = build.strategy.matrix.include
+  assert.deepEqual(rows.map(row => row.id).sort(), ['darwin-arm64', 'darwin-x64', 'linux-x64', 'win32-x64'])
+  const windows = build.steps.find(step => step.if === "runner.os == 'Windows'")
+  assert.match(windows.run, /VsDevCmd\.bat.*where nmake.*CC=cl.*build\.py/s)
+  assert.match(build.steps.at(-2).run, /mv payload relocated.*smoke\.py relocated.*tar -cf runtime\.tar/s)
+  assert.equal(build.steps.at(-1).with.name, 'oneiron-runtime-${{ matrix.id }}')
+})
+
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'desktop ci '))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

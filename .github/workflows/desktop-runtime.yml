@@ -2,9 +2,6 @@ name: Desktop agent dependencies
 on:
   workflow_call:
   workflow_dispatch:
-  push:
-    branches: [ci/oneiron-bundled-0211]
-    paths: ['scripts/desktop-runtime/**', 'native/hindsight/**', '.github/workflows/desktop-runtime.yml']
 permissions:
   contents: read
 jobs:
@@ -36,7 +33,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24.24.0'
-      - name: Prepare Windows compiler
+      - name: Build Windows dependencies in the Visual Studio shell
         if: runner.os == 'Windows'
         shell: cmd
         run: |
