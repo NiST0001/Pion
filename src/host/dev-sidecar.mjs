@@ -41,7 +41,8 @@ async function consume() {
       } else if (state === 'ready' && message?.type === 'shutdown' && message.version === 1 && bytes.length === 0) {
         state = 'stopping'
         await write({ type: 'stopped', version: 1 })
-        await new Promise((resolve, reject) => process.stdout.end(error => error ? reject(error) : resolve()))
+        // The parent closes stdin as soon as it reads STOPPED. The write callback
+        // has drained our last frame; let process exit close the inherited pipe.
         state = 'stopped'
         process.stdin.destroy()
         return
@@ -57,7 +58,7 @@ process.stdin.on('data', chunk => {
   bytes = Buffer.concat([bytes, chunk])
   void consume()
 })
-process.stdin.on('end', () => { if (state !== 'stopped') fail() })
+process.stdin.on('end', () => { if (state !== 'stopping' && state !== 'stopped') fail() })
 process.stdin.on('error', fail)
 process.stdout.on('error', fail)
 process.stdout.on('close', () => { if (state !== 'stopped' && state !== 'stopping') fail() })

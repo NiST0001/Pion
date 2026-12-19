@@ -11,7 +11,7 @@ function frame(text) {
   body.copy(bytes, 4)
   return bytes
 }
-async function exchange(input, split = false) {
+async function exchange(input, split = false, interactive = false) {
   const child = spawn(process.execPath, [entry], { env: {}, stdio: ['pipe', 'pipe', 'pipe'] })
   const chunks = []
   let length = 0
@@ -28,7 +28,19 @@ async function exchange(input, split = false) {
   })
   const timeout = setTimeout(() => child.kill(), 8000)
   try {
-    if (split) {
+    if (interactive) {
+      let offset = 0
+      child.stdout.on('data', () => {
+        const data = Buffer.concat(chunks)
+        if (data.length < offset + 4) return
+        const end = offset + 4 + data.readUInt32BE(offset)
+        if (data.length < end) return
+        if (offset) child.stdin.end()
+        else child.stdin.write(shutdown)
+        offset = end
+      })
+      child.stdin.write(hello)
+    } else if (split) {
       for (const byte of input) child.stdin.write(Buffer.from([byte]))
       child.stdin.end()
     } else child.stdin.end(input)
@@ -59,6 +71,12 @@ test('diagnostics handshake and real close, fragmented or coalesced', async () =
     ])
   }
 })
+test('diagnostic parent closes stdin immediately after the shutdown acknowledgement', async () => {
+  const result = await exchange(null, false, true)
+  assert.equal(result.code, 0)
+  assert.deepEqual(result.messages.map(m => m.type), ['ready', 'stopped'])
+})
+
 test('accepts alternate JSON formatting and extension fields', async () => {
   const result = await exchange(Buffer.concat([
     frame('{ "version": 1, "future": true, "type": "hello" }'),
