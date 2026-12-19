@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path'
 import { sessionFileParts } from '../agent/agent-bridge/session-source'
 import { isDeepStrictEqual } from 'node:util'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
-import { botSettings, dailyDefault, type Bot, type BotDraft, type DailyCollection, type Embedding, type RoleProfile } from '../../shared/bots'
+import { botSettings, dailyDefault, defaultBotWindow, type Bot, type BotDraft, type DailyCollection, type Embedding, type RoleProfile } from '../../shared/bots'
 import { settleJsonQueue, writeAtomicJson } from '../atomic-json-file'
 import { PostgresRuntime, transaction } from '../postgres/runtime'
 import type { BotPaths } from './storage-layout'
@@ -63,6 +63,9 @@ export class BotRepository {
       data.lastCollectionDay = progress?.day ?? null
       data.autoSoul = (await this.soulPolicy()).enabled
     }
+    data.settings.contextTurns ??= defaultBotWindow.contextTurns
+    data.settings.contextTokens ??= defaultBotWindow.contextTokens
+    if (!direct) data.settings.autoMemory ??= true
     data.settings.mainThinkingLevel ??= null
     return { ...this.identity, ...data, cwd: this.paths.files, rule, soul, embedding }
   }
@@ -105,7 +108,8 @@ export class BotRepository {
     const { paths } = this
     const direct = await this.pg.use('pion_core', db => transaction(db, async () => {
       const mode = create ? draft.settings.mode : (await db.query(`SELECT settings->>'mode' AS mode FROM pion.bots WHERE id=$1`, [id])).rows[0].mode
-      const settings = mode === 'direct' ? { mode, mainThinkingLevel: draft.settings.mainThinkingLevel } : { ...draft.settings, mode }
+      const { contextTurns, contextTokens, mainThinkingLevel } = draft.settings
+      const settings = mode === 'direct' ? { mode, mainThinkingLevel, contextTurns, contextTokens } : { ...draft.settings, mode }
       const args = [id, org, draft.name, draft.description, draft.instructions, draft.model, JSON.stringify(draft.tools), settings]
       if (create) {
         const workspace = randomUUID()

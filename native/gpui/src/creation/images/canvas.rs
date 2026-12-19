@@ -175,8 +175,7 @@ impl CreationPanel {
                         && j["input"]["kind"] == "image" && is_job_result(j, asset)) {
                         info = info.child(format!("发起人：{}", confirmation::origin(record)))
                             .child(studio::caption(&requested(record), p))
-                            .child(self.reference_text(format!("record-prompt-{}", record["id"]), label(&record["input"]["prompt"]), cx))
-                            .child(self.job_references(record, &materials, &entities, cx))
+                            .child(self.job_submission(record, &materials, &entities, cx))
                             .child(self.reuse_image(record, "result", window, cx));
                     }
                     details = details.child(info);

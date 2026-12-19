@@ -154,7 +154,10 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
       reads.add(done)
       void done.then(() => reads.delete(done))
     } else tail = done
-    return operation.catch(error => ({ error: error instanceof Error ? error.message : '创作操作失败' }))
+    return operation.catch(error => ({
+      error: error instanceof Error ? error.message : '创作操作失败',
+      ...(!actor && error?.staleProject ? { staleProject: error.staleProject } : {})
+    }))
   }
   return {
     domain: 'creation', operations, enabled,

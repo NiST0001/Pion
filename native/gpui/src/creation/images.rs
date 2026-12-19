@@ -74,6 +74,20 @@ fn reference_tile(image: &Value, prompt: &str, id: &Value, title: String) -> (St
     } else { (title, false) }
 }
 
+// A draft, local attachment or interrupted submit alone is no CLI receipt.
+fn jimeng_submitted(job: &Value) -> bool {
+    job["input"]["provider"] == providers::JIMENG
+        && job["remote"]["threadId"].is_string() && job["remote"]["runId"].is_string()
+}
+
+fn prompt_title(job: &Value) -> &'static str {
+    if jimeng_submitted(job) {
+        if job["input"]["prompt"] == "" { "即梦 CLI · 未传 --prompt" } else { "实际提交的提示词 · --prompt" }
+    } else if job["input"]["mode"] == "tts" { "台词" }
+    else if job["status"] == "draft" { "待提交的提示词" }
+    else { "任务提示词" }
+}
+
 fn original_reference<'a>(job: &'a Value, index: usize, id: &Value, current: Option<&'a Value>) -> Option<&'a Value> {
     if let Some(list) = job["references"].as_array() {
         return list.get(index).filter(|a| &a["id"] == id).or_else(|| list.iter().find(|a| &a["id"] == id));
@@ -520,21 +534,26 @@ impl CreationPanel {
         text
     }
 
+    fn job_submission(&self, job: &Value, assets: &BTreeMap<&str, &Value>, entities: &[Look<'_>], cx: &Context<Self>) -> Div {
+        let text = label(&job["input"]["prompt"]);
+        div().min_w_0().flex().flex_col().gap_2().whitespace_normal()
+            .child(studio::heading(prompt_title(job)))
+            .when(!text.is_empty(), |d| d.child(div().min_w_0().pl_2()
+                .child(self.reference_text(format!("job-prompt-{}", job["id"]), text, cx))))
+            .child(self.job_references(job, assets, entities, cx))
+    }
+
     fn job_references(&self, job: &Value, assets: &BTreeMap<&str, &Value>, entities: &[Look<'_>], cx: &Context<Self>) -> Div {
         let input = &job["input"];
         let mut body = div().min_w_0().flex().flex_col().gap_1();
-        for reference in rows(&input["entities"]) {
-            if let Some(look) = entities.iter().find(|look| &look.reference == reference) {
-                body = body.child(self.linked(div().id(format!("cast-{}-{reference}", label(&job["id"])))
-                    .underline().child(format!("引用实体（现名）：{}", look.title)),
-                    links::look_link(&self.data["project"], look.entity, look.variant), cx));
-            } else { body = body.child(format!("实体已移除 · {reference}")); }
-        }
+        let cli = jimeng_submitted(job);
         let ids = rows(&input["assetIds"]);
         let submit = matches!(stage(job), "submit" | providers::JIMENG | providers::EVO);
         let title = if submit { "将上传的原件（含元数据）" } else { "参考原件" };
         let media = if input["mode"] == "animatic" { "首项为分镜视频 · 共 " } else { "" };
-        if !ids.is_empty() || submit {
+        if cli {
+            body = body.child(studio::heading(&format!("实际提交的参考文件 · {media}{} 项", ids.len())));
+        } else if !ids.is_empty() || submit {
             body = body.child(format!("{title} · {media}{} 项", ids.len()));
         }
         for (index, id) in ids.iter().enumerate() {
@@ -545,6 +564,9 @@ impl CreationPanel {
             }
             let current = assets.get(label(id)).copied();
             if let Some(asset) = original_reference(job, index, id, current) {
+                if cli && let Some(kind @ ("image" | "video" | "audio")) = asset["kind"].as_str() {
+                    line = line.child(studio::caption(&format!("--{kind}"), self.palette).text_color(rgb(self.palette.selection_ink())));
+                }
                 if let Some(path) = reference_thumbnail(asset, current, job["status"] == "draft") {
                     line = line.child(self.thumb(path, 72., 52.));
                 }
@@ -561,6 +583,16 @@ impl CreationPanel {
                 }
             } else { line = line.child(format!("缺少原件快照 · {}", label(id))); }
             body = body.child(line);
+        }
+        if !rows(&input["entities"]).is_empty() {
+            body = body.child(studio::caption("工程实体 · 当前名称", self.palette));
+        }
+        for reference in rows(&input["entities"]) {
+            if let Some(look) = entities.iter().find(|look| &look.reference == reference) {
+                body = body.child(self.linked(div().id(format!("cast-{}-{reference}", label(&job["id"])))
+                    .underline().child(look.title.clone()),
+                    links::look_link(&self.data["project"], look.entity, look.variant), cx));
+            } else { body = body.child(format!("实体已移除 · {reference}")); }
         }
         body
     }
@@ -655,7 +687,8 @@ impl CreationPanel {
                 let ink = p.colors();
                 let color = if job["status"] == "done" && job["error"].is_null() { ink.muted } else { ink.accent };
                 header = header.child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-                    .child(div().text_size(type_px(19.)).truncate().child(if prompt.is_empty() { kind } else { prompt }.to_owned()))
+                    .when(!expanded, |d| d.child(div().text_size(type_px(19.)).truncate()
+                        .child(prompt.lines().next().unwrap_or(kind).to_owned())))
                     .child(style::actions()
                         .when(!running, |d| d.child(studio::caption(state, p).text_color(rgb(color))))
                         .child(studio::caption(&format!("{service} · {kind}"), p)))
@@ -677,10 +710,10 @@ impl CreationPanel {
                     card = card.child(header);
                     continue;
                 }
-                let prompt_kind = if input["mode"] == "tts" { "台词" } else { "描述" };
                 let mut item = div().min_w_0().flex().flex_col().gap_2().child(header)
-                    .child(studio::caption(&format!("{} · {}", confirmation::origin(job), requested(job)), p))
-                    .child(self.reference_text(format!("job-prompt-{}", job["id"]), &format!("{prompt_kind}：{}", label(&input["prompt"])), cx));
+                    .child(self.job_submission(job, &assets, &entities, cx))
+                    .child(studio::heading("生成参数与来源"))
+                    .child(studio::caption(&format!("{} · {}", confirmation::origin(job), requested(job)), p));
                 if let Some(sheet) = input["cueSheet"].as_str() {
                     item = item.child(creation_hint(&format!("本地时间表（仅供编排）\n{sheet}"), p));
                 }
@@ -702,7 +735,6 @@ impl CreationPanel {
                     item = item.child(format!("保存到：{} › {} › {}.png",
                         assets::project_directory(&self.data), dir.replace('/', " › "), label(&id)));
                 }
-                item = item.child(self.job_references(job, &assets, &entities, cx));
                 if let Some(cost) = confirmation::cost(job) { item = item.child(cost); }
                 let remote = &job["remote"];
                 if let Some(task) = remote["taskId"].as_str() {
@@ -868,6 +900,18 @@ mod tests {
         assert_eq!(panel.original_path(&asset).unwrap(), std::path::Path::new("/工程/海/assets/重连.png"));
         asset["path"] = Value::Null;
         assert!(panel.original_path(&asset).is_none());
+    }
+
+    #[test]
+    fn cli_details_require_submission_ids_and_keep_drafts_separate() {
+        let mut job = json!({"status":"draft","input":{"provider":"jimeng-novel","prompt":"镜头 1\n雨夜"}});
+        assert_eq!(prompt_title(&job), "待提交的提示词");
+        job["status"] = json!("done");
+        assert!(!jimeng_submitted(&job));
+        job["remote"] = json!({"threadId":"th","runId":"r"});
+        assert_eq!(prompt_title(&job), "实际提交的提示词 · --prompt");
+        job["input"]["prompt"] = json!("");
+        assert_eq!(prompt_title(&job), "即梦 CLI · 未传 --prompt");
     }
 
     #[test]

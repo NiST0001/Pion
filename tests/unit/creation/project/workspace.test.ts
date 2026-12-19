@@ -153,6 +153,9 @@ it('重新打开工程沿即梦原编号自动取回苹果，图像目录只入�
     await vi.advanceTimersByTimeAsync(5000)
     await delivered.promise
     const project = await open(a.id)
+    for (const op of ['playback.live', 'generate.preview']) {
+      expect(await send(op, target(a))).toEqual({ staleProject: { id: a.id, revision: project.revision } })
+    }
     expect(project.jobs).toMatchObject([{ status: 'done', outputId: project.assets[0].id }])
     expect(committed).toHaveBeenCalledWith(expect.objectContaining({
       job: expect.objectContaining({ id: project.jobs[0].id, running: false })

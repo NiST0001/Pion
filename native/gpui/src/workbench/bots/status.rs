@@ -141,7 +141,7 @@ impl BotPanel {
             body = body.child(self.agent_card(&format!("工作代理 {}", i + 1), worker, &worker["run"], window, cx));
         }
         for run in rows(&s["collection"]) {
-            let title = if run["role"] == "daily" { "每日补收" } else { "记忆摄取" };
+            let title = if run["role"] == "daily" { "每日补收" } else { "记忆提炼" };
             body = body.child(self.agent_card(title, &Value::Null, run, window, cx));
         }
         let traits = rows(&s["personality"]["traits"]);

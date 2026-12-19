@@ -171,11 +171,8 @@ pub(super) fn shot_at(track: &Value, local: i64) -> Option<&Value> {
 
 pub(super) fn held_frame(track: &Value, local: i64) -> Option<&Value> {
     let shot = shot_at(track, local)?;
-    let next = rows(&track["shots"]).iter().map(start).filter(|&s| s > local).min()
-        .unwrap_or(duration(track)).min(duration(track));
-    let frames = rows(&track["frames"]).iter().filter(|f| (start(shot)..next).contains(&frame(&f["at"])));
-    frames.clone().filter(|f| frame(&f["at"]) <= local).max_by_key(|f| frame(&f["at"]))
-        .or_else(|| if shot["extendFirst"] == true { frames.min_by_key(|f| frame(&f["at"])) } else { None })
+    rows(&track["frames"]).iter().filter(|f| (start(shot)..=local.min(duration(track) - 1)).contains(&frame(&f["at"])))
+        .max_by_key(|f| frame(&f["at"]))
 }
 
 pub(super) fn preview_asset(t: &Value, cursor: i64) -> Option<&str> {

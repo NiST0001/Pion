@@ -41,6 +41,17 @@ fn ai_duration(source: &Value, track: &mut Value, old: i64, ui: &VideoState) -> 
     resize(track, length, ui.scale)
 }
 
+#[test]
+fn shot_names_use_the_saved_name_or_the_current_shot_number() {
+    assert_eq!(shot_name(&json!({"name":" "}), 1), "镜头 2");
+    assert_eq!(shot_name(&json!({"name":"过桥"}), 0), "过桥");
+}
+
+fn shot_name(shot: &Value, index: usize) -> String {
+    let name = label(&shot["name"]).trim();
+    if name.is_empty() { format!("镜头 {}", index + 1) } else { name.to_owned() }
+}
+
 const VIDEO_MODES: &[(&str, &str)] = &[("references", "多素材参考"), ("animatic", "预演视频参考")];
 pub(super) const AUDIO_MODES: &[(&str, &str)] = &[("tts", "配音"), ("music", "配乐"), ("sfx", "音效")];
 
@@ -84,6 +95,7 @@ impl CreationPanel {
             self.video.originals.insert(key.clone(), initial.clone());
         }
         if path.ends_with("prompt") || path == "text" {
+            if title.is_empty() { return self.body_input(&key, &initial, window, cx).flex_none(); }
             self.body_field(&key, title, &initial, window, cx).flex_none()
         } else {
             let new = !self.fields.contains_key(&key);
@@ -296,25 +308,22 @@ impl CreationPanel {
     fn mark_actions(&self, group: &'static str, mark: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut actions = style::actions().flex_none();
         let key = id(mark).to_owned();
-        let (property, title, undo_title, remove) = match group {
-            "shots" => ("extendFirst", "首图延至切点", "取消前延", "移除切点"),
-            "frames" => ("submit", "加入参考", "仅本机预演", "移除预览帧"),
-            _ => ("", "", "", "移除音频标记"),
+        let remove = match group {
+            "shots" => "移除切点",
+            "frames" => "移除预览帧",
+            _ => "移除音频标记",
         };
-        if !property.is_empty() {
-            let current = mark[property] == true;
+        if group == "frames" {
+            let current = mark["submit"] == true;
             let id = key.clone();
-            actions = actions.child(self.action(format!("video-mark-{property}"), if current { undo_title } else { title }, window, cx,
+            actions = actions.child(self.action("video-mark-submit", if current { "仅本机预演" } else { "加入参考" }, window, cx,
                 move |this, cx| this.track_edit(cx, |t| {
-                    if let Some(m) = list(t, group).iter_mut().find(|m| m["id"] == id) { m[property] = json!(!current); }
+                    if let Some(m) = list(t, group).iter_mut().find(|m| m["id"] == id) { m["submit"] = json!(!current); }
                     Ok(())
                 })).px_2());
         }
-        if group != "shots" || start(mark) != 0 {
-            actions = actions.child(self.action(format!("video-remove-{group}-{key}"), remove, window, cx,
-                move |this, cx| this.track_edit(cx, |t| { list(t, group).retain(|m| id(m) != key); Ok(()) })).px_2());
-        }
-        actions
+        actions.child(self.action(format!("video-remove-{group}-{key}"), remove, window, cx,
+            move |this, cx| this.track_edit(cx, |t| { list(t, group).retain(|m| id(m) != key); Ok(()) })).px_2())
     }
 
     fn storyboard(&mut self, t: &Value, rate: f64, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -330,19 +339,31 @@ impl CreationPanel {
                 if !(0..duration(t)).contains(&at) { this.error = Some("请把播放头移到选中片段内".into()); return; }
                 this.timeline_command("cue.set", json!({"id":uid(), "at":at, "text":""}), cx);
             }));
-        } else {
-            navigation = navigation.child(self.action("video-add-shot", "在播放头切镜", window, cx,
-                |this, cx| this.cut_at_cursor(None, true, cx)));
         }
+        let current_shot = shot_at(t, local);
         for (group, prefix) in [("shots", "镜"), ("frames", "帧"), ("cues", "音")] {
             for (i, mark) in rows(&t[group]).iter().enumerate() {
                 let at = frame(&mark[if group == "shots" { "start" } else { "at" }]);
                 let time = start(t) + at;
-                let current = at == local;
-                let text = format!("{prefix}{} · {:.2}s{}", i + 1, at as f64 / rate, if at >= duration(t) { " 段外" } else { "" });
-                navigation = navigation.child(self.action(format!("video-jump-{group}-{i}"), &text, window, cx,
-                    move |this, _| this.timeline_seek(time)).px_1().text_size(type_px(14.)).selected(current)
-                    .when(current, |b| b.underline()));
+                let shot = group == "shots";
+                let current = if shot { current_shot.is_some_and(|s| id(s) == id(mark)) } else { at == local };
+                let name = if shot { shot_name(mark, i) } else { format!("{prefix}{}", i + 1) };
+                let text = format!("{name} · {:.2}s{}", at as f64 / rate, if at >= duration(t) { " 段外" } else { "" });
+                let mut button = self.action(format!("video-jump-{group}-{i}"), &text, window, cx,
+                    move |this, _| this.timeline_seek(time)).selected(current).when(current, |b| b.underline());
+                if shot {
+                    let key = self.prop_prefix(mark);
+                    button = button.h(px(42.)).px_3().text_size(type_px(18.)).truncate()
+                        .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                            if !this.ready() || this.settings_composing(window, cx) { return; }
+                            this.timeline_seek(time);
+                            this.form["renameShot"] = json!(key);
+                            this.form["focusShotName"] = json!(true);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }));
+                } else { button = button.px_1().text_size(type_px(14.)); }
+                navigation = navigation.child(button);
             }
         }
         body = body.child(navigation);
@@ -360,11 +381,29 @@ impl CreationPanel {
                 .child(self.mark_actions("cues", cue, window, cx));
         }
         let materials = mode != "animatic";
-        if let Some(shot) = shot_at(t, local) {
-            body = body.child(self.prop(shot, "prompt", "本镜头 · 画面、动作和 @变体", window, cx));
+        if let Some(shot) = current_shot {
+            let index = rows(&t["shots"]).iter().position(|s| id(s) == id(shot)).unwrap_or_default();
+            let prefix = self.prop_prefix(shot);
+            if self.form["renameShot"] == prefix {
+                let field = self.prop(shot, "name", "镜头名称", window, cx);
+                if self.form["focusShotName"].take() == true {
+                    self.fields[&format!("{prefix}name")].update(cx, |input, cx| {
+                        input.set_selected_range(0..input.value().len(), cx);
+                        input.focus(window, cx);
+                    });
+                }
+                body = body.child(div().flex().items_end().gap_1().child(field.flex_1())
+                    .child(self.action("shot-name-done", "完成", window, cx, |this, cx| {
+                        this.form["renameShot"] = Value::Null;
+                        this.flush_properties(cx);
+                    })));
+            }
+            let title = format!("{}提示词", shot_name(shot, index));
+            let prompt = self.prop(shot, "prompt", "", window, cx);
+            body = body.child(self.section("shot-prompt", &title, false, prompt, window, cx));
             if start(shot) != 0 { body = body.child(self.prop(shot, "start", "切镜位置（段内帧）", window, cx)); }
             body = body.child(self.direction(shot, materials, window, cx))
-                .child(self.mark_actions("shots", shot, window, cx));
+                .when(start(shot) != 0, |d| d.child(self.mark_actions("shots", shot, window, cx)));
             let next = rows(&t["shots"]).iter().map(start).filter(|&s| s > local).min().unwrap_or(duration(t));
             for mark in rows(&t["frames"]) {
                 let at = frame(&mark["at"]);

@@ -3,11 +3,15 @@ import type { SubagentThinkingLevel as ThinkingLevel } from './subagents'
 export interface BotModel { provider: string; id: string }
 export type Stage = 'understanding' | 'decision' | 'action'
 export interface RoleProfile { model: BotModel | null; thinkingLevel: ThinkingLevel | null }
+export const defaultBotWindow = { contextTurns: 32, contextTokens: 128_000 }
 export interface BotSettings {
+  contextTurns: number
+  contextTokens: number
   mode: 'direct' | 'cognition'
   mainThinkingLevel: ThinkingLevel | null
   models: Record<Stage, BotModel | null>
   reflection?: 'quiet' | 'proactive'
+  autoMemory?: boolean
   thinkingLevels: Record<Stage, ThinkingLevel | null>
   customStages: { enabled: boolean; stages: Record<Stage, { prompt: string; outputSchema: string }> }
   workerProfile: RoleProfile & { mode: 'fixed' | 'auto' }
@@ -20,7 +24,7 @@ export function botThinkingLevel(settings: BotSettings, role: Stage | 'memory' |
 }
 export function botSettings(mode: BotSettings['mode']): BotSettings {
   const stage = () => ({ prompt: '', outputSchema: '' })
-  return { mode, mainThinkingLevel: null, models: { understanding: null, decision: null, action: null },
+  return { mode, ...defaultBotWindow, ...(mode === 'cognition' && { autoMemory: true }), mainThinkingLevel: null, models: { understanding: null, decision: null, action: null },
     thinkingLevels: { understanding: null, decision: null, action: null },
     customStages: { enabled: false, stages: { understanding: stage(), decision: stage(), action: stage() } },
     workerProfile: { mode: 'fixed', model: null, thinkingLevel: null }, memoryProfile: { model: null, thinkingLevel: null } }

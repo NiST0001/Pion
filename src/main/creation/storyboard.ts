@@ -13,11 +13,10 @@ export function storyboardFrames(track: Track): FrameSpan[] {
   for (const shot of shotPlan(track)) {
     const { end } = shot
     const pictures = shot.frames.filter(frame => frame.submit)
-    const first = pictures[0]
-    const blankEnd = first ? (shot.extendFirst ? shot.start : first.at) : end
+    const blankEnd = pictures[0]?.at ?? end
     if (blankEnd > shot.start) spans.push({ start: shot.start, duration: blankEnd - shot.start })
     pictures.forEach((frame, index) => {
-      const start = index === 0 && shot.extendFirst ? shot.start : frame.at
+      const start = frame.at
       const duration = (pictures[index + 1]?.at ?? end) - start
       if (duration > 0) spans.push({ start, duration, assetId: frame.assetId })
     })

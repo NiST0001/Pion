@@ -135,6 +135,12 @@ impl CreationPanel {
     pub(super) fn receive_preview(&mut self, response: &Response, cx: &mut Context<Self>) -> bool {
         let Some(reply) = self.hover.wire.receive(response).or_else(|| self.hover.models.receive(response)) else { return false; };
         if let Some(target) = self.hover.pending.remove(&response.ticket) && reply.current {
+            let stale = &reply.payload["staleProject"];
+            if let (Some(id), Some(revision)) = (stale["id"].as_str(), stale["revision"].as_u64()) {
+                if self.wire.pending_args("open").is_none() { self.project_changed(id, revision, cx); }
+                cx.notify();
+                return true;
+            }
             match target {
                 Preview::Review(focus) => self.review_reply(focus, reply.payload),
                 Preview::Live(owner) => self.live_reply(&owner, reply.payload),

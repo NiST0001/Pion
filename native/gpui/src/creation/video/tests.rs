@@ -987,6 +987,11 @@ fn timeline_menus(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx:
     assert_eq!(edited[1]["generations"][0]["denoise"], true);
     assert_eq!(edited[1]["generations"][0]["mode"], "tts");
 
+    menu(0, Some(-64.), cx);
+    let cut = requests.borrow_mut().pop().unwrap();
+    assert_eq!(cut.params["args"]["edits"], json!([command(id(&video[0]["generations"][0]), "shot.set", json!({"start":60 - start(&video[0]["generations"][0])}))]));
+    panel.update(cx, |p, _| p.wire.rejected(cut.ticket));
+
     for (row, asset) in [(0, "film"), (1, "song")] {
         panel.update(cx, |p, _| {
             let clip = &mut p.data["project"]["sequences"][0]["tracks"][row]["generations"][0];
@@ -1102,8 +1107,8 @@ fn storyboard_holds_each_image_only_inside_its_shot_and_preserves_trimmed_marks(
     assert_eq!(preview_asset(&track, 119), Some("first"));
     assert_eq!(preview_asset(&track, 120), Some("second"));
     assert_eq!(preview_asset(&track, 180), None);
-    track["shots"][1]["extendFirst"] = json!(true);
-    assert_eq!(preview_asset(&track, 180), Some("third"));
+    assert_eq!(preview_asset(&track, 194), None);
+    assert_eq!(preview_asset(&track, 195), Some("third"));
     resize(&mut track, 300, false).unwrap();
     assert_eq!(preview_asset(&track, 330), None);
     resize(&mut track, 450, false).unwrap();

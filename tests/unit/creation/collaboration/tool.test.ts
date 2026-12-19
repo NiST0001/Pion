@@ -152,7 +152,7 @@ it('passes rename, pack and an ordered single-project batch through one lease ea
       { op: 'sequences.save', args: { sequence: { id: 's', name: '开场', tracks: [] } } },
       { op: 'timeline.edit', args: { sequenceId: 's', edits: [
         { op: 'track.add', args: { id: 't', kind: 'aiVideo', duration: 360, snap: false } },
-        { op: 'shot.set', args: { trackId: 't', start: 60, prompt: '日出', extendFirst: true } },
+        { op: 'shot.set', args: { trackId: 't', start: 60, prompt: '日出' } },
         { op: 'frame.set', args: { trackId: 't', at: 120, assetId: 'sky', submit: false } }
       ] } }
     ] } }

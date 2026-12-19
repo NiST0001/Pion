@@ -18,6 +18,7 @@ import type { PermissionRuntimeChannel } from '../../shared/desktop-protocol/pol
 import { creationInstalled } from '../../shared/creation'
 import { createConversationTiming } from './conversation-timing'
 import { autoNameSession } from './session-auto-name'
+import { botSessionSettings } from '../bots/context'
 import { createBotRuntime } from '../bots/runtime'
 import { createMessageIdentities } from './message-identities'
 import { createPionNativeExtensions, createPionNativeLoadoutBoundary, createPionNativeMcpCloseBarrier } from './native-extensions'
@@ -147,7 +148,8 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       createContext: () => parent?.extensionRunner?.createCommandContext()
     })
     previousSubagentPublisher = subagentPublisher
-    const runChild = createSubagentRunner(() => parent, () => models, cwd, agentDir)
+    const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: options.approved })
+    const runChild = createSubagentRunner(() => parent, () => models, cwd, agentDir, settingsManager)
     const extensions = resources?.extensionPaths ?? []
     const bot = botChannel && options.sessionPath
       ? await createBotRuntime(botChannel, options.sessionPath, () => parent, () => models, runChild,
@@ -156,7 +158,6 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       // Read only this existing runtime's snapshot. No refresh, login or auth lookup.
       () => models.getAvailableSnapshot().map(({ provider, id }) => ({ provider, id })),
       () => capabilityPolicy?.isToolEnabled(ONEIRON_TOOLS.subagents) ?? true, () => capabilityPolicy?.refreshNotice())
-    const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: options.approved })
     // Capture raw and resolved tools together: ResourceLoader.reload may reread
     // settings, but cannot enlarge this runtime's already captured SDK ceiling.
     const rawDefaultTools = settingsManager.getSettings().defaultTools?.slice()
@@ -203,9 +204,8 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
           ...(nativeTasks ? [{ name: 'pion-owned-task-planning', factory: nativeTasks.extension }] : [])]
       }
     })
-    // Only the resource loader keeps the read-only resource-list facade. Model,
-    // session and user settings retain their original public manager/receiver.
-    services.settingsManager = settingsManager
+    // The permanent Bot window is independent of the user's SDK compaction preference.
+    services.settingsManager = bot ? botSessionSettings(settingsManager) : settingsManager
     const imageModelRuntime = services.modelRuntime
     const patterns = settingsManager.getEnabledModels()
     const scope = patterns?.length

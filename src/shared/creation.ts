@@ -61,7 +61,7 @@ export interface GenerationJob {
 // Positions and lengths are integer sequence frames. A retimed source offset can carry a subframe phase.
 export interface Director { prompt: string; entities?: EntityRef[]; assetIds?: string[]; fields?: Record<string, string> }
 export interface Keyframe extends Director { id: string; at: number; assetId: string; submit: boolean }
-export interface Shot extends Director { id: string; start: number; extendFirst?: boolean }
+export interface Shot extends Director { id: string; start: number; name?: string }
 export interface AudioCue { id: string; at: number; duration?: number; text: string; voice?: string; entity?: EntityRef; fields?: Record<string, string> }
 export type AnimatedProperty = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'volume'
 export interface EffectKey { at: number; value: number; ease?: 'hold' | 'linear' | 'smooth' }

@@ -91,7 +91,7 @@ impl CreationPanel {
     fn live_owner(&self) -> Option<Value> {
         let start = self.video.playback.requested_start()?;
         let proxies = self.form["useProxies"] == true;
-        (self.transport_ready() && self.page == CreationPage::Video && self.video.movie(&self.data, proxies).is_none()).then(|| {
+        (self.transport_ready() && self.wire.pending_args("open").is_none() && self.page == CreationPage::Video && self.video.movie(&self.data, proxies).is_none()).then(|| {
             let mut owner = json!({"projectId":self.video.project, "revision":self.data["project"]["revision"],
                 "sequenceId":self.video.sequence, "useProxies":proxies, "start":start});
             if !self.video.switcher.is_empty() { owner["compositionId"] = json!(self.video.switcher); }

@@ -43,7 +43,7 @@ function uploadFiles(open: OpenProject, job: GenerationJob) {
   return items.map(([file]) => file)
 }
 
-local('同一分镜的逐帧监看、带声成片、有序原图与无声预演：切点、空镜、首图前铺和手选图各归其位', async () => {
+local('同一分镜的逐帧监看、带声成片、有序原图与无声预演：切点、空镜、镜头开头留空和手选图各归其位', async () => {
   const root = await mkdtemp(join(tmpdir(), 'oneiron-分镜同步-'))
   onTestFinished(async () => {
     vi.unstubAllEnvs()
@@ -61,21 +61,21 @@ local('同一分镜的逐帧监看、带声成片、有序原图与无声预演�
   const wav = join(root, '普通配乐.wav')
   await media('-f', 'lavfi', '-i', 'sine=f=720:r=48000:d=3', wav)
   const [cyan, blue, green, yellow, red, score] = await importAssets(open, [...paths, wav])
-  const shot = (start: number, prompt: string, extendFirst = false) => ({ id: `s${start}`, start, prompt, extendFirst })
+  const shot = (start: number, prompt: string) => ({ id: `s${start}`, start, prompt })
   const key = (at: number, assetId: string, submit = true) => ({ id: `f${at}`, at, assetId, submit, prompt: '' })
   const sequenceId = 'cut', trackId = 'story'
   applyTimelineEdit(open.project, 'sequences.save', { sequence: { id: sequenceId, width: 64, height: 36, fps: 10, tracks: [
     { id: trackId, kind: 'aiVideo', model: 'fixture', start: 5, duration: 40, mode: 'references', preview: true,
-      shots: [shot(0, '开场'), shot(10, '转身', true), { ...shot(17, '空镜', true), assetIds: [yellow.id] },
-        shot(23, '过桥', true), shot(31, '硬切'), shot(36, '收尾', true)],
+      shots: [shot(0, '开场'), shot(10, '转身'), { ...shot(17, '空镜'), assetIds: [yellow.id] },
+        shot(23, '过桥'), shot(31, '硬切'), shot(36, '收尾')],
       frames: [key(2, red.id), { ...key(6, cyan.id, false), assetIds: [yellow.id], prompt: '侧身' }, key(9, green.id),
         key(12, cyan.id, false), key(14, blue.id), key(25, green.id), key(28, red.id), key(31, blue.id), key(38, cyan.id, false)] },
     { id: 'music', kind: 'audio', clips: [{ id: 'beat', assetId: score.id, start: 10, offset: 0, duration: 30 }] }
   ] } })
   const [track] = open.project.sequences[0].tracks
-  // Cyan stays local; yellow is a reference only. At frame 10 the two first pictures differ.
-  const localCut = '--RRRRCCCG' + 'CCCCBBB' + '------' + 'GGGGGRRR' + 'BBBBB' + 'CCCC'
-  const submitted = '--RRRRRRRG' + 'BBBBBBB' + '------' + 'GGGGGRRR' + 'BBBBB' + '----'
+  // Cyan stays local; yellow is a reference only. At frame 12 the two first pictures differ.
+  const localCut = '--RRRRCCCG' + '--CCBBB' + '------' + '--GGGRRR' + 'BBBBB' + '--CC'
+  const submitted = '--RRRRRRRG' + '----BBB' + '------' + '--GGGRRR' + 'BBBBB' + '----'
   const ids = new Map([[red.id, 'R'], [green.id, 'G'], [blue.id, 'B'], [cyan.id, 'C'], [yellow.id, 'Y']])
   expect(Array.from({ length: track.duration }, (_, at) => ids.get(previewFrame(track, at)?.assetId ?? '') ?? '-').join('')).toBe(localCut)
   const timeline = '-----' + localCut

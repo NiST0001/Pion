@@ -174,7 +174,13 @@ export class CreationWorkspace {
     }
     const snapshot = !actor && (op === 'generate.preview' || op === 'providers.models')
     const open = snapshot ? await projects.readEntry(entry) : await projects.open(id)
-    if (open.project.revision !== revision) throw new Error('工程版本已更新，请刷新后再操作')
+    // Background delivery can publish between a window read and its turn in the queue.
+    // The account catalog has no timeline input. Other reads must use a matching snapshot.
+    if (open.project.revision !== revision && !(op === 'providers.models' && !actor)) {
+      const staleProject = { id, revision: open.project.revision }
+      if (!actor && (op === 'playback.live' || op === 'generate.preview')) return { staleProject }
+      throw Object.assign(new Error('工程版本已更新，请刷新后再操作'), { staleProject })
+    }
     guard()
     switch (op) {
       case 'deleteProject': {

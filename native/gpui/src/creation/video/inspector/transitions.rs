@@ -20,15 +20,15 @@ fn covered(tracks: &[Value], first: i64, last: i64) -> i64 {
         } else if t["preview"] != true && t["selectedId"].is_string() {
             add(start(t), end(t));
         } else {
-            let mut cuts = BTreeMap::from([(0, false)]);
+            let mut cuts = std::collections::BTreeSet::from([0]);
             for shot in rows(&t["shots"]).iter().filter(|s| start(s) < duration(t)) {
-                cuts.insert(start(shot), shot["extendFirst"] == true);
+                cuts.insert(start(shot));
             }
             let frames: std::collections::BTreeSet<_> = rows(&t["frames"]).iter().map(|f| frame(&f["at"])).collect();
             let mut stop = duration(t);
-            for (cut, extend) in cuts.into_iter().rev() {
+            for cut in cuts.into_iter().rev() {
                 if let Some(&at) = frames.range(cut..stop).next() {
-                    add(start(t) + if extend { cut } else { at }, start(t) + stop);
+                    add(start(t) + at, start(t) + stop);
                 }
                 stop = cut;
             }
@@ -138,13 +138,13 @@ fn entrance_range_excludes_gaps_and_tracks_sliced_progress_until_retimed() {
         {"kind":"video","hidden":true,"clips":[{"start":0,"duration":50}]},
         {"kind":"image","clips":[{"start":1,"duration":3},{"start":3,"duration":2}]},
         {"kind":"aiVideo","start":4,"duration":9,"preview":true,"selectedId":"v",
-         "shots":[{"start":0},{"start":3},{"start":5,"extendFirst":true}],
+         "shots":[{"start":0},{"start":3},{"start":5}],
          "frames":[{"at":1,"submit":false},{"at":7}]}]);
-    // [3,5) + [5,7) + [9,12)
-    assert_eq!(covered(rows(&layers), 3, 12), 7);
+    // [3,5) + [5,7) + [11,12)
+    assert_eq!(covered(rows(&layers), 3, 12), 5);
     let clip = json!({"start":3,"duration":9,"transition":{"kind":"dissolve","duration":10,"elapsed":6}});
     let info = |n| range_hint(&clip, &clip["transition"], n, rows(&layers));
     assert!(info(10).contains("实际 4 帧 · 已过 6 帧"));
-    assert!(info(12).contains("实际 9 帧 · 到片尾截断。下层有 2 帧空白"));
+    assert!(info(12).contains("实际 9 帧 · 到片尾截断。下层有 4 帧空白"));
     assert!(info(3).contains("第 3–5 帧"));
 }

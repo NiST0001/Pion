@@ -78,7 +78,7 @@ export function shotPlan(track: Track): (Shot & { end: number; duration: number;
 export function previewFrame(track: Track, at: number): Keyframe | undefined {
   if (at < 0 || at >= track.duration) return
   const shot = shotPlan(track).find(s => at < s.end)
-  return shot?.frames.findLast(f => f.at <= at) ?? (shot?.extendFirst ? shot.frames[0] : undefined)
+  return shot?.frames.findLast(f => f.at <= at)
 }
 
 function item<T extends { id: string }>(items: T[] | Map<string, T>, id: unknown, name: string): T {

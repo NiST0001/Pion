@@ -276,21 +276,22 @@ describe('创作时间线', () => {
     }
   })
 
-  it('切镜隔离上一镜；延用首帧只取本镜，批次失败保留原工程', () => {
+  it('切镜隔离上一镜；旧工程开关也保留镜头开头空白，批次失败保留原工程', () => {
     const { project, seq, edit } = fixture()
     edit(video, cmd('shot.set', { id: 'b', start: 96 }), cmd('frame.set', { at: 0, assetId: 'f0' }),
       cmd('frame.set', { at: 144, assetId: 'f6' }))
     expect(previewFrame(seq().tracks[0], 96)).toBeUndefined()
     edit(cmd('shot.set', { id: 'b', extendFirst: true }))
-    expect(previewFrame(seq().tracks[0], 96)?.assetId).toBe('f6')
+    expect(previewFrame(seq().tracks[0], 143)).toBeUndefined()
+    expect(previewFrame(seq().tracks[0], 144)?.assetId).toBe('f6')
     const before = structuredClone(project)
     expect(() => edit(cmd('shot.remove', { id: 'b' }), cmd('clip.add', { assetId: 'film' }))).toThrow('素材片段')
     expect(project).toEqual(before)
   })
 
-  it('切点与前延首帧恰好裁在右端时隐藏，拉回后恢复本镜全部内容', () => {
+  it('切点与首帧恰好裁在右端时隐藏，拉回后恢复本镜全部内容', () => {
     const { seq, edit } = fixture()
-    edit(video, cmd('shot.set', { id: 'b', start: 96, extendFirst: true, prompt: '过桥' }),
+    edit(video, cmd('shot.set', { id: 'b', start: 96, prompt: '过桥' }),
       cmd('shot.set', { id: 'c', start: 180 }), cmd('frame.set', { at: 0, assetId: 'f0' }),
       cmd('frame.set', { at: 144, assetId: 'f6', submit: false }), cmd('frame.set', { at: 180, assetId: 'f8' }))
     const track = () => seq().tracks[0]
@@ -300,11 +301,13 @@ describe('创作时间线', () => {
     expect(previewFrame(track(), 100)).toBeUndefined()
     edit(cmd('track.resize', { duration: 180, snap: false }))
     expect(shotPlan(track())).toHaveLength(2)
-    expect(previewFrame(track(), 96)?.assetId).toBe('f6')
+    expect(previewFrame(track(), 96)).toBeUndefined()
+    expect(previewFrame(track(), 144)?.assetId).toBe('f6')
     edit(cmd('track.resize', { duration: 360 }))
     expect(shotPlan(track())).toEqual(original)
     const draft = { ...track(), frames: track().frames!.toReversed(), shots: track().shots!.toReversed() }
-    expect(previewFrame(draft, 96)?.assetId).toBe('f6')
+    expect(previewFrame(draft, 96)).toBeUndefined()
+    expect(previewFrame(draft, 144)?.assetId).toBe('f6')
     expect(previewFrame(draft, 180)?.assetId).toBe('f8')
   })
 

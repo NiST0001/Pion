@@ -36,7 +36,7 @@ impl CreationPanel {
         #[cfg(feature = "creation")]
         if !enabled { self.mention = None; self.picker.retire(); self.audition.stop(); self.video.stop(); self.board.cancel(); self.image_desk.cancel(); }
         #[cfg(feature = "creation")]
-        if enabled && !self.wire.busy() { self.resume_properties(cx); }
+        if enabled && !self.wire.busy() { self.resume(cx); }
         cx.notify();
     }
     pub(crate) fn settings_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -81,8 +81,8 @@ impl CreationPanel {
         self.form["entity"].is_object() || self.form["type"].is_object()
     }
     pub(crate) fn project_changed(&mut self, id: &str, revision: u64, cx: &mut Context<Self>) -> bool {
-        if !self.enabled || !self.available() || self.page == CreationPage::Settings { return false; }
-        if self.page == CreationPage::Home { self.refresh(cx); return false; }
+        if !self.available() || self.page == CreationPage::Settings { return false; }
+        if self.page == CreationPage::Home { if self.enabled { self.refresh(cx); } return false; }
         let project = &self.data["project"];
         if project["id"] != id || project["revision"].as_u64().is_some_and(|r| r >= revision) { return false; }
         if self.editing_entity() {
@@ -90,7 +90,7 @@ impl CreationPanel {
             cx.notify();
             return false;
         }
-        self.refresh(cx);
+        if self.enabled { self.refresh(cx); } else { self.refresh = true; }
         self.page != CreationPage::Permissions
     }
     pub(crate) fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
@@ -114,7 +114,7 @@ impl CreationPanel {
                 self.video.pending_drop = None;
                 self.resume_properties(cx);
             }
-            if self.refresh { self.refresh(cx); }
+            if self.refresh && self.enabled { self.refresh(cx); }
         }
         cx.notify();
     }
@@ -218,7 +218,13 @@ impl CreationPanel {
         if entering { self.refresh = false; }
         let success = !reply.error && !payload["error"].is_string();
         if !success {
-            self.error = Some(payload["error"].as_str().unwrap_or("创作操作失败，请刷新后再试").to_owned());
+            let stale = &payload["staleProject"];
+            if let (Some(id), Some(revision)) = (stale["id"].as_str(), stale["revision"].as_u64()) {
+                self.project_changed(id, revision, cx);
+                self.error = Some("工程已变更，本次操作未执行。请核对后再试。".into());
+            } else {
+                self.error = Some(payload["error"].as_str().unwrap_or("创作操作失败，请刷新后再试").to_owned());
+            }
         } else if matches!(op, "settings" | "configure") {
             self.settings = payload["settings"].take();
             if !self.available() { self.release(cx); }

@@ -115,6 +115,9 @@ it.runIf(process.env.PION_BOT_RUNTIME_ROOT).each(['direct', 'cognition'] as cons
     const { draft, defaultDirectory } = await domain.execute('list', {}, context) as { draft: BotDraft; defaultDirectory: string }
     expect(defaultDirectory).toBe(bots.root)
     draft.settings.mode = mode
+    expect(draft.settings).toMatchObject({ contextTurns: 32, contextTokens: 128000 })
+    draft.settings.contextTurns = 7
+    draft.settings.contextTokens = 25000
     draft.settings.mainThinkingLevel = 'high'
     const result = await domain.execute('create', {
       directory, draft: { ...draft, name: '旅伴', model: { id: 'offline', provider: 'fixture' } }
@@ -146,12 +149,17 @@ it.runIf(process.env.PION_BOT_RUNTIME_ROOT).each(['direct', 'cognition'] as cons
     }
     pipe.emit('close')
     expect(await status()).toMatchObject({ agents: expect.arrayContaining([expect.objectContaining({ run: expect.objectContaining({ status: 'disconnected' }) })]) })
+    if (mode === 'cognition') {
+      expect(first.settings.autoMemory).toBe(true)
+      first.settings.autoMemory = false
+    }
     first.settings.mainThinkingLevel = 'off'
     await (await bots.get(botId)).save(first)
     await bots.shutdown()
     bots = open()
     expect(await bots.list()).toMatchObject([{ botId, name: '旅伴', mode }])
-    expect(await bots.open(botId)).toMatchObject({ cwd, sessionId: first.sessionId, sessionPath: first.sessionPath, settings: { mainThinkingLevel: 'off' } })
+    expect(await bots.open(botId)).toMatchObject({ cwd, sessionId: first.sessionId, sessionPath: first.sessionPath, settings: { mainThinkingLevel: 'off', contextTurns: 7, contextTokens: 25000 } })
+    expect((await bots.open(botId)).settings.autoMemory).toBe(mode === 'cognition' ? false : undefined)
     expect(bots.sessionDirectory(cwd)).toBe(join(home, 'sessions'))
   } finally {
     await bots.shutdown()

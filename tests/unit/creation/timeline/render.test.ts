@@ -170,12 +170,12 @@ it('导出区间、尺寸、帧率和编码参数按指定值处理', async () =
   await expect(render({ codec: 'missing' })).rejects.toThrow('libx264、libx265、mpeg4、prores_ks')
 })
 
-local('分镜参考只含勾选图，独立于轨道起点和成片版本；保有理帧率、多帧、切镜空白和首图延展', async () => {
+local('分镜参考只含勾选图，独立于轨道起点和成片版本；保有理帧率、多帧、切镜空白和首图定位', async () => {
   for (const color of ['red', 'blue']) await media('-f', 'lavfi', '-i', `color=${color}:s=64x48`, '-frames:v', '1', `${color}.png`)
   await media('-f', 'lavfi', '-i', 'color=lime:s=64x48:r=30000/1001:d=1', 'result.mp4')
   const track: Track = {
     id: 'ai', name: '', kind: 'aiVideo', start: 4, duration: 15, clips: [], selectedId: 'result.mp4',
-    shots: [0, 5, 10].map(start => ({ id: `s${start}`, start, prompt: '', extendFirst: start === 5 })),
+    shots: [0, 5, 10].map(start => ({ id: `s${start}`, start, prompt: '' })),
     frames: [0, 2, 7, 8, 12].map(at => ({ id: `f${at}`, at, prompt: '', submit: at !== 2,
       assetId: at === 0 || at === 8 ? 'red.png' : 'blue.png' }))
   }
@@ -189,7 +189,7 @@ local('分镜参考只含勾选图，独立于轨道起点和成片版本；保�
     const [r, g, b] = pixel()
     return r > 200 ? 'R' : b > 200 ? 'B' : g > 200 ? 'G' : '-'
   }).join('')
-  expect(await colors(ref)).toBe('RRRRRBBBRR--BBB')
+  expect(await colors(ref)).toBe('RRRRR--BRR--BBB')
   const result = join(root, 'selected.mp4')
   await renderSequence(open, 's', result)
   expect(await colors(result)).toBe('----' + 'G'.repeat(15))
@@ -207,9 +207,10 @@ local('分镜参考只含勾选图，独立于轨道起点和成片版本；保�
   track.preview = true
   const localPreview = join(root, 'preview.mp4')
   await renderSequence(open, 's', localPreview)
-  expect(await colors(localPreview)).toBe('----RRBBBBBBRR--BBB')
+  const expected = '----RRBBB--BRR--BBB'
+  expect(await colors(localPreview)).toBe(expected)
   for (const at of [6, 9, 14, 18]) {
-    expect(await colors(await renderPreview(open, 's', at))).toBe('----RRBBBBBBRR--BBB'[at])
+    expect(await colors(await renderPreview(open, 's', at))).toBe(expected[at])
   }
   expect(track.frames?.[1].submit).toBe(false)
 })

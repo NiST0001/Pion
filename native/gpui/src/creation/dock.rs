@@ -173,15 +173,20 @@ fn split_editors_share_the_first_open_and_route_replies_back_to_their_own_contro
         pages(&[Entities, Assets], cx);
         view.update(cx, |w, cx| w.creation_changed("a", 7, &Value::Null, cx));
         reply("open", project(7), cx);
-        assert_eq!(entities.read(cx).data["project"]["revision"], 7);
-        assert_eq!(assets.read(cx).data["project"]["revision"], 7);
+        entities.update(cx, |p, cx| p.set_input_enabled(false, cx));
+        entities.update(cx, |p, cx| { p.project_changed("a", 8, cx); });
+        assert!(requests.borrow().is_empty());
+        entities.update(cx, |p, cx| p.set_input_enabled(true, cx));
+        reply("open", project(8), cx);
+        assert_eq!(entities.read(cx).data["project"]["revision"], 8);
+        assert_eq!(assets.read(cx).data["project"]["revision"], 8);
 
         let links = Rc::new(RefCell::new(Vec::new()));
         let log = links.clone();
         let _link = cx.subscribe(&view, move |_, link: &crate::business_workbench::CreationLink, _|
             log.borrow_mut().push((link.from, link.to)));
         assets.update(cx, |p, cx| p.open_project("a", Entities, "actor", cx));
-        reply("open", project(7), cx);
+        reply("open", project(8), cx);
         assert_eq!(links.take(), [(Assets, Entities)]);
         assert_eq!(assets.read(cx).page(), Assets);
         assert_eq!(entities.read(cx).selected, "actor");

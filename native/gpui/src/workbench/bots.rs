@@ -228,6 +228,10 @@ impl BotPanel {
             let value = match field { Field::Line(s) => s.read(cx).value().to_string(), Field::Body(s) => s.read(cx).value().to_string() };
             *dest = match *path {
                 "/port" => continue,
+                "/settings/contextTurns" | "/settings/contextTokens" => match value.trim().parse::<u32>() {
+                    Ok(n) if n > 0 => json!(n),
+                    _ => { self.error = Some("近期对话轮数和 Token 预算请填写正整数。".into()); return; }
+                },
                 "/weight" | "/confidence" => match value.trim().parse::<u32>() {
                     Ok(n) => json!(n), Err(_) => { self.error = Some("权重和置信度请填写整数。".into()); return; }
                 },

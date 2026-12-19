@@ -157,7 +157,7 @@ export class BotMemory {
           try {
             if (operation.action === 'daily') {
               if (!await collectDaily(this.repo, () => this.dailyPaused, retain)) return { meter }
-            } else if (await retain(bot, operation.entries) !== 'completed') throw new Error('Hindsight 未完成本次摄取')
+            } else if (await retain(bot, operation.entries) !== 'completed') throw new Error('Hindsight 未完成本次记忆提炼')
             if (bot.autoSoul) await distillSoul(this.repo, this.ordinary, this.agentDir, meter)
             return { meter }
           } catch (error) {

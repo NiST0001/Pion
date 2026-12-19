@@ -102,6 +102,8 @@ impl BotPanel {
             .child(self.field("/description", "简介", false, window, cx))
             .child(self.pick("/model", "主模型", true, window, cx))
             .child(self.pick("/settings/mainThinkingLevel", "思考等级", false, window, cx))
+            .child(self.field("/settings/contextTurns", "近期对话轮数（一问一答为一轮）", false, window, cx))
+            .child(self.field("/settings/contextTokens", "近期消息 Token 预算", false, window, cx))
             .child(self.field("/instructions", "指令", true, window, cx))
             .child(self.field("/rule", "RULE.md", true, window, cx));
         if !cognitive {
@@ -201,7 +203,7 @@ impl BotPanel {
             body = body.child(worker);
         }
         let mut memory = style::settings_card("长期记忆", if cognitive { "pgvector" }
-            else { "Hindsight dev4 支持 1024 和 4096 维。选择摄取模型并保存后，每轮提取记忆会额外调用该模型，可能产生费用。" }, palette, cx)
+            else { "Hindsight dev4 支持 1024 和 4096 维。配置记忆提炼模型和嵌入模型后，按近期对话轮数批量提炼，超出 Token 预算时提前提炼移出的内容，可能产生费用。" }, palette, cx)
             .child(self.pick(embeddings::SOURCE, "嵌入来源", true, window, cx));
         if self.form["embeddingProvider"].is_string() {
             memory = memory.child(self.provider_fields(window, cx));
@@ -221,12 +223,20 @@ impl BotPanel {
                     same_embedding(&self.form["embedding"], item), window, cx, move |p| p.form["embedding"] = selection.clone())));
             }
         }
-        memory = memory.child(self.pick("/settings/memoryProfile/model", if cognitive { "记忆模型" } else { "摄取模型" }, true, window, cx))
+        memory = memory.child(self.pick("/settings/memoryProfile/model", if cognitive { "记忆模型" } else { "记忆提炼模型" }, true, window, cx))
             .child(self.pick("/settings/memoryProfile/thinkingLevel", "思考", false, window, cx));
-        if !cognitive {
+        if cognitive {
+            let auto = self.form["settings"]["autoMemory"] != false;
+            memory = memory.child(style::actions()
+                .child(self.choice("auto-memory", "按轮数自动提炼", auto, window, cx,
+                    |p| p.form["settings"]["autoMemory"] = json!(true)))
+                .child(self.choice("model-memory", "模型自主决定", !auto, window, cx,
+                    |p| p.form["settings"]["autoMemory"] = json!(false))))
+                .child("配置嵌入模型后，自动模式按近期对话轮数批量提炼，超出 Token 预算时提前提炼移出的内容。模型自主决定时由行动代理按需发起。可能产生模型和嵌入费用。");
+        } else {
             let daily = self.form["maintenance"]["enabled"] == true;
             if self.form["settings"]["memoryProfile"]["model"].is_object() {
-                memory = memory.child(style::actions().child(self.action("clear-collection", "清除摄取模型", window, cx, |p,_| {
+                memory = memory.child(style::actions().child(self.action("clear-collection", "清除记忆提炼模型", window, cx, |p,_| {
                     p.form["settings"]["memoryProfile"]["model"] = Value::Null;
                 })));
             }
@@ -234,7 +244,7 @@ impl BotPanel {
                 move |p| p.form["maintenance"]["enabled"] = json!(!daily))));
             if daily {
                 memory = memory.child(self.field("/maintenance/localTime", "每日时间（本机 HH:MM）", false, window, cx))
-                    .child("配置摄取和嵌入模型后，空闲时逐条补收历史，直至完成或暂停。历史较长时可能产生较多模型费用。");
+                    .child("配置记忆提炼模型和嵌入模型后，空闲时逐条补收历史，直至完成或暂停。历史较长时可能产生较多模型费用。");
             }
         }
         body.child(memory).child(style::actions()
@@ -257,7 +267,7 @@ fn embedding_selection_tracks_the_model_revision_across_catalog_formats() {
 fn creation_directory_belongs_to_the_original_form_and_only_the_create_request() {
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
-        let draft = json!({"name":"旅伴", "settings":{"mode":"direct"}});
+        let draft = json!({"name":"旅伴", "settings":{"mode":"direct","contextTurns":12,"contextTokens":48000}});
         let panel = cx.new(|_| {
             let mut panel = BotPanel::new(Default::default(), false);
             panel.wire.set_scope(BusinessScope { epoch: 1, target: None, selection: 1, active: true });
@@ -289,6 +299,8 @@ fn creation_directory_belongs_to_the_original_form_and_only_the_create_request()
             assert_eq!(request["operation"], "create");
             assert_eq!(request["args"]["directory"], path);
             assert_eq!(request["args"]["draft"]["name"], "旅伴");
+            assert_eq!(request["args"]["draft"]["settings"]["contextTurns"], 12);
+            assert_eq!(request["args"]["draft"]["settings"]["contextTokens"], 48000);
             assert!(request["args"]["draft"].get("directory").is_none());
             cx.update(|cx| panel.update(cx, |p, _| {
                 p.show(Page::Profile, draft);

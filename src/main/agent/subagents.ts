@@ -252,7 +252,7 @@ export function createSubagentControl(run: Runner, getSettings: () => SubagentSe
 /** Ordinary children get only built-in coding tools, each routed through the parent's
  * live hooks. This preserves project policy, YOLO, UI confirmation and lazy
  * checkpoints; copying bare SDK tools alone would silently bypass them. */
-export function createSubagentRunner(getParent: () => AgentSession, getModels: () => ModelRuntime, cwd: string, agentDir: string): Runner {
+export function createSubagentRunner(getParent: () => AgentSession, getModels: () => ModelRuntime, cwd: string, agentDir: string, childSettings?: SettingsManager): Runner {
   // Serialize mutating tools between siblings. Models/read-only tools still
   // work in parallel. This is not a filesystem sandbox or conflict resolver.
   let writeTail: Promise<unknown> = Promise.resolve()
@@ -287,7 +287,7 @@ export function createSubagentRunner(getParent: () => AgentSession, getModels: (
       : (BUILTINS.has(name) && available.has(name)) || (task.workerSession &&
         (name === ONEIRON_TOOLS.creation || (task.workerPlugins && name === ONEIRON_TOOLS.pluginTool))))
     const settingsManager = SettingsManager.inMemory({
-      compaction: parent.settingsManager.getCompactionSettings(),
+      compaction: (childSettings ?? parent.settingsManager).getCompactionSettings(),
       retry: parent.settingsManager.getRetrySettings(),
       // SDK warming is global-only; copy its resolved mode into this memory-only
       // manager rather than letting an explicit parent "off" become "streaming".

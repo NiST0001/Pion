@@ -76,6 +76,8 @@ impl CreationPanel {
         let body = if let Some(block) = self.picked_block(lane) {
             let body = self.effect_menu(body, block, audio(lane), window, cx);
             if ai(block) {
+                let body = body.when(!audio(block), |d| d.child(self.lane_item("shot".into(), "切镜".into(), window, cx,
+                    |this, cx| this.cut_at_cursor(None, true, cx))));
                 let title = if audio(block) { "转换为音频片段" } else { "转换为视频片段" };
                 let convert = self.lane_item("convert".into(), title.into(), window, cx,
                     |this, cx| this.timeline_command("version.convert", json!({}), cx));

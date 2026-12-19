@@ -77,7 +77,7 @@ describe('生成片段编排', () => {
       director: { prompt: '雨夜', fields: { 色调: '偏冷' }, entities: [actor] },
       shots: [
         { id: 'c', start: 240, prompt: '收伞' }, { id: 'a', start: 0, prompt: '出门', fields: { 运镜: '跟拍' } },
-        { id: 'b', start: 120, prompt: '过桥', extendFirst: true, entities: [variant] }
+        { id: 'b', start: 120, prompt: '过桥', entities: [variant] }
       ],
       frames: [picture(336, 'f'), picture(240, 'e'), picture(72, 'b'), picture(0, 'a'), picture(204, 'd'),
         { ...picture(144, 'c'), prompt: '回头', fields: { 景别: '特写' }, entities: [variant] }]
@@ -96,7 +96,7 @@ describe('生成片段编排', () => {
     expect(request.prompt).toContain('[10s–15s]：收伞')
     expect(storyboardFrames(track)).toEqual([
       { start: 0, duration: 72, assetId: 'a' }, { start: 72, duration: 48, assetId: 'b' },
-      { start: 120, duration: 84, assetId: 'c' }, { start: 204, duration: 36, assetId: 'd' },
+      { start: 120, duration: 24 }, { start: 144, duration: 60, assetId: 'c' }, { start: 204, duration: 36, assetId: 'd' },
       { start: 240, duration: 96, assetId: 'e' }, { start: 336, duration: 24, assetId: 'f' }
     ])
     expect(input).toEqual(before)

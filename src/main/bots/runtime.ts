@@ -10,9 +10,11 @@ import { writeAtomicJson } from '../atomic-json-file'
 import { emptyUsage, type createSubagentRunner, type SubagentResult } from '../agent/subagents'
 import { sessionMode } from '../agent/wire'
 import { dailyDelay, localDay } from '../memory/maintenance'
+import { botContext, windowStart } from './context'
+import { memoryBatch } from './memory-batch'
 import { dialogueEntry } from './dialogue'
 import { botStoragePaths } from './storage-layout'
-import { BOT_COGNITION_MEMORY_RESPONSIBILITY, responsibilities } from './prompts'
+import { AUTO_MEMORY_INSTRUCTIONS, BOT_COGNITION_MEMORY_RESPONSIBILITY, responsibilities } from './prompts'
 import { botReflectionIdleDelay } from './cognition-reflection-schedule'
 import { botState, structured } from './reflection'
 import { managedSessions } from './workers'
@@ -24,8 +26,8 @@ function turnEntries(ctx: ExtensionContext, after?: string | null) {
   const branch = ctx.sessionManager.getBranch()
   return after ? branch.slice(branch.findIndex(e => e.id === after) + 1) : branch
 }
-function dialogue(ctx: ExtensionContext, after?: string | null) {
-  return turnEntries(ctx, after).flatMap(entry => {
+function dialogue(entries: ReturnType<typeof turnEntries>) {
+  return entries.flatMap(entry => {
     const turn = dialogueEntry(entry)
     return turn && entry.type === 'message' ? [{ ...turn, time: entry.message.timestamp }] : []
   })
@@ -93,9 +95,10 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
       return { content: [{ type: 'text' as const, text: JSON.stringify(items) }], details: {} }
     } })
   const memoryTool = defineTool({ name: ONEIRON_TOOLS.memoryRequest, label: '整理心智记忆',
+    prepareLoadout: () => bot.settings.autoMemory ? { hiddenDeclarations: [ONEIRON_TOOLS.memoryRequest] } : {},
     description: 'Request an independent memory task after the current response. Describe the facts to remember, refine or forget.',
     parameters: Type.Object({ task: Type.String() }), async execute(_id, { task }) {
-      if (!bot.embedding) throw new Error('请先配置 LM Studio 嵌入模型')
+      if (!bot.embedding) throw new Error('请先配置嵌入模型')
       tasks.push(task)
       return { content: [{ type: 'text' as const, text: '已登记本轮记忆任务。' }], details: {} }
     } })
@@ -151,6 +154,19 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
       for (const usage of result.meter) pi.appendUsage({ kind: entries ? 'bot_retain' : 'bot_daily', ...usage })
       if (result.error) throw new Error(result.error)
     }
+    const batch = memoryBatch(file('memory-batch'))
+    const automatic = () => bot.embedding && (cognitive ? bot.settings.autoMemory : bot.settings.memoryProfile.model)
+    async function refine(turn: BotTurnEntry[], auto: boolean) {
+      const instructions = auto ? BOT_COGNITION_MEMORY_RESPONSIBILITY + '\n' + AUTO_MEMORY_INSTRUCTIONS
+        : BOT_COGNITION_MEMORY_RESPONSIBILITY
+      const evidence = auto ? { turn } : { tasks, turn, source, memories, work: workers.results }
+      const raw = await stage('memory', instructions, { ...evidence,
+        outputFormat: 'JSON 数组，每项为 {operation: remember | update | forget, id: 已有记忆ID, content: 正文, weight: 0到100整数（forget 时降低权重）, confidence: 0到100整数}。' })
+      const changes = structured<MemoryChange[]>(raw)
+      if (!Array.isArray(changes)) throw new Error('记忆代理未给出可用的修改列表')
+      if (changes.length) await call({ action: 'commit', changes })
+    }
+    const extract = (entries: BotTurnEntry[]) => cognitive ? refine(entries, true) : collect(entries)
     function scheduleDaily(ctx: ExtensionContext) {
       clearTimeout(timer)
       const delay = dailyDelay(bot, lastDay)
@@ -194,13 +210,16 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
     workers.setUsageSink(usage => pi.appendUsage({ kind: 'bot_worker', ...usage }))
     // Augment only the SDK's per-request projection. The user's stored message
     // and the next turn's context stay free of prior rules and recalled facts.
+    pi.on('session_before_compact', () => ({ cancel: true }))
     pi.on('context', event => {
-      if (!input) return
-      const user = event.messages.findLast(m => m.role === 'user')
-      if (user?.role !== 'user') return
-      user.content = typeof user.content === 'string' ? `${input}\n\n${user.content}`
-        : [{ type: 'text', text: input }, ...user.content]
-      return { messages: event.messages }
+      const messages = botContext(event.messages, bot.settings)
+      const index = messages.findLastIndex(m => m.role === 'user')
+      const user = messages[index]
+      if (input && user?.role === 'user') {
+        messages[index] = { ...user, content: typeof user.content === 'string' ? `${input}\n\n${user.content}`
+          : [{ type: 'text', text: input }, ...user.content] }
+      }
+      return { messages }
     })
     pi.on('before_agent_start', async (event, ctx) => {
       if (event.messageType !== 'user') return
@@ -230,11 +249,21 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
         previousModel = model
         previousLevel = level
         const enabled = pi.getActiveTools()
-        const planning = sessionMode(ctx.sessionManager.getBranch()) === 'plan'
+        const branch = ctx.sessionManager.getBranch()
+        const planning = sessionMode(branch) === 'plan'
         const active = enabled.filter(name => coding.has(name))
         if (!planning) codingTools ??= active
         const available = planning ? active : codingTools ?? active
         pi.setActiveTools([...enabled.filter(name => !coding.has(name)), ...available.filter(name => bot.tools.includes(name))])
+        const firstRecent = windowStart(branch, entry => entry.type === 'message' ? entry.message : undefined, bot.settings, {
+          role: 'user', content: [{ type: 'text', text: event.prompt }, ...event.images ?? []], timestamp: Date.now()
+        })
+        if (automatic()) {
+          await batch(ctx.sessionManager.getSessionId(), branch, firstRecent, bot.settings.contextTurns, extract)
+            .catch(error => report(ctx, error))
+          // Memory-agent lookups belong to the evicted batch, not the new prompt.
+          memories.length = 0
+        }
         if (bot.embedding && event.prompt) await recall(event.prompt)
         const identity = { name: bot.name, instructions: bot.instructions, rules: bot.rule, projects: bot.projects }
         const beginAction = () => {
@@ -249,7 +278,7 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
         const custom = bot.settings.customStages
         const get = (role: Stage) => custom.enabled ? custom.stages[role] : undefined
         const prompt = (role: Stage) => get(role)?.prompt.trim() || responsibilities[role]
-        const round = { ...identity, currentTime: new Date(), recentDialogue: dialogue(ctx).slice(-16), user: event.prompt,
+        const round = { ...identity, currentTime: new Date(), recentDialogue: dialogue(branch.slice(firstRecent)), user: event.prompt,
           botState: await state.emotion(), memorySearchResults: memories, strategy: (await state.reflection()).strategy }
         const understanding = await stage('understanding', prompt('understanding'), { ...round, outputFormat: get('understanding')?.outputSchema }, true, event.images)
         const decision = await stage('decision', prompt('decision'), { ...round, understanding, personality: await state.personality(),
@@ -260,7 +289,9 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
         await writeAtomicJson(file('cognition'), { ...source, time: Date.now(), recalled: memories.map(({ id, revision }) => ({ id, revision })) })
         input = JSON.stringify({ ...identity, ...source, memorySearchResults: memories, currentTime: new Date(), outputFormat: get('action')?.outputSchema })
         beginAction()
-        return { systemPrompt: prompt('action') }
+        return { systemPrompt: bot.settings.autoMemory && bot.embedding
+          ? prompt('action') + '\n记忆代理按近期对话窗口批量提炼，无需申请。'
+          : prompt('action') }
       } catch (error) { ctx.abort(); await report(ctx, error); throw error }
     })
     pi.on('tool_execution_start', event => { actionDone?.progress(`正在调用 ${event.toolName}`) })
@@ -281,20 +312,17 @@ export async function createBotRuntime(call: BotChannel, sessionPath: string, se
       if (!cognitive) scheduleDaily(ctx)
       if (!completed || answer?.stopReason !== 'stop') return
       idle(ctx)
-      const history = dialogue(ctx, priorLeaf), user = history.findIndex(m => m.role === 'user')
+      const history = dialogue(turnEntries(ctx, priorLeaf)), user = history.findIndex(m => m.role === 'user')
       if (user < 0) return
       const turn = history.slice(user)
       const finish = async () => {
-        if (!cognitive) {
-          if (bot.settings.memoryProfile.model) await collect(turn)
-          else if (bot.autoSoul) await collect([])
-        } else if (tasks.length) {
-          const raw = await stage('memory', BOT_COGNITION_MEMORY_RESPONSIBILITY, { tasks, turn, source, memories, work: workers.results,
-            outputFormat: 'JSON 数组，每项为 {operation: remember | update | forget, id: 已有记忆ID, content: 正文, weight: 0到100整数（forget 时降低权重）, confidence: 0到100整数}。' })
-          const changes = structured<MemoryChange[]>(raw)
-          if (!Array.isArray(changes)) throw new Error('记忆代理未给出可用的修改列表')
-          await call({ action: 'commit', changes })
-        }
+        if (automatic()) {
+          const branch = ctx.sessionManager.getBranch()
+          const firstRecent = windowStart(branch, entry => entry.type === 'message' ? entry.message : undefined, bot.settings)
+          if (await batch(ctx.sessionManager.getSessionId(), branch, firstRecent, bot.settings.contextTurns, extract, turn)) return
+        } else if (cognitive && tasks.length) await refine(turn, false)
+        // SOUL has its own UTC schedule, independent of the dialogue batch.
+        if (!cognitive && bot.autoSoul) await collect([])
       }
       background = finish().catch(error => report(ctx, error)).finally(() => { background = undefined })
     })
