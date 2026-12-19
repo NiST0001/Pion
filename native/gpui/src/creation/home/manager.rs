@@ -185,7 +185,7 @@ impl CreationPanel {
             }));
         }
         div().w_full().min_w_0().min_h_0().flex().flex_col().gap_3()
-            .child(crate::glass_window::session_dialog::name_field(search, p).flex_none()).child(bar).child(grid)
+            .child(crate::glass_window::session_dialog::name_field(search, p).text_size(type_px(18.)).flex_none()).child(bar).child(grid)
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "enter" && event.keystroke.modifiers == Default::default() && !event.is_held
                     && !event.prefer_character_input && field.focus_handle(cx).is_focused(window)
@@ -206,7 +206,7 @@ impl CreationPanel {
         window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let current = self.data["project"]["id"] == id;
-        let name = div().w_full().pr(px(64.)).truncate().font_weight(FontWeight::SEMIBOLD).text_size(px(18.))
+        let name = div().w_full().pr(px(64.)).truncate().font_weight(FontWeight::SEMIBOLD).text_size(type_px(18.))
             .when(current, |d| d.text_color(rgb(p.selection_ink())).child("✓ ")).child(project.title.clone());
         let cover = &project.cover;
         let preview = studio::media_well().h(px((side - 80.).max(1.))).flex_none()
@@ -221,7 +221,7 @@ impl CreationPanel {
             if this.page != CreationPage::Home { this.show(CreationPage::Home, cx); }
             this.form["projectsOpen"] = json!(true);
             this.edit_project(Some(&target), None);
-        }).px_2().h(px(30.)).text_size(px(15.)).accessibility_label(format!("管理工程 {}，{}", project.title, project.file));
+        }).px_2().h(px(30.)).text_size(type_px(15.)).accessibility_label(format!("管理工程 {}，{}", project.title, project.file));
         div().size_full().relative().child(card).child(div().absolute().right(px(9.)).bottom(px(31.)).occlude().child(manage)).into_any_element()
     }
 }

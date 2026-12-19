@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { stageDesktop } from '../../scripts/desktop-package/package.mjs'
+import { desktopInstallers, stageDesktop } from '../../scripts/desktop-package/package.mjs'
 import { NATIVE_ENTRIES, sha256 } from '../../scripts/native-package.mjs'
 
 const cli = new URL('../../scripts/desktop-package/package.mjs', import.meta.url)
@@ -108,6 +108,9 @@ for (const platform of ['win32', 'darwin']) test(`${platform} local package pres
     assert.deepEqual(installer, { tool: 'ISCC.exe', args: ['Oneiron.iss'], file: 'Oneiron-1.2.3-windows-x64-setup.exe' })
     const iss = read(join(options.output, 'Oneiron.iss'))
     assert.match(iss, /PrivilegesRequired=lowest/)
+    assert.match(iss, /Name: "bots"; Description: "智能体运行环境（心智和普通模式）.*Flags: unchecked/)
+    assert.doesNotMatch(iss, /Name: "creation"/)
+    assert.ok(iss.includes('Excludes: "\\runtime-assets"'))
     assert.ok(iss.includes('DefaultDirName={localappdata}\\Programs\\pion'))
     assert.ok(iss.includes('Filename: "{sys}\\wscript.exe"; Parameters: "//nologo //E:JScript ""{app}\\pion.js"""'))
     assert.doesNotMatch(iss, /runminimized/i)
@@ -174,6 +177,64 @@ for (const platform of ['win32', 'darwin']) test(`${platform} local package pres
     assert.equal(version.trim(), 'Oneiron 1.2.3')
   }
   assert.ok(!existsSync(env.PION_USER_DATA_DIR))
+})
+
+for (const [edition, bundled] of [['lite', 'agent'], ['creation', 'full']]) {
+  test(`macOS emits ${edition} before adding the complete runtime to ${bundled}`, async t => {
+    const { source, options } = fixture(t, 'darwin')
+    const staged = await stageDesktop({ ...options, edition }, source)
+    const media = desktopInstallers(staged, options.runtime, edition)
+    const stage = join(staged.root, 'runtime-assets/stage2')
+    assert.equal(media.next().value.file, `Oneiron-1.2.3-${edition}-macos-arm64.dmg`)
+    assert.ok(!existsSync(stage))
+    const image = media.next().value
+    assert.equal(image.file, `Oneiron-1.2.3-${bundled}-macos-arm64.dmg`)
+    assert.equal(image.args.at(-1), image.file)
+    assert.ok(existsSync(join(stage, 'postgres/bin/initdb')))
+    assert.ok(existsSync(join(stage, 'hindsight-facts-v1-dev4/python/bin/python3')))
+    assert.equal(media.next().done, true)
+  })
+}
+
+test('macOS skips the bundled edition for a database-only runtime', async t => {
+  const { source, options } = fixture(t, 'darwin')
+  rmSync(join(options.runtime, 'runtime-assets/stage2/hindsight-facts-v1-dev4'), { recursive: true })
+  const staged = await stageDesktop({ ...options, edition: 'lite' }, source)
+  assert.deepEqual([...desktopInstallers(staged, options.runtime, 'lite')], [staged.installer])
+  assert.ok(!existsSync(join(staged.root, 'runtime-assets')))
+})
+
+test('Windows optional creation selects the executable and service graph as a pair', async t => {
+  const { source, options } = fixture(t, 'win32')
+  const { root: lite } = await stageDesktop({ ...options, edition: 'lite', output: join(source, 'lite stage') }, source)
+  assert.ok(!existsSync(join(lite, 'runtime-assets')))
+  writeFileSync(join(lite, 'service/agent-sidecar.mjs'), 'export const lite = true')
+  const { root } = await stageDesktop({ ...options, lite }, source)
+  const iss = read(join(options.output, 'Oneiron.iss'))
+  assert.match(iss, /Name: "creation"; Description: "创作工作台 .*Flags: unchecked/)
+  assert.ok(iss.includes('Excludes: "\\bin,\\service,\\runtime-assets"'))
+  assert.match(iss, /Name: "bots"; .*Flags: unchecked/)
+  assert.ok(iss.includes('DestDir: "{app}\\runtime-assets"; Tasks: bots;'))
+  for (const [dir, condition] of [['lite', 'not creation'], ['pion', 'creation']]) {
+    for (const file of ['bin\\pion-native.exe', 'service\\*.mjs']) {
+      assert.ok(iss.split('\n').some(line => line.includes(`Source: "${dir}\\${file}"`) && line.includes(`Tasks: ${condition};`)))
+    }
+  }
+  assert.equal(read(join(options.output, 'lite/service/agent-sidecar.mjs')), 'export const lite = true')
+  assert.doesNotMatch(read(join(root, 'service/agent-sidecar.mjs')), /lite = true/)
+  assert.ok(!existsSync(join(options.output, 'lite/service/node_modules')))
+})
+
+test('Windows offers only the available bot modes and omits the task without PostgreSQL', async t => {
+  const { source, options } = fixture(t, 'win32')
+  const stage = join(options.runtime, 'runtime-assets/stage2')
+  rmSync(join(stage, 'hindsight-facts-v1-dev4'), { recursive: true })
+  await stageDesktop(options, source)
+  assert.match(read(join(options.output, 'Oneiron.iss')), /智能体运行环境（仅心智模式）/)
+  rmSync(join(stage, 'postgres'), { recursive: true })
+  const output = join(source, 'standalone')
+  await stageDesktop({ ...options, output }, source)
+  assert.doesNotMatch(read(join(output, 'Oneiron.iss')), /\[Tasks\]|Tasks: bots/)
 })
 
 test('package command reuses Cargo release and out/main without build or installer commands', t => {

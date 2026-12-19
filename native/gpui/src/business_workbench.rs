@@ -46,7 +46,7 @@ pub(crate) fn global_request(request: &BusinessRequest) -> bool {
         Some("usage" | "plugins" | "notifications" | "bots" | "creation") => true,
         Some("capabilities") => matches!(request.params["operation"].as_str(), Some("question.get" | "question.set"))
             || (matches!(request.params["operation"].as_str(), Some("snapshot" | "update")) && request.params["target"].is_null()),
-        Some("preferences") => matches!(request.params["operation"].as_str(), Some("read" | "theme.set" | "display.set" | "migration.set" | "about" | "about.page" | "diagnostics.read")),
+        Some("preferences") => matches!(request.params["operation"].as_str(), Some("read" | "theme.set" | "display.set" | "migration.set" | "tools.set" | "tools.check" | "about" | "about.page" | "diagnostics.read")),
         _ => false,
     }
 }

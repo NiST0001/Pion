@@ -9,6 +9,7 @@ struct Faces {
     cards: RefCell<Vec<Bounds<Pixels>>>,
     editor: Cell<Option<Bounds<Pixels>>>,
     menu: Cell<Option<Bounds<Pixels>>>,
+    generate: Cell<Option<Bounds<Pixels>>>,
     choices: RefCell<Vec<Bounds<Pixels>>>,
     under_plate: Cell<bool>,
     connections: Cell<Option<Bounds<Pixels>>>,
@@ -36,6 +37,7 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
                 plate: canvas(|b, _, cx| cx.global::<Faces>().editor.set(Some(b)), |_, _, _, _| ())
                     .absolute().inset_0().size_full().into_any_element(),
                 option: Rc::new(|r, _| canvas(move |b, _, cx| {
+                    if r == 20. && b.size.height == px(32.) { cx.global::<Faces>().generate.set(Some(b)); }
                     if r == 20. && b.size.height == px(28.) && b.size.width > px(28.) { cx.global::<Faces>().choices.borrow_mut().push(b); }
                     if r == 20. && b.size.height == px(34.) && b.size.width > px(180.) {
                         cx.global::<Faces>().connections.set(Some(b));
@@ -117,7 +119,7 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
                         position: to, pressed_button: Some(button), ..Default::default()
                     }), cx);
                 }
-                if panel.read(cx).board.waiting_for_save() {
+                if panel.read(cx).board.drag.is_some() && panel.read(cx).board.waiting_for_save() {
                     // A pending debounce must not interrupt the gesture.
                     panel.update(cx, |p, cx| p.flush_properties(cx));
                     assert!(panel.read(cx).ready());
@@ -195,7 +197,15 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             assert_eq!(choices.len(), 4, "{choices:?}");
             assert!(!cx.global::<Faces>().under_plate.get());
             assert_eq!(cx.global::<Faces>().triggers.borrow().len(), 2, "service and model");
+            // Larger type can wrap the choices. Bring the section header into the editor viewport.
+            let scroll = panel.read(cx).board.editor_scroll.clone();
+            let toggle = cx.global::<Faces>().connections.get().unwrap();
+            if toggle.bottom() > scroll.bounds().bottom() {
+                scroll.set_offset(point(px(0.), scroll.bounds().bottom() - toggle.bottom()));
+                draw(cx);
+            }
             let toggle = cx.global::<Faces>().connections.get().unwrap().center();
+            assert!(scroll.bounds().contains(&toggle), "{w} {toggle:?} {:?}", scroll.bounds());
             drag(toggle, toggle, false, cx);
             draw(cx);
             assert_eq!(cx.global::<Faces>().triggers.borrow().len(), 4, "service, model, connections and output");
@@ -203,7 +213,7 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             draw(cx);
             assert_eq!(cx.global::<Faces>().triggers.borrow().len(), 2);
             assert!(requests.borrow().is_empty());
-            let draft = choices[3].center();
+            let draft = cx.global::<Faces>().choices.borrow()[3].center();
             assert!(popup.contains(&draft));
             drag(draft, draft, false, cx);
             draw(cx);
@@ -253,22 +263,16 @@ fn canvas_tracks_real_plates_pins_and_committed_prompts() {
             project["nodes"][0]["x"] = json!(20);
             project["nodes"][0]["y"] = json!(32);
             finish(req, json!({"project":project}), cx);
-            win.update(cx, |_, window, cx| panel.update(cx, |p, cx| p.open_review(window, cx))).unwrap();
+            draw(cx);
+            let generate = cx.global::<Faces>().generate.take().unwrap().center();
+            drag(generate, generate, false, cx);
             let save = take("nodes.edit");
             assert_eq!(save.params["args"]["edits"][0]["prompt"], "雨过天晴");
             project["revision"] = json!(5);
             project["nodes"][0]["prompt"] = json!("雨过天晴");
             finish(save, json!({"project":project}), cx);
-            let preview = take("generate.preview");
-            let args = preview.params["args"].clone();
-            assert_eq!(args, json!({"projectId":"project","revision":5,"nodeId":"i","provider":"codex"}));
-            finish(preview, json!({"generationPreview":{"input":{"kind":"image","provider":"codex","prompt":"雨过天晴","assetIds":[]}}}), cx);
-            draw(cx);
-            let buttons = cx.global::<Faces>().buttons.take();
-            assert_eq!(buttons.len(), 2);
-            drag(buttons[1].center(), buttons[1].center(), false, cx);
             let confirm = take("generate.confirm");
-            assert_eq!(confirm.params["args"], args);
+            assert_eq!(confirm.params["args"], json!({"projectId":"project","revision":5,"nodeId":"i","provider":"codex"}));
             finish(confirm, json!({"project":project}), cx);
             let first = draw(cx).pop().unwrap();
             wheel(first.center(), cx);

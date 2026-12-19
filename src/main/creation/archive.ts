@@ -15,7 +15,7 @@ const originals = 'assets'
 
 function portableProject(source: CreationProject) {
   if (source.version !== 1) throw new Error('工程版本暂未支持')
-  const { version, id, name, revision, updatedAt, types, entities, sequences, assets, jobs, libraryFolders, nodeCanvases, nodes, nodeFolders } = copyContents(source)
+  const { version, id, name, revision, updatedAt, types, entities, sequences, assets, jobs, libraryFolders, libraryTags, tagColors, nodeCanvases, nodes, nodeFolders } = copyContents(source)
   const files = new Map<string, Pick<Asset, 'name' | 'path'>>()
   const directories = assetDirectories({ ...source, assets })
   const names = new Map<string, Set<string>>()
@@ -31,7 +31,7 @@ function portableProject(source: CreationProject) {
     return files.get(path)!
   }
   const project: CreationProject = {
-    version, id, name, revision, updatedAt, types, entities, sequences, jobs, libraryFolders, nodeCanvases, nodes, nodeFolders,
+    version, id, name, revision, updatedAt, types, entities, sequences, jobs, libraryFolders, libraryTags, tagColors, nodeCanvases, nodes, nodeFolders,
     assets: assets.map(asset => ({ ...original(asset), ...store(asset) }))
   }
   for (const job of jobs) for (const ref of job.references ?? []) Object.assign(ref, store(ref))

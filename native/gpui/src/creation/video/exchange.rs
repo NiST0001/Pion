@@ -17,6 +17,6 @@ impl CreationPanel {
         if !rows(&seq["compositions"]).is_empty() { hint.push_str("嵌套视频按当前机位展平。"); }
         if rows(&seq["tracks"]).iter().any(|t| !rows(&t["generations"]).is_empty()) { hint.push_str("生成片段只交接当前选用的成片。"); }
         if !rows(&seq["captions"]).is_empty() { hint.push_str("字幕可另存 SRT / VTT。"); }
-        div().flex().flex_col().gap_1().child(bar).child(style::settings_hint(&hint, self.palette))
+        div().flex().flex_col().gap_1().child(bar).child(creation_hint(&hint, self.palette))
     }
 }

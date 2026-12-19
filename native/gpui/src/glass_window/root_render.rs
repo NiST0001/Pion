@@ -154,7 +154,7 @@ impl Render for RootView {
         let picker_overlay = if file_open {
             let project = self.backend.as_ref().map(|backend| backend.project_cwd());
             let palette = if self.graphics.borrow().preferences.forced_colors { crate::theme::NativePalette::Contrast } else { Default::default() };
-            crate::system::file_picker::overlay(file_picker, project, self.glass_popup(900., 670., window), palette, window, cx)
+            crate::system::file_picker::present(file_picker, project, palette, window, cx)
         } else { self.project_picker_overlay(window, cx) };
         if dialog.is_some() || picker_overlay.is_some() || self.session_modal.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
         let blocked = media_open || project_picker_open || self.tab_input_blocked(window, cx, false);

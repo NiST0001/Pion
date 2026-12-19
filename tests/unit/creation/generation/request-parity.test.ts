@@ -55,6 +55,21 @@ async function submit(project: CreationProject) {
   return { job, files }
 }
 
+it('实体的声音和形象沿同一角色绑定到实际上传文件，预演视频占第一个视频编号', async () => {
+  const project = scene({ mode: 'animatic', director: { prompt: '@〔旧名#actor/rain〕回头', animaticAssetIds: ['sun'] } })
+  const [original] = project.assets
+  project.assets.push({ ...original, id: 'voice', kind: 'audio', path: 'assets/speech.wav' },
+    { ...original, id: 'motion', kind: 'video', path: 'assets/motion.mp4' })
+  project.types[0].fields.push({ name: '声音样本', kind: 'audio' })
+  project.entities[0].values = { 声音样本: 'voice' }
+  project.entities[0].variants[0].assetIds = ['rain', 'motion', 'voice']
+  const { job, files } = await submit(project)
+  expect(files).toEqual([resolve('/fixture/animatic.mp4'), picture('sun'), picture('rain'),
+    resolve('/fixture/assets/motion.mp4'), resolve('/fixture/assets/speech.wav')])
+  expect(job.input.prompt).toContain('小满·雨衣回头')
+  expect(job.input.prompt).toContain('音色：低语\n参考：形象：参考图 2；视频：参考视频 2；声音样本：参考音频 1')
+})
+
 it('视频预览按实际服务改写参考标记，保留选角与原件顺序，锁轨后停止提交', async () => {
   const project = scene({ provider: 'evolink', model: 'wan2.7-reference-video',
     director: { prompt: '@小满站在桥头', entities: [rain], assetIds: ['rain', 'base'] } })
@@ -92,7 +107,7 @@ it('不同镜头用 ID 指定同名角色的同名变体，提交保留两套造
   project.entities[0].variants[0].description = '红衣'
   const { job, files } = await submit(project)
   expect(job.input.entities).toEqual([other, rain])
-  expect(job.input.prompt).toMatch(/站位：小满·雨衣靠右\n镜头 2 .*小满·雨衣回头\n小满·雨衣：绿衣\n小满·雨衣：红衣$/)
+  expect(job.input.prompt).toMatch(/站位：小满·雨衣靠右\n镜头 2 .*小满·雨衣回头\n【角色】小满·雨衣\n描述：绿衣[\s\S]*形象：参考图 1\n【角色】小满·雨衣\n描述：红衣[\s\S]*形象：参考图 2$/)
   expect(files).toEqual([picture('sun'), picture('rain')])
   delete project.sequences[0].tracks[0].shots![0].entities
   await expect(prepare(project)).rejects.toThrow('重名')
@@ -125,11 +140,11 @@ it('切点处换主图后取消勾选，同一帧原有的辅助引用只保留�
   const track = project.sequences[0].tracks[0]
   expect(previewFrame(track, 150)?.assetId).toBe('rain')
   track.director = { prompt: '', assetIds: ['rain'], entities: [{ entityId: 'actor' }] }
-  expect((await submit(project)).files).toEqual([picture('rain'), picture('sun')])
+  expect((await submit(project)).files).toEqual([picture('rain'), picture('sun'), picture('base')])
   track.mode = 'animatic'
   track.frames!.push({ id: 'b', at: 300, assetId: 'base', submit: true, prompt: '' })
   expect(storyboardFrames(track).filter(frame => frame.assetId)).toEqual([{ start: 300, duration: 150, assetId: 'base' }])
-  expect((await submit(project)).files).toEqual([resolve('/fixture/animatic.mp4')])
+  expect((await submit(project)).files).toEqual([resolve('/fixture/animatic.mp4'), picture('base')])
 })
 
 it('仅预演的主图与同帧辅助图、实体封面重合时，自动补图保留其他原件，手选仍优先', async () => {
@@ -140,10 +155,10 @@ it('仅预演的主图与同帧辅助图、实体封面重合时，自动补图�
   project.entities[0].coverId = 'base'
   project.entities[0].assetIds.push('sun')
   const { job, files } = await submit(project)
-  expect(job.input.prompt).toContain('小满：常服')
+  expect(job.input.prompt).toContain('【角色】小满\n描述：常服')
   expect(files).toEqual([picture('sun')])
   project.sequences[0].tracks[0].director = { prompt: '', assetIds: ['base'] }
-  expect((await submit(project)).files).toEqual([picture('base')])
+  expect((await submit(project)).files).toEqual([picture('base'), picture('sun')])
 })
 
 it('配音逐条优先指定音色，空音色回退到整轨角色，本地草案保留按序台词和有效音色', async () => {

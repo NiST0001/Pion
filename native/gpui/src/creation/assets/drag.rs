@@ -23,7 +23,7 @@ impl Render for Preview {
         let action = match operation(window.modifiers()) {
             "assets.copy" => "复制", "assets.move" => "移动", _ => "链接",
         };
-        div().flex().flex_col().text_color(rgb(0xffffff)).text_size(px(16.))
+        div().flex().flex_col().text_color(rgb(0xffffff)).text_size(type_px(16.))
             .child(div().max_w(px(300.)).truncate().child(format!("{action} · {}", self.0)))
             .child("Ctrl 复制 · Shift 移动")
     }

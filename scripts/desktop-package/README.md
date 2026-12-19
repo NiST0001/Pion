@@ -6,14 +6,20 @@
 
 | 目标 | Artifact | 内容 |
 | --- | --- | --- |
-| Windows x64 | `Oneiron-unsigned-x86_64-pc-windows-msvc` | Inno Setup EXE |
-| macOS Apple Silicon | `Oneiron-unsigned-aarch64-apple-darwin` | 含 `.app` 的未签名 DMG |
-| macOS Intel | `Oneiron-unsigned-x86_64-apple-darwin` | 含 `.app` 的未签名 DMG |
-| Linux x64 | `Oneiron-unsigned-x86_64-unknown-linux-gnu` | Wayland 应用 tar.gz，解压后执行 `./Oneiron/pion` |
+| Windows x64 | `Oneiron-unsigned-x86_64-pc-windows-msvc` | Inno Setup EXE，首次安装默认基础版，勾选「创作工作台」装创作版 |
+| macOS Apple Silicon | `Oneiron-<edition>-aarch64-apple-darwin` | 未签名 DMG |
+| macOS Intel | `Oneiron-<edition>-x86_64-apple-darwin` | 未签名 DMG |
+| Linux x64 | `Oneiron-<edition>-x86_64-unknown-linux-gnu` | Wayland 应用 tar.gz，解压后执行 `./Oneiron/pion` |
+
+`edition` 为 `lite`（基础）、`creation`（创作）、`agent`（智能体）或 `full`（创作和智能体）。每种架构只编译两次，先装配 Lite 和 Creation，再分别加入完整智能体依赖得到 Agent 和 Full。macOS 装配命令分别追加 `--edition lite --installer` 或 `--edition creation --installer`，每次使用独立输出目录，保留现有单版本装配入口。
+
+Windows 本地制作双版本安装包时，先用 `npm run build -- --without-creation` 构建，运行 `node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/lite --edition lite` 暂存基础版，再用 `npm run build -- --with-creation` 构建创作版，运行 `node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --lite out/lite/pion --installer`。两次使用同一源码与目标架构。省略 `--lite` 时只装配当前构建。
 
 Linux 在 Ubuntu 24.04 上编译 node-pty，复用临时用户目录内的本机安装，再从解压目录核对启动和 PTY 加载。桌面菜单和本机绝对路径启动器留在临时目录。macOS 使用 GitHub 托管的 Mac 构建，无需提供 Apple 账号。Developer ID 签名与公证另见[签名说明](../desktop-sign/README.md)。
 
-智能体资源按目标指定同仓库已有的 `windows_runtime_run_id`、`linux_runtime_run_id`、`macos_arm64_runtime_run_id`、`macos_x64_runtime_run_id`，对应 artifact 名为 `oneiron-runtime-win32-x64`、`oneiron-runtime-linux-x64`、`oneiron-runtime-darwin-arm64`、`oneiron-runtime-darwin-x64`。其 `runtime.tar` 根目录放 `postgres/` 和可选的 `hindsight-facts-v1-dev4/` 原件，保留符号链接及可执行权限。留空时省去对应目标的智能体资源。该工作流仅构建未签名介质，诊断探针跳过 GPU 与业务。
+智能体资源按目标指定同仓库已有的 `windows_runtime_run_id`、`linux_runtime_run_id`、`macos_arm64_runtime_run_id`、`macos_x64_runtime_run_id`，对应 artifact 名为 `oneiron-runtime-win32-x64`、`oneiron-runtime-linux-x64`、`oneiron-runtime-darwin-arm64`、`oneiron-runtime-darwin-x64`。其 `runtime.tar` 根目录放 `postgres/` 和可选的 `hindsight-facts-v1-dev4/` 原件，保留符号链接及可执行权限。留空时构建摘要标明该目标仅提供应用。
+
+Windows 在安装向导中单独列出随包的智能体选项，首次默认未选。只备数据库和 pgvector 时提供心智模式，附带 Hindsight 和 Python 时另支持普通模式。macOS 和 Linux 只在资源齐全时生成 Agent 和 Full，缺资源时构建摘要列明跳过的版本。工作流仅构建未签名介质，诊断探针跳过 GPU 与业务。
 
 ## 本机装配
 

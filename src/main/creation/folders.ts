@@ -92,6 +92,15 @@ export function placeAsset(asset: Asset, { id, path }: { id: string; path: strin
 // Retire only that directory. Keep the asset and every other destination.
 export function reconcileFolders(project: CreationProject) {
   const folders = assetFolders(project)
+  project.entities = project.entities.map(entity => {
+    if (!entity.links) return entity
+    const links = entity.links.filter(key => folders.has(key))
+    if (links.length === entity.links.length) return entity
+    const copy = { ...entity }
+    if (links.length) copy.links = links
+    else delete copy.links
+    return copy
+  })
   project.assets = project.assets.map(asset => {
     const home = primary(asset)
     const id = folders.has(home) ? home : ordinary('')

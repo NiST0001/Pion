@@ -34,7 +34,7 @@ impl CreationPanel {
         let size = if bytes < 1024 { format!("{bytes} B") } else if bytes < 1 << 20 { format!("{:.1} KiB", bytes as f64 / 1024.) }
             else { format!("{:.1} MiB", bytes as f64 / 1048576.) };
         let summary = format!("{scope}代理 {ready}/{count} · 本机共 {size} · 原件离线 {}", missing.len());
-        actions = actions.child(style::settings_hint(&summary, p));
+        actions = actions.child(creation_hint(&summary, p));
         if bytes > 0 && (ids.is_empty() || count > 0) {
             let args = if ids.is_empty() { json!({}) } else { json!({"ids":ids}) };
             let title = if ids.is_empty() { "清空代理" } else { "清除所选代理" };
@@ -51,7 +51,7 @@ impl CreationPanel {
         let offline: Vec<_> = rows(&project["assets"]).iter().filter(|a| missing.contains(label(&a["id"])))
             .map(|a| (label(&a["id"]).to_owned(), format!("{} · {}", label(&a["name"]), label(&a["path"]))))
             .collect();
-        panel = panel.child(style::settings_hint("逐项拖入文件或填写完整路径，留空跳过。", p));
+        panel = panel.child(creation_hint("逐项拖入文件或填写完整路径，留空跳过。", p));
         let mut fields = Vec::new();
         for (id, title) in offline {
             let key = format!("proxy-link-{id}");

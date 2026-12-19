@@ -91,6 +91,7 @@ export function nativeBusinessLane(domain: NativeBusinessDomainName, operation: 
   if (domain === 'preferences') {
     if (operation === 'theme.set') return 'preferences:theme'
     if (operation === 'display.set') return 'preferences:display'
+    if (operation === 'tools.set' || operation === 'tools.check') return 'preferences:tools'
     if (operation === 'migration.set') return 'preferences:migration'
     if (operation === 'session.set') return 'preferences:session'
   }

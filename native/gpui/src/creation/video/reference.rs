@@ -60,7 +60,7 @@ impl CreationPanel {
                 found = true;
             }
         }
-        if !found { bar = bar.child(style::settings_hint("请先在视频页添加视频生成片段，或解锁所在轨道。", self.palette)); }
+        if !found { bar = bar.child(creation_hint("请先在视频页添加视频生成片段，或解锁所在轨道。", self.palette)); }
         bar
     }
 
@@ -72,9 +72,9 @@ impl CreationPanel {
             bar = bar.child(self.action(format!("{scope}-copy"), "复制到播放头", window, cx, move |this, cx| {
                 let cursor = this.video.cursor;
                 this.track_edit(cx, |t| edit_reference(t, &key, ReferenceEdit::CopyTo(cursor)));
-            }).px_2().text_size(px(15.)));
+            }).px_2().text_size(type_px(15.)));
         } else {
-            bar = bar.child(style::settings_hint("原图已失效，请替换图片", self.palette).text_size(px(14.)));
+            bar = bar.child(creation_hint("原图已失效，请替换图片", self.palette).text_size(type_px(14.)));
         }
         let key = id(mark).to_owned();
         bar.child(self.action(format!("{scope}-replace"), "用当前素材替换", window, cx, move |this, cx| {
@@ -84,7 +84,7 @@ impl CreationPanel {
                 return;
             }
             this.track_edit(cx, |t| edit_reference(t, &key, ReferenceEdit::ReplaceWith(&image)));
-        }).px_2().text_size(px(15.)))
+        }).px_2().text_size(type_px(15.)))
     }
 }
 

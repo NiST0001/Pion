@@ -26,7 +26,7 @@ impl CreationPanel {
                 }
                 let frames = pps > 96. || scale >= 6.;
                 let unit = if frames { scale } else { pps };
-                let spacing = if frames { 100. } else { 78. };
+                let spacing = if frames { 116. } else { 90. };
                 let major = (spacing / unit).ceil().max(1.) as i64;
                 let step = if unit >= 6. { 1 } else { major };
                 let first = ((shown.left() - origin).as_f32() as f64 / unit) as i64 / major * major;
@@ -36,7 +36,7 @@ impl CreationPanel {
                     let color = rgb(ink.muted);
                     bar = bar.child(if n % major == 0 {
                         let text = if frames { clock.non_drop(n) } else { format!("{}:{:02}", n / 60, n % 60) };
-                        tick.border_l_1().border_color(color).pl_1().text_size(px(13.)).line_height(px(20.))
+                        tick.border_l_1().border_color(color).pl_1().text_size(type_px(13.)).line_height(px(20.))
                             .text_color(color).whitespace_nowrap().child(style::CodeText(div().child(text)))
                     } else { tick.w(px(1.)).h(px(7.)).bg(color) });
                 }

@@ -119,7 +119,7 @@ impl CreationPanel {
                     providers::reset_video_model(track);
                     Ok(())
                 });
-            }).px_2().h(px(28.)).text_size(px(15.));
+            }).px_2().h(px(28.)).text_size(type_px(15.));
             services = services.child(studio::active(button, key == provider, p, window, cx));
         }
         let refresh = self.action("video-model-refresh", "↻", window, cx, move |this, cx| {
@@ -131,7 +131,7 @@ impl CreationPanel {
         body = body.child(services.child(refresh));
         let expanded = self.form["videoParameters"] == true;
         let parameters = self.action("video-parameters", if expanded { "▾ 参数" } else { "▸ 参数" }, window, cx,
-            move |this, _| this.form["videoParameters"] = json!(!expanded)).selected(expanded).px_1().text_size(px(14.));
+            move |this, _| this.form["videoParameters"] = json!(!expanded)).selected(expanded).px_1().text_size(type_px(14.));
         body = body.child(div().flex().min_w_0().items_center().gap_1()
             .child(div().min_w_0().flex_1().child(self.video_model_picker(t, window, cx))).child(parameters));
         if let Some(error) = catalog["error"].as_str() { body = body.child(studio::caption(error, p)); }
@@ -168,7 +168,7 @@ impl CreationPanel {
                     let Some((seconds, length)) = step else { continue };
                     times = times.child(self.action(format!("video-seconds-{seconds}"), &format!("{title} {seconds} 秒"), window, cx,
                         move |this, cx| this.timeline_command("track.resize", json!({"duration":length,"scale":this.video.scale,"snap":false}), cx))
-                        .px_2().text_size(px(15.)));
+                        .px_2().text_size(type_px(15.)));
                 }
                 if shorter.is_some() || longer.is_some() { body = body.child(times); }
             }

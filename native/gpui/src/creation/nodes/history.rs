@@ -141,7 +141,7 @@ impl CreationPanel {
         let target = id(asset).to_owned();
         let card = self.asset_source(card, asset, cx);
         let card = style::Projected(card.children(layer.as_ref().map(|face| face(15., lift))))
-            .child(thumb).child(div().flex().flex_col().flex_1().min_w_0().text_size(px(16.)).text_color(ink)
+            .child(thumb).child(div().flex().flex_col().flex_1().min_w_0().text_size(type_px(16.)).text_color(ink)
                 .child(div().truncate().child(name)).child(studio::caption(&date, p).truncate()))
             .on_click(cx.listener(move |this, event, _, cx| {
                 if primary_activation(event) && let Some(h) = &mut this.board.history

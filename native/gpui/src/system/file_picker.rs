@@ -1,4 +1,4 @@
-//! One in-window chooser per workspace, with asynchronous directory snapshots.
+//! One native chooser window per workspace, with asynchronous directory snapshots.
 use oneiron_files::{completion, directory, places};
 mod views;
 mod pictures;
@@ -13,7 +13,9 @@ mod browser;
 mod panel;
 pub(crate) use directory::Mode;
 pub(crate) use places::{PlaceEdit, Places};
-pub(crate) use panel::overlay;
+mod chooser;
+pub(crate) use chooser::present;
+#[cfg(test)] use panel::overlay;
 #[cfg(test)] mod tests;
 
 use std::{
@@ -91,6 +93,7 @@ pub struct LocalFilePicker {
     closing: bool,
     request: Option<Request>,
     prompt: Option<(Mode, Rc<RefCell<Reply>>)>,
+    pub(crate) child: Option<gpui::AnyWindowHandle>,
     last_directory: Option<PathBuf>,
     view: views::View,
     places: Places,
@@ -137,6 +140,7 @@ impl LocalFilePicker {
     fn resolve(&mut self, id: u64, value: PickerOutcome) {
         if id != self.next_id { return; }
         let Some((_, reply)) = self.prompt.take() else { return };
+        if !self.closing { self.child = None; }
         if let Some(stop) = self.scan_stop.take() { stop.store(true, std::sync::atomic::Ordering::Relaxed); }
         let mut reply = reply.borrow_mut();
         reply.value = Some(value);

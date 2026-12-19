@@ -4,7 +4,7 @@ import { copyFile, link, mkdir, readdir, realpath, rmdir, stat, unlink } from 'n
 import { basename, dirname, extname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Asset, Clip, CreationEntity, CreationProject, Director, EntityRef, EntityType, GenerationJob, OpenProject, Sequence, Track } from '../../shared/creation'
-import { assetMentions, mentions } from './entities'
+import { assetMentions, entityTokens, mentions } from './entities'
 import { assetDestination, assetDirectories, diskKey, diskName, linkAsset, placeAsset, primary, transferFolders } from './folders'
 import { sources, subject } from './lanes'
 import { trackMarks } from './timeline'
@@ -149,6 +149,7 @@ async function stageMedia(open: OpenProject, paths: string[], previous?: Asset, 
       if (previous && previous.kind !== media.kind) throw new Error('重连素材须与原素材类型一致')
       if (entityKind === 'audio' && media.kind !== 'audio') throw new Error('请选择音频文件')
       if (entityKind === 'image' && media.kind !== 'image') throw new Error('请选择图片文件')
+      if (entityKind === 'video' && media.kind !== 'video') throw new Error('请选择视频文件')
       if (folder?.id === 'image' && media.kind !== 'image') throw new Error('图像目录只接收图片')
       const asset: Asset = {
         ...media, path, previewKey: randomUUID(), id: previous?.id ?? randomUUID(), name: basename(path),
@@ -433,6 +434,42 @@ export async function applyAssetEdit(open: OpenProject, op: string, args: Record
     }
     case 'assets.move':
     case 'assets.update': {
+      if (typeof args.tag === 'string') {
+        const tag = args.tag.trim()
+        const action = args.tagAction
+        const global = action === 'rename' || action === 'delete'
+        if (!global && action !== 'add' && action !== 'remove') throw new Error('请选择标签操作')
+        const next = action === 'rename' && typeof args.newTag === 'string' ? args.newTag.trim() : ''
+        if (!tag || action === 'rename' && !next) throw new Error('请填写标签名称')
+        const library = new Set([...(open.project.libraryTags ?? []), ...assets.flatMap(asset => asset.tags)])
+        if (global) library.delete(tag)
+        if (next) library.add(next)
+        if (action === 'add') library.add(tag)
+        const colors = new Map(Object.entries(open.project.tagColors ?? {}))
+        const old = colors.get(tag)
+        if (global) colors.delete(tag)
+        const destination = next || tag
+        if (action === 'add' || next) {
+          const color = args.tagColor ?? colors.get(destination) ?? old
+          if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) colors.set(destination, color.toUpperCase())
+        }
+        const targets = global ? assets : strings(args.ids).map(byId(assets).get)
+        const updatedAt = Date.now()
+        for (const asset of targets) {
+          if (action === 'add') {
+            if (asset.tags.includes(tag)) continue
+            asset.tags = [...asset.tags, tag]
+          } else {
+            if (!asset.tags.includes(tag)) continue
+            asset.tags = [...new Set(asset.tags.map(value => value === tag ? next : value).filter(Boolean))]
+          }
+          asset.updatedAt = updatedAt
+        }
+        open.project.libraryTags = [...library]
+        if (colors.size) open.project.tagColors = Object.fromEntries(colors)
+        else delete open.project.tagColors
+        return
+      }
       const selected = strings(args.ids).map(byId(assets).get)
       const folder = args.folderId !== undefined || typeof args.folder === 'string'
         ? assetDestination(open.project, args.folderId, args.folder) : undefined
@@ -555,6 +592,7 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
   const types = collect(project.types)
   const typeIds = new Map<string, string>()
   const entities = collect(project.entities, entity => {
+    delete entity.links
     const type = types.get(entity.typeId)
     if (!typeIds.has(type.id)) {
       const same = target.project.types.find(item => item.name === type.name && isDeepStrictEqual(item.fields, type.fields))
@@ -570,6 +608,13 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
   }
   // Uncompiled directions can mention a look by name only. Keep the original text and use the same
   // resolver as generation to bind the copied IDs, including when the destination already has a namesake.
+  const remapCast = (text: string) => entityTokens(project, text, (ref, title) => {
+    const { entityId, variantId } = entityRef(ref)
+    return `@〔${title}#${entityId.slice(0, 8)}${variantId ? '/' + variantId.slice(0, 8) : ''}〕`
+  })
+  function remapFields(fields?: Director['fields']) {
+    if (fields) for (const key of Object.keys(fields)) fields[key] = remapCast(fields[key])
+  }
   type Cast = Director['entities']
   function references(text: string, fields: Director['fields'], refs?: Cast, parents: Cast[] = [], materialTags = false) {
     const prompt = [text, ...Object.values(fields ?? {})].join('\n').replace(/@【[^【】\n]*】/gu, ' ')
@@ -584,6 +629,8 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
     if (!item) return
     const refs = references(item.prompt, item.fields, item.entities, parents, track.provider === 'evolink')
     if (refs) item.entities = refs
+    item.prompt = remapCast(item.prompt)
+    remapFields(item.fields)
   }
   const sequences = collect(project.sequences, sequence => {
     sequenceMedia(project, sequence, assets.ref)
@@ -597,7 +644,10 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
       for (const cut of composition.cuts) cut.angleId = child(composition.id, cut.angleId)
       if (composition.audioId) composition.audioId = child(composition.id, composition.audioId)
     }
-    for (const template of sequence.directorTemplates ?? []) references('', template.fields)
+    for (const template of sequence.directorTemplates ?? []) {
+      references('', template.fields)
+      remapFields(template.fields)
+    }
     for (const track of sources(sequence)) {
       track.id = child(sequence.id, track.id)
       if (track.linkedTrackId) track.linkedTrackId = child(sequence.id, track.linkedTrackId)
@@ -629,6 +679,8 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
         cue.id = randomUUID()
         const refs = references(cue.text, cue.fields, cue.entity ? [cue.entity] : undefined, [cast?.length === 1 ? cast : undefined])
         if (refs && (cue.entity || refs.length === 1)) cue.entity = refs[0]
+        cue.text = remapCast(cue.text)
+        remapFields(cue.fields)
       }
       director(track, track.director)
     }
@@ -643,7 +695,7 @@ export async function transferAssets(source: OpenProject, target: OpenProject, a
     input.assetIds = input.assetIds.map(assets.ref)
     if (job.draft) {
       job.draft.assetIds = job.draft.assetIds.map(assets.ref)
-      job.draft.prompt = inlineMedia(project, assets.ref)(job.draft.prompt)
+      job.draft.prompt = remapCast(inlineMedia(project, assets.ref)(job.draft.prompt))
     }
     for (const ref of job.references ?? []) {
       ref.id = assets.ref(ref.id)

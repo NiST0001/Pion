@@ -27,6 +27,7 @@ export interface NativeSessionPreferencesLease {
   set(patch: NativeSessionPreferencesPatch): Promise<void>
 }
 interface PreferencesPorts {
+  tools?: import('./external-tools').ExternalTools
   display: Pick<NativeDisplaySettingsStore, 'read' | 'patchPreferences'>
   setTheme(themeId: ThemeId, guard: () => void): Promise<unknown>
   captureExisting(target: NativeConversationTarget, context: NativeBusinessContext): NativeSessionPreferencesLease | null
@@ -37,7 +38,7 @@ interface PreferencesPorts {
   migration?: string | undefined
   readOnly?: boolean
 }
-const operations = ['read', 'theme.set', 'display.set', 'migration.set', 'session.read', 'session.set', 'about', 'about.page', 'diagnostics.read'] as const
+const operations = ['read', 'theme.set', 'display.set', 'migration.set', 'tools.set', 'tools.check', 'session.read', 'session.set', 'about', 'about.page', 'diagnostics.read'] as const
 const object = (raw: unknown): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid preferences arguments')
   return raw as Record<string, unknown>
@@ -57,14 +58,20 @@ export function createNativePreferencesDomain(ports: PreferencesPorts): NativeBu
   let migration = ports.migration
   return {
     domain: 'preferences', operations,
+    async shutdown() { await ports.tools?.shutdown() },
     async execute(operation, raw, context) {
       context.assertCurrent()
       if (ports.readOnly && operation.endsWith('.set')) throw new Error('Read-only preferences')
       const args = object(raw), count = Object.keys(args).length
-      if (count && !operation.endsWith('.set') && operation !== 'about.page') throw new Error('Invalid preferences operation')
+      if (count && !operation.endsWith('.set') && operation !== 'about.page' && operation !== 'tools.check') throw new Error('Invalid preferences operation')
       const session = operation === 'session.read' || operation === 'session.set'
       if (session && !context.target) throw new Error('Session target required')
       if (!session && operation !== 'diagnostics.read' && context.target) throw new Error('Global preferences target required')
+      if (operation === 'tools.set' || operation === 'tools.check') {
+        if (ports.readOnly || !ports.tools) throw new Error('外部工具设置不可用')
+        if (operation === 'tools.check') return ports.tools.check(args.tool, args.path, context.assertCurrent)
+        return ports.tools.save(args.paths, context.assertCurrent)
+      }
       if (operation === 'migration.set') {
         if (count !== 1 || args.confirmed !== true || (migration !== 'ready' && migration !== 'failed')) {
           throw new Error('Profile migration requires confirmation and the default profile')
@@ -86,8 +93,9 @@ export function createNativePreferencesDomain(ports: PreferencesPorts): NativeBu
         const display: NativeDisplayResponse = operation === 'display.set'
           ? await ports.display.patchPreferences(args.patch, context.assertCurrent)
           : await ports.display.read({}, context.assertCurrent)
+        const tools = operation === 'read' && ports.tools ? await ports.tools.read() : undefined
         if (operation === 'read') context.assertCurrent()
-        return { display, ...(operation === 'read' && migration ? { migration } : {}) }
+        return { display, ...(tools && { tools }), ...(operation === 'read' && migration ? { migration } : {}) }
       }
       if (session) {
         if (operation === 'session.set' && (count !== 2 || typeof args.expectedBackendId !== 'string' || !args.expectedBackendId)) throw new Error('Invalid session owner')

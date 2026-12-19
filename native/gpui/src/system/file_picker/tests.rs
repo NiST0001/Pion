@@ -190,6 +190,49 @@ fn picture_fits_the_cell_and_keeps_source_dimensions_and_color() {
     assert_eq!(picture.pixels.as_bytes(0).unwrap()[..4], [72, 9, 31, 255]);
 }
 
+#[test]
+fn chooser_opens_once_and_escape_returns_the_original_request() {
+    use super::{Picker, PickerOutcome, present, wait_for_selection};
+    use gpui::{Context, KeyDownEvent, Keystroke, PlatformInput, Render, Window, div, prelude::*};
+    struct Owner(Picker);
+    impl Render for Owner {
+        fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().children(present(self.0.clone(), None, Default::default(), w, cx))
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let fixture = Fixture::new("separate");
+        let picker = Picker::default();
+        picker.borrow_mut().last_directory = Some(fixture.0.clone());
+        let parent = gpui::AnyWindowHandle::from(cx.open_window(Default::default(), |_, cx| cx.new(|_| Owner(picker.clone()))).unwrap());
+        cx.to_async().spawn(async move |cx| {
+            let _fixture = fixture;
+            let id = cx.update(|cx| parent.update(cx, |_, w, cx| {
+                let id = picker.borrow_mut().start(Mode::Files, w).unwrap();
+                w.refresh(); w.draw(cx).clear(cx);
+                id
+            }).unwrap());
+            let child = picker.borrow().child.unwrap();
+            cx.update(|cx| parent.update(cx, |_, w, cx| {
+                assert_ne!(child, w.window_handle());
+                w.refresh(); w.draw(cx).clear(cx);
+            }).unwrap());
+            assert_eq!(picker.borrow().child, Some(child));
+            cx.update(|cx| child.update(cx, |_, w, cx| {
+                w.refresh(); w.draw(cx).clear(cx);
+                w.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse("escape").unwrap(), is_held: false, prefer_character_input: false,
+                }), cx);
+            }).unwrap());
+            assert!(picker.borrow().pending().is_none());
+            assert_eq!(wait_for_selection(&picker, id).await, Some(PickerOutcome::Cancelled));
+            super::finish(&picker).await.unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+}
+
 // Drive the same deferred dialog, focus trap, background scans and visible rows as the workspace.
 #[test]
 fn browser_clicks_keys_and_close_return_to_the_request_owner() {

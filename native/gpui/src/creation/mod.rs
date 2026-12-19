@@ -7,11 +7,20 @@ use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, 
     p4_models::panel_style as style, theme::NativePalette};
 use serde_json::{Value, json};
 
+// Creation typography is independent of media geometry and timeline time scales.
+fn type_px(base: f32) -> gpui::Pixels { px(base + 2.) }
+
+#[cfg(feature = "creation")]
+fn creation_hint(text: &str, palette: NativePalette) -> Div {
+    style::settings_hint(text, palette).text_size(type_px(18.))
+}
+
 mod panel;
 mod dock;
 #[cfg(feature = "creation")] mod progress;
 #[cfg(feature = "creation")] mod studio;
 #[cfg(feature = "creation")] mod mentions;
+#[cfg(feature = "creation")] mod links;
 #[cfg(feature = "creation")] mod motion;
 #[cfg(feature = "creation")] mod home;
 #[cfg(feature = "creation")] mod picker;
@@ -20,6 +29,7 @@ mod dock;
 #[cfg(feature = "creation")] mod assets;
 #[cfg(feature = "creation")] pub(crate) use assets::dragging_asset;
 #[cfg(feature = "creation")] mod entities;
+#[cfg(feature = "creation")] mod audition;
 #[cfg(feature = "creation")] mod providers;
 #[cfg(feature = "creation")] mod images;
 #[cfg(feature = "creation")] mod video;
@@ -61,6 +71,7 @@ pub(crate) struct CreationPanel {
     #[cfg(feature = "creation")] asset_grid: assets::Grid,
     #[cfg(feature = "creation")] video: video::VideoState,
     #[cfg(feature = "creation")] board: nodes::Board,
+    #[cfg(feature = "creation")] audition: audition::Audition,
     #[cfg(feature = "creation")] image_desk: images::Desk,
     #[cfg(feature = "creation")] image_editor: Option<ImageEditor>,
     #[cfg(feature = "creation")] hover: hover::Hover,
@@ -81,9 +92,9 @@ impl CreationPanel {
 
     fn action_on(&self, layer: Option<&style::ButtonLayer>, id: impl Into<ElementId>, title: &str, window: &mut Window,
         cx: &mut Context<Self>, f: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> style::Projected<Button> {
-        style::action_on(layer, id, title.to_owned(), self.ready(), self.wire.scope().epoch, self.palette, window, cx)
+        style::action_on(layer, id, title.to_owned(), self.ready(), self.wire.scope().epoch, self.palette, window, cx).text_size(type_px(18.))
             .when(matches!(self.page, CreationPage::Images | CreationPage::Video | CreationPage::Nodes), |b|
-                b.h(px(34.)).px(px(11.)).text_size(px(16.)).max_w_full())
+                b.h(px(34.)).px_2().text_size(type_px(16.)).max_w_full())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if this.ready() { f(this, cx); cx.stop_propagation(); cx.notify(); }
             }))
@@ -98,7 +109,7 @@ impl CreationPanel {
     }
     fn line_input(&mut self, key: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        style::input(self.line_state(key, initial, window, cx), palette, cx)
+        style::input(self.line_state(key, initial, window, cx), palette, cx).text_size(type_px(18.))
     }
     fn field(&mut self, key: &str, title: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         div().min_w_0().flex().flex_col().gap_1().child(title.to_owned()).child(self.line_input(key, initial, window, cx))
@@ -126,8 +137,10 @@ impl CreationPanel {
             input
         });
         let body = div().w_full().px_2().py_1().flex_none();
-        let body = if node { body.text_size(px(17.)) } else { style::raised(body, self.palette, colors.surface, 8., cx) };
-        body.child(Textarea::new(field))
+        let body = if node { body.text_size(type_px(17.)) } else { style::raised(body, self.palette, colors.surface, 8., cx) };
+        let field = field.clone();
+        let links = self.mention_links(&field, cx);
+        body.relative().child(Textarea::new(&field)).children(links)
     }
     #[cfg(feature = "creation")]
     fn body_field(&mut self, key: &str, title: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -143,6 +156,7 @@ impl CreationPanel {
             self.mention = None;
             self.import = None;
             self.asset_menu = None;
+            self.audition.stop();
             self.board.clear_selection();
             self.park_video();
         }

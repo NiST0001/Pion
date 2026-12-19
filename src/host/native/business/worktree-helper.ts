@@ -1,3 +1,4 @@
+import { gitExecutable } from '../../../main/external-tools'
 import { randomUUID } from 'node:crypto'
 import type { FileHandle } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -14,7 +15,7 @@ export async function worktreeCommand(runner: Pick<CommandRunner, 'run'>, cwd: s
   let stdout = '', stderr = ''
   // Synchronous and asynchronous runner failures settle this invocation.
   const command = Promise.resolve().then(() => runner.run(`native-worktree-${randomUUID()}`, {
-    executable: 'git', args: [...CONFIG, ...(args[0] === 'status' ? ['-c', 'diff.ignoreSubmodules=all'] : []), ...args], cwd,
+    executable: gitExecutable(), args: [...CONFIG, ...(args[0] === 'status' ? ['-c', 'diff.ignoreSubmodules=all'] : []), ...args], cwd,
     inheritEnv: false,
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, LANG: 'C.UTF-8',
       GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', ...ENV,

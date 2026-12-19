@@ -169,7 +169,7 @@ impl CreationPanel {
         ] {
             if !enabled { continue; }
             let button = self.action(format!("video-clips-{title}"), title, window, cx,
-                move |this, cx| this.clip_action(action, cx)).px_2().h(px(32.)).text_size(px(15.))
+                move |this, cx| this.clip_action(action, cx)).px_2().h(px(32.)).text_size(type_px(15.))
                 .on_any_mouse_down(|_, window, _| window.prevent_default());
             bar = bar.child(button);
         }

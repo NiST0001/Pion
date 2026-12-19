@@ -6,6 +6,7 @@ use gpui_base::input::InputEvent;
 use std::{collections::BTreeSet, path::PathBuf};
 
 mod drag;
+mod viewer;
 pub(crate) use drag::dragging_asset;
 mod references;
 mod proxies;
@@ -45,26 +46,27 @@ impl Grid {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Edit { Name, Folder, Tags, Relink, NewFolder }
+enum Edit { Name, Folder, NewTag, RenameTag, Relink, NewFolder }
 
 impl Edit {
-    const FIELDS: [Self; 4] = [Self::Name, Self::Folder, Self::Tags, Self::Relink];
+    const FIELDS: [Self; 3] = [Self::Name, Self::Folder, Self::Relink];
 
     fn labels(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Name => ("name", "文件名", "重命名"),
             Self::NewFolder => ("new-folder", "文件夹名称", "创建"),
             Self::Folder => ("folder", "目录 · 留空移回根目录", "移动"),
-            Self::Tags => ("tags", "标签 · 用逗号分隔，留空清除", "替换标签"),
+            Self::NewTag => ("new-tag", "标签名称", "新建并添加"),
+            Self::RenameTag => ("rename-tag", "标签名称", "修改标签"),
             Self::Relink => ("asset-relink", "新文件的完整路径", "重新链接"),
         }
     }
 
-    fn batch(self) -> bool { matches!(self, Self::Folder | Self::Tags) }
+    fn batch(self) -> bool { matches!(self, Self::Folder) }
 
     fn initial(self, asset: &Value) -> String {
         match self {
-            Self::Tags => tags(asset).collect::<Vec<_>>().join("，"),
+            Self::NewTag | Self::RenameTag => String::new(),
             Self::Relink => String::new(),
             Self::Name => file_name(asset).to_owned(),
             _ => label(&asset[self.labels().0]).to_owned(),
@@ -74,9 +76,7 @@ impl Edit {
     fn request(self, ids: &[String], value: &str) -> (&'static str, Value) {
         if self == Self::NewFolder { return ("assets.createFolder", json!({"name":value.trim()})); }
         if self == Self::Relink { return ("assets.relink", json!({"id":ids[0], "path":value})); }
-        let value = if self == Self::Tags {
-            json!(value.split([',', '，', '、']).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>())
-        } else { json!(value.trim()) };
+        let value = value.trim();
         ("assets.update", json!({"ids":ids, (self.labels().0):value}))
     }
 }
@@ -132,7 +132,7 @@ fn folder_title(folder: &Value) -> String {
     match label(&folder["name"]) { "" => "根目录".to_owned(), name => name.to_owned() }
 }
 
-fn folder_titles(data: &Value) -> impl Iterator<Item = (&str, String)> {
+pub(super) fn folder_titles(data: &Value) -> impl Iterator<Item = (&str, String)> {
     let folders = rows(&data["assetFolders"]);
     let mut names = BTreeMap::<_, (usize, usize)>::new();
     for f in folders { names.entry(label(&f["name"])).or_default().0 += 1; }
@@ -320,9 +320,11 @@ impl CreationPanel {
             .when(self.ready(), |b| b.cursor_pointer()).focus_visible(|s| s.underline())
             .accessibility_label(hint.clone()).tooltip(move |_, cx| cx.new(|_| StatusHint(hint.clone(), forced)).into()), selected, p)
             .overflow_hidden().text_left().child(preview)
-            .child(div().w_full().truncate().text_color(rgb(ink)).text_size(px(18.)).line_height(px(25.))
-                .when(linked, |d| d.child("↗ 链接 · ")).child(name.to_owned()))
-            .children(lines.into_iter().take(details).map(|text| div().w_full().truncate().text_size(px(14.))
+            .child(div().w_full().flex().items_center().gap_1()
+                .children(tags(asset).take(if side < 150. { 1 } else { 3 }).map(|tag| self.tag_dot(tag)))
+                .child(div().min_w_0().truncate().text_color(rgb(ink)).text_size(type_px(18.)).line_height(px(25.))
+                    .when(linked, |d| d.child("↗ 链接 · ")).child(name.to_owned())))
+            .children(lines.into_iter().take(details).map(|text| div().w_full().truncate().text_size(type_px(14.))
                 .line_height(px(20.)).text_color(rgb(p.colors().muted)).child(text)));
         let target = id.clone();
         let trigger = focus.clone();
@@ -330,21 +332,30 @@ impl CreationPanel {
         let button = self.asset_source(button, asset, cx);
         let folder = self.asset_folder().unwrap_or_else(|| primary_folder(asset));
         let button = self.asset_destination(button, folder, cx);
-        self.asset_feedback(button, key, selected, window, cx)
+        let card = self.asset_feedback(button, key, selected, window, cx)
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                 this.open_asset_menu(Some(&target), &trigger, event.position, false, window, cx);
             }))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "f2" && !event.is_held && event.keystroke.modifiers == Default::default() {
+                if event.is_held || event.keystroke.modifiers != Default::default() { return; }
+                if event.keystroke.key == "f11" {
+                    this.view_original(&keyboard, window, cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "f2" {
                     this.open_asset_menu(Some(&keyboard), &focus, slot.center(), true, window, cx);
                 }
             }))
-            .on_click(cx.listener(move |this, event, _, cx| {
+            .on_click(cx.listener(move |this, event, window, cx| {
                 if !this.ready() || !primary_activation(event) { return; }
+                if event.click_count() == 2 { return this.view_original(&id, window, cx); }
                 this.form["assetIds"][&id] = json!(!selected);
                 this.reset_asset_editor();
                 cx.notify();
-            })).with_images().into_any_element()
+            })).with_images();
+        if asset["kind"] != "audio" { return card.into_any_element(); }
+        div().relative().size_full().child(card)
+            .child(div().absolute().top_2().right_2().occlude()
+                .child(self.audition_button(asset, "library", window, cx))).into_any_element()
     }
 
     fn selected_assets(&self) -> Vec<String> {
@@ -382,7 +393,7 @@ impl CreationPanel {
                 this.send(op, args, cx);
             })));
         }
-        editor
+        editor.child(self.tag_editor(window, cx))
     }
 
     fn asset_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -421,6 +432,7 @@ impl CreationPanel {
     }
 
     fn visit_asset_folder(&mut self, id: &str) {
+        self.audition.stop();
         let group = matches!(id, "video:" | "canvas:" | "folders");
         self.form["assetGroup"] = if group { json!(id) } else { Value::Null };
         self.form["assetFolder"] = if group || id.is_empty() { Value::Null } else { json!(id) };
@@ -485,7 +497,7 @@ impl CreationPanel {
                 .rounded(px(12.)).w(px(222.)).max_w_full().h(px(64.)).flex_row().items_center().gap_3().p_2().text_left()
                 .child(crate::sidebar::sized_entry_icon(true, 34.))
                 .child(div().min_w_0().flex_1().flex().flex_col()
-                    .child(div().truncate().text_size(px(17.)).child(name))
+                    .child(div().truncate().text_size(type_px(17.)).child(name))
                     .child(studio::caption(&detail, p).truncate()));
             let button = button.when(category.is_none(), |b| self.asset_destination(b, target.clone(), cx)
                 .drag_over::<drag::Drag>(|s, _, _, _| s.underline()))
@@ -531,16 +543,17 @@ impl CreationPanel {
             this.form["assetBrowse"] = if open { Value::Null } else { json!("assetTag") };
         });
         let filters = self.directory_kinds("assetKind", &[("", "全部"), ("image", "图像"), ("video", "视频"), ("audio", "音频")], window, cx)
-            .child(studio::active(toggle, active, self.palette, window, cx).when(active, |b| b.underline()));
+            .child(studio::active(toggle, active, self.palette, window, cx).when(active, |b| b.underline())
+                .gap_2().children(self.form["assetTag"].as_str().map(|tag| self.tag_dot(tag))));
         let facets = open.then(|| {
             let mut choices = style::actions().child(self.action("all-asset-values", "全部", window, cx, |this, _| {
                 this.form["assetTag"] = Value::Null; this.form["assetBrowse"] = Value::Null;
             }));
-            for tag in assets.iter().flat_map(tags).collect::<BTreeSet<_>>() {
+            for tag in self.library_tags() {
                 let choice = tag.to_owned();
                 choices = choices.child(self.action(format!("assetTag:{tag}"), tag, window, cx, move |this, _| {
                     this.form["assetTag"] = json!(choice); this.form["assetBrowse"] = Value::Null;
-                }).selected(self.form["assetTag"] == tag));
+                }).selected(self.form["assetTag"] == tag).gap_2().child(self.tag_dot(tag)));
             }
             (1, choices)
         });

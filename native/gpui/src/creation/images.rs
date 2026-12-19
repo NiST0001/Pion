@@ -65,6 +65,15 @@ fn image_index(project: &Value, history: &[usize], selected: &str) -> Option<usi
     history.iter().copied().find(|&i| assets[i]["id"] == selected).or_else(|| history.first().copied())
 }
 
+// A prompt reference is a binding, not a manual selection in the picker.
+fn reference_tile(image: &Value, prompt: &str, id: &Value, title: String) -> (String, bool) {
+    if let Some(n) = rows(&image["assetIds"]).iter().position(|key| key == id) {
+        (format!("{} · {title}", n + 1), image["pickImages"] == true)
+    } else if mentions::referenced(prompt, id) {
+        (format!("@ · {title}"), false)
+    } else { (title, false) }
+}
+
 fn original_reference<'a>(job: &'a Value, index: usize, id: &Value, current: Option<&'a Value>) -> Option<&'a Value> {
     if let Some(list) = job["references"].as_array() {
         return list.get(index).filter(|a| &a["id"] == id).or_else(|| list.iter().find(|a| &a["id"] == id));
@@ -213,7 +222,7 @@ impl CreationPanel {
             }
             body = body.child(style::actions()
                 .child(self.action("image-assets", "打开素材库", window, cx, |this, cx| this.show(CreationPage::Assets, cx)))
-                .child(studio::caption(if prompt.contains("@【") { "删除描述里的 @ 素材标记可取消对应引用。" } else { "默认引用实体图片，手选后仅用所选图。" }, self.palette)));
+                .child(studio::caption(if prompt.contains("@【") { "删除描述里的 @ 素材标记可取消对应引用。" } else { "手选图片与实体图片一起提交。" }, self.palette)));
         }
         if image["pickLooks"] == true || !entities.is_empty() {
             body = body.child(div().id("image-looks").max_h(px(258.)).smooth_y(window, cx, None).flex().flex_col()
@@ -234,7 +243,7 @@ impl CreationPanel {
         let mut buttons = style::actions().gap_1();
         for (i, item) in selected.iter().enumerate() {
             if let Some(look) = all.iter().find(|look| &look.reference == item) {
-                body = body.child(self.look_summary(look.entity, look.variant, &format!("{}. {}", i + 1, look.title)));
+                body = body.child(self.look_summary(look.entity, look.variant, &format!("{}. {}", i + 1, look.title), cx));
             } else {
                 let item = item.clone();
                 let key = owner.map(str::to_owned);
@@ -256,7 +265,7 @@ impl CreationPanel {
             let target = owner.map_or(LookTarget::Image, |scope| LookTarget::Director { scope: scope.to_owned(), single });
             buttons = buttons.child(self.look_action(look, target, checked, window, cx));
         }
-        if !found && open { body = body.child(style::settings_hint("暂无匹配实体。", self.palette)); }
+        if !found && open { body = body.child(creation_hint("暂无匹配实体。", self.palette)); }
         body.child(buttons)
     }
 
@@ -267,7 +276,7 @@ impl CreationPanel {
         let mut hint = format!("{title}\n实体：{}", label(&reference["entityId"]));
         if let Some(id) = reference["variantId"].as_str() { hint.push_str(&format!("\n变体：{id}")); }
         let hint = gpui::SharedString::from(hint);
-        let forced = self.palette == NativePalette::Contrast;
+        let tip = links::look_link(&self.data["project"], look.entity, look.variant);
         let key = match &target {
             LookTarget::Image => "image",
             LookTarget::Director { scope, .. } => scope,
@@ -283,7 +292,7 @@ impl CreationPanel {
                 this.property_changed(cx);
             }
         }).selected(selected).when(selected, |b| b.underline()).accessibility_label(hint.to_string())
-            .tooltip(move |_, cx| cx.new(|_| StatusHint(hint.clone(), forced)).into()).into_any_element()
+            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into()).into_any_element()
     }
 
     fn image_grid(&self, items: Vec<usize>, current: Option<String>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -291,20 +300,17 @@ impl CreationPanel {
         let size = if current.is_some() { 124. } else { 108. };
         RowBand::squares(items.len(), size, 8., move |visible, grid, window, cx| {
             owner.update(cx, |view, cx| {
+                let prompt = current.is_none().then(|| view.value("image.prompt", cx)).unwrap_or_default();
                 visible.map(|i| {
                     let asset = &view.data["project"]["assets"][items[i]];
                     let mut title = format!("#{} · {}", items[i] + 1, label(&asset["name"]));
-                    let selected = if let Some(current) = &current {
+                    let (title, selected) = if let Some(current) = &current {
                         let pinned = asset["id"] == view.form["compareImage"];
                         if pinned { title = format!("对照 {title}"); }
-                        pinned || label(&asset["id"]) == current
-                    } else if let Some(n) = rows(&view.form["image"]["assetIds"]).iter().position(|id| id == &asset["id"]) {
-                        title = format!("{} · {title}", n + 1);
-                        true
-                    } else if mentions::referenced(&view.value("image.prompt", cx), &asset["id"]) {
-                        title = format!("@ · {title}");
-                        true
-                    } else { false };
+                        (title, pinned || label(&asset["id"]) == current)
+                    } else {
+                        reference_tile(&view.form["image"], &prompt, &asset["id"], title)
+                    };
                     view.image_tile(asset, current.as_deref(), &title, selected, grid.bounds(i).size.width.as_f32(), window, cx)
                 }).collect()
             }).unwrap_or_default()
@@ -320,23 +326,33 @@ impl CreationPanel {
         let asset_id = label(&asset["id"]).to_owned();
         let id = ElementId::from(format!("image-tile-{history}-{asset_id}"));
         let hint = gpui::SharedString::from(format!("{title} · {}", label(&asset["path"])));
+        let picking = !history && self.form["image"]["pickImages"] == true;
+        let referenced = !history && (selected || !picking || title.starts_with("@ · "));
+        let thumb = self.thumb(label(&asset["thumbnail"]), (side - 16.).max(1.), (side - 42.).max(1.));
+        let thumb = if referenced && picking {
+            self.linked(thumb.id(format!("reference-image-{asset_id}")), links::asset_link(asset), cx).into_any_element()
+        } else { thumb.into_any_element() };
+        let tip = links::asset_link(asset);
         let button = style::selection_card(Button::new(id.clone()).disabled(!enabled)
             .when(enabled, |b| b.cursor_pointer()).focus_visible(|s| s.underline())
-            .accessibility_label(hint.clone()).tooltip(move |_, cx| cx.new(|_| StatusHint(hint.clone(), p == NativePalette::Contrast)).into()), selected, p)
+            .accessibility_label(hint.clone()).tooltip(move |_, cx| if history {
+                cx.new(|_| StatusHint(hint.clone(), p == NativePalette::Contrast)).into()
+            } else { cx.new(|_| tip.clone()).into() }), selected, p)
             .overflow_hidden().p(px(8.)).gap_1()
-            .child(self.thumb(label(&asset["thumbnail"]), (side - 16.).max(1.), (side - 42.).max(1.)))
-            .child(div().w_full().text_left().truncate().text_size(px(15.)).line_height(px(20.))
+            .child(thumb)
+            .child(div().w_full().text_left().truncate().text_size(type_px(15.)).line_height(px(20.))
                 .text_color(rgb(p.colors().text)).child(title.to_owned()));
         let button = self.asset_source(button, asset, cx);
         self.asset_feedback(button, id, selected, window, cx)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.ready() { return; }
+            .on_click(cx.listener(move |this, event, window, cx| {
+                if !this.ready() || !crate::controls::primary_activation(event) { return; }
                 if history {
                     if let Some(swap) = &swap { this.form["compareImage"] = json!(swap); }
                     this.form["attachImage"] = Value::Null;
                     this.form["frameDestinations"] = Value::Null;
                     this.selected = asset_id.clone();
-                } else { toggle(&mut this.form["image"]["assetIds"], &json!(asset_id)); }
+                } else if picking { toggle(&mut this.form["image"]["assetIds"], &json!(asset_id)); }
+                else { this.view_original(&asset_id, window, cx); }
                 cx.stop_propagation();
                 cx.notify();
             })).with_images().into_any_element()
@@ -431,7 +447,7 @@ impl CreationPanel {
         controls = controls.child(self.action("creation-hide-services", "收起结果", window, cx,
             |this, _| this.data["providers"] = Value::Null));
         let mut card = style::settings_surface(p, cx).child(controls)
-            .child(style::settings_hint("仅检查本机版本和配置。账号权限与可用额度以服务方为准。", p));
+            .child(creation_hint("仅检查本机版本和配置。账号权限与可用额度以服务方为准。", p));
         if self.page == CreationPage::Images {
             let codex = &services["codex"];
             let models = rows(&codex["models"]).iter().map(|m| {
@@ -447,7 +463,7 @@ impl CreationPanel {
                 .child(format!("参考图至多 {} 张 PNG / JPEG，单张 {} MiB，合计 {} MiB、{} 像素。", refs["maxCount"],
                     refs["maxBytes"].as_u64().unwrap_or_default() >> 20, refs["totalBytes"].as_u64().unwrap_or_default() >> 20,
                     refs["totalPixels"]))
-                .child(style::settings_hint(label(&codex["notice"]), p));
+                .child(creation_hint(label(&codex["notice"]), p));
         }
         let cli = &services[providers::JIMENG];
         let status = if let Some(error) = cli["error"].as_str() { error.to_owned() }
@@ -480,7 +496,7 @@ impl CreationPanel {
         let project = &self.data["project"];
         let input = &plan["input"];
         let prompt = plan["submissionPrompt"].as_str().unwrap_or_else(|| label(&input["prompt"]));
-        let description = div().whitespace_normal().child(prompt.to_owned());
+        let description = div().whitespace_normal().child(self.reference_text("review-prompt".into(), prompt, cx));
         let mut body = div().w_full().min_w_0().flex_none().flex().flex_col().gap_2()
             .child(self.section_on(layer, "review-text", "提交描述", true, description, window, cx))
             .child(self.section_on(layer, "review-params", "生成参数", false,
@@ -488,7 +504,7 @@ impl CreationPanel {
         if !rows(&input["assetIds"]).is_empty() || !rows(&input["entities"]).is_empty() {
             let assets = rows(&project["assets"]).iter().map(|a| (label(&a["id"]), a)).collect();
             body = body.child(self.section_on(layer, "review-files", "引用实体与原件", false,
-                self.job_references(plan, &assets, &looks(project)), window, cx));
+                self.job_references(plan, &assets, &looks(project), cx), window, cx));
         }
         body
     }
@@ -504,12 +520,14 @@ impl CreationPanel {
         text
     }
 
-    fn job_references(&self, job: &Value, assets: &BTreeMap<&str, &Value>, entities: &[Look<'_>]) -> Div {
+    fn job_references(&self, job: &Value, assets: &BTreeMap<&str, &Value>, entities: &[Look<'_>], cx: &Context<Self>) -> Div {
         let input = &job["input"];
         let mut body = div().min_w_0().flex().flex_col().gap_1();
         for reference in rows(&input["entities"]) {
             if let Some(look) = entities.iter().find(|look| &look.reference == reference) {
-                body = body.child(format!("引用实体（现名）：{}", look.title));
+                body = body.child(self.linked(div().id(format!("cast-{}-{reference}", label(&job["id"])))
+                    .underline().child(format!("引用实体（现名）：{}", look.title)),
+                    links::look_link(&self.data["project"], look.entity, look.variant), cx));
             } else { body = body.child(format!("实体已移除 · {reference}")); }
         }
         let ids = rows(&input["assetIds"]);
@@ -531,6 +549,11 @@ impl CreationPanel {
                     line = line.child(self.thumb(path, 72., 52.));
                 }
                 line = line.child(div().min_w_0().flex_1().child(confirmation::original_details(asset)));
+                if let Some(a) = current.filter(|a| a["path"] == asset["path"]
+                    && (!asset["updatedAt"].is_number() || a["updatedAt"] == asset["updatedAt"])) {
+                    body = body.child(self.linked(line.id(format!("job-ref-{}-{index}", label(&job["id"]))), links::asset_link(a), cx));
+                    continue;
+                }
                 match current {
                     Some(a) if a["path"] != asset["path"] => line = line.child("已重新关联 · 复用时使用当前素材"),
                     None => line = line.child("原素材已移除"),
@@ -632,11 +655,11 @@ impl CreationPanel {
                 let ink = p.colors();
                 let color = if job["status"] == "done" && job["error"].is_null() { ink.muted } else { ink.accent };
                 header = header.child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-                    .child(div().text_size(px(19.)).truncate().child(if prompt.is_empty() { kind } else { prompt }.to_owned()))
+                    .child(div().text_size(type_px(19.)).truncate().child(if prompt.is_empty() { kind } else { prompt }.to_owned()))
                     .child(style::actions()
                         .when(!running, |d| d.child(studio::caption(state, p).text_color(rgb(color))))
                         .child(studio::caption(&format!("{service} · {kind}"), p)))
-                    .when(running, |d| d.child(progress::job_bar(job, p, window, cx)))
+                    .when(running, |d| d.child(studio::caption(&progress::job_status(job), p).text_color(rgb(color))))
                     .when(!expanded, |d| d.children(job["error"].as_str().map(|err| studio::caption(err, p).truncate()))));
                 if !required {
                     let key = id.clone();
@@ -657,9 +680,9 @@ impl CreationPanel {
                 let prompt_kind = if input["mode"] == "tts" { "台词" } else { "描述" };
                 let mut item = div().min_w_0().flex().flex_col().gap_2().child(header)
                     .child(studio::caption(&format!("{} · {}", confirmation::origin(job), requested(job)), p))
-                    .child(format!("{prompt_kind}：{}", label(&input["prompt"])));
+                    .child(self.reference_text(format!("job-prompt-{}", job["id"]), &format!("{prompt_kind}：{}", label(&input["prompt"])), cx));
                 if let Some(sheet) = input["cueSheet"].as_str() {
-                    item = item.child(style::settings_hint(&format!("本地时间表（仅供编排）\n{sheet}"), p));
+                    item = item.child(creation_hint(&format!("本地时间表（仅供编排）\n{sheet}"), p));
                 }
                 let seq = input["sequenceId"].as_str().and_then(|key| rows(&project["sequences"]).iter().find(|s| s["id"] == key));
                 let key = label(&input["trackId"]);
@@ -669,7 +692,7 @@ impl CreationPanel {
                     let name = seq.and_then(|s| s["name"].as_str()).unwrap_or(sequence);
                     let lane = track.and_then(|t| t["name"].as_str()).unwrap_or_else(|| label(&input["trackId"]));
                     item = item.child(format!("{name} / {lane}"));
-                    if input["kind"] == "video" { item = item.child(style::settings_hint("每个片段提交一项；切镜与关键帧时刻仅作文字引导。", p)); }
+                    if input["kind"] == "video" { item = item.child(creation_hint("每个片段提交一项；切镜与关键帧时刻仅作文字引导。", p)); }
                 }
                 if step == "submit" {
                     let folder = job["canvasId"].as_str().map(|id| format!("canvas:{id}"))
@@ -679,7 +702,7 @@ impl CreationPanel {
                     item = item.child(format!("保存到：{} › {} › {}.png",
                         assets::project_directory(&self.data), dir.replace('/', " › "), label(&id)));
                 }
-                item = item.child(self.job_references(job, &assets, &entities));
+                item = item.child(self.job_references(job, &assets, &entities, cx));
                 if let Some(cost) = confirmation::cost(job) { item = item.child(cost); }
                 let remote = &job["remote"];
                 if let Some(task) = remote["taskId"].as_str() {
@@ -770,6 +793,16 @@ impl CreationPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_tiles_keep_their_marker_without_latching_selection_lights() {
+        let id = json!("a");
+        let tile = |image: Value| reference_tile(&image, "@【海#a】", &id, "海".into());
+        assert_eq!(tile(json!({})), ("@ · 海".into(), false));
+        assert!(!tile(json!({"pickImages":true})).1);
+        assert_eq!(tile(json!({"assetIds":["a"]})), ("1 · 海".into(), false));
+        assert!(tile(json!({"assetIds":["a"],"pickImages":true})).1);
+    }
 
     #[test]
     fn cast_choices_keep_the_real_entity_and_variant_across_namesakes_and_renames() {

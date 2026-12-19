@@ -364,6 +364,7 @@ impl CreationPanel {
                         }
                         self.video.seek(cursor);
                         self.timeline_batch(edits, cx);
+                        self.video.pending_drop = Some(preview);
                     }
                     Ok(_) => (),
                     Err(error) => self.error = Some(error),

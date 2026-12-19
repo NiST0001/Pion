@@ -120,7 +120,7 @@ impl CreationPanel {
         let Some(asset) = rows(&project["assets"]).iter().find(|a| a["id"] == id) else { return div(); };
         let mut card = style::settings_card(&format!("{} · 引用位置", file_name(asset)), "", self.palette, cx);
         let usages = references(project, asset);
-        if usages.is_empty() { return card.child(style::settings_hint("当前工程暂无引用。", self.palette)); }
+        if usages.is_empty() { return card.child(creation_hint("当前工程暂无引用。", self.palette)); }
         for (i, usage) in usages.into_iter().enumerate() {
             let project_id = label(&project["id"]).to_owned();
             let object = usage.object.to_owned();
@@ -129,7 +129,7 @@ impl CreationPanel {
                 this.open_project(&project_id, page, &object, cx);
             }).w_full().h_auto().py_2().flex_col().items_start().text_left().whitespace_normal()
                 .accessibility_label(format!("{}，{}", usage.title, usage.detail))
-                .child(style::settings_hint(&usage.detail, self.palette).w_full().text_size(px(16.))));
+                .child(creation_hint(&usage.detail, self.palette).w_full().text_size(type_px(16.))));
         }
         card
     }

@@ -2,7 +2,7 @@ use super::{Mode, Picker, browser::{Action, Browser, GAP, HEIGHT}, views::View};
 use crate::{controls::{RowBand, StatusHint, content_glass::SurfaceLevel, primary_activation},
     glass_window::project_picker::popup_button, p4_models::panel_style as style, theme::NativePalette};
 use gpui::{AnyElement, App, Context, Div, ElementId, Entity, Focusable, FontWeight, Render, Role, SharedString, Window, div, prelude::*, px, rgb, rgba};
-use gpui_base::{Button, Dialog, DialogBackdrop, DialogPopup, input::InputState, motion::Presence};
+use gpui_base::{Button, Dialog, DialogBackdrop, DialogPopup, input::InputState};
 use std::path::Path;
 
 pub(crate) fn overlay(picker: Picker, project: Option<&str>, popup: DialogPopup, palette: NativePalette,
@@ -12,11 +12,8 @@ pub(crate) fn overlay(picker: Picker, project: Option<&str>, popup: DialogPopup,
         Browser::new(picker, id, mode, project, window, cx));
     view.update(cx, |this, _| this.palette = palette);
     let trap = view.read(cx).trap.clone();
-    let viewport = window.viewport_size();
-    let progress = Presence::new("file-picker-motion", true)
-        .transition(crate::controls::motion_timing(170, palette, window, cx)).sample(window, cx).progress;
-    let popup = popup.h((viewport.height - px(32.)).clamp(px(0.), px(670.)))
-        .top(px(10. * (1. - progress))).opacity(0.65 + 0.35 * progress).child(view);
+    let popup = popup.h(window.viewport_size().height).child(view)
+        .when(!window.is_maximized() && !window.is_fullscreen(), |p| p.children(super::chooser::handles()));
     let scrim = div().id("file-picker-scrim").size_full().occlude().bg(rgba(0x00000058))
         .on_scroll(|_, window, cx| { window.prevent_default(); cx.stop_propagation(); });
     Some(Dialog::new(cx).focus_handle(trap).layer(2, true).close_on_escape(false)

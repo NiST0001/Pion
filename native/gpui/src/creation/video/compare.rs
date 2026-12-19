@@ -55,7 +55,7 @@ impl CreationPanel {
 pub(super) fn camera(bar: Div, frame: std::sync::Arc<gpui::RenderImage>, button: style::Projected<Button>) -> Div {
     bar.child(tile().child(div().relative().w_full().aspect_ratio(16. / 9.).bg(rgb(0))
         .child(img(frame).absolute().inset_0().size_full().object_fit(ObjectFit::Contain)))
-        .child(button.px_1().text_size(px(15.)).h(px(32.))))
+        .child(button.px_1().text_size(type_px(15.)).h(px(32.))))
 }
 
 fn tile() -> Div {
@@ -63,11 +63,11 @@ fn tile() -> Div {
 }
 
 pub(super) fn choice(bar: Div, item: Option<&Value>, button: style::Projected<Button>) -> Div {
-    choice_content(bar, item, button.px_1().text_size(px(15.)).h(px(32.)))
+    choice_content(bar, item, button.px_1().text_size(type_px(15.)).h(px(32.)))
 }
 
 pub(super) fn readonly(bar: Div, item: Option<&Value>, title: String) -> Div {
-    choice_content(bar, item, div().text_size(px(15.)).child(title))
+    choice_content(bar, item, div().text_size(type_px(15.)).child(title))
 }
 
 fn choice_content(bar: Div, item: Option<&Value>, content: impl IntoElement) -> Div {

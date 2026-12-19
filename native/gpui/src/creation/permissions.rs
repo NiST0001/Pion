@@ -98,9 +98,9 @@ impl CreationPanel {
             .tooltip(move |_, cx| cx.new(|_| StatusHint(hint.clone(), forced)).into());
         div().size_full().min_w_0().flex().items_center().gap_3()
             .child(div().flex_1().min_w_0().flex().flex_col()
-                .child(div().w_full().truncate().text_size(px(19.)).line_height(px(27.)).child(title))
+                .child(div().w_full().truncate().text_size(type_px(19.)).line_height(px(27.)).child(title))
                 .child(div().w_full().truncate().text_color(rgb(self.palette.colors().muted))
-                    .text_size(px(15.)).line_height(px(21.)).child(id.to_owned())))
+                    .text_size(type_px(15.)).line_height(px(21.)).child(id.to_owned())))
             .child(action)
             .when(revoke, |row| {
                 let person = actor.clone();

@@ -71,7 +71,7 @@ impl CreationPanel {
         let key = format!("{scope}/source");
         let source = choices.iter().copied().find(|s| id(s) == label(&self.form[&key])).or_else(|| choices.first().copied());
         let Some(source) = source else {
-            return style::settings_hint("请先给其他视频添加素材。已引用当前视频的作品会从候选中移除。", self.palette);
+            return creation_hint("请先给其他视频添加素材。已引用当前视频的作品会从候选中移除。", self.palette);
         };
         let mut bar = style::actions().items_center().child("来源");
         for s in choices {
@@ -249,7 +249,7 @@ impl CreationPanel {
             this.video_edit(cx, |seq| { list(seq, "compositions").retain(|p| id(p) != key); Ok(()) });
         }));
         div().flex().flex_col().gap_2().child(picture)
-            .child(style::settings_hint(if switching {
+            .child(creation_hint(if switching {
                 "点播放，同帧监看各路。点机位即时切画面并记录，声音沿用已保存的混音。暂停后改切、保存或放弃。"
             } else { "播放时点机位记录切点，暂停后改切、保存或放弃。开启实时切台可同步切换监视器画面。" }, self.palette))
             .child(marks).child(sound).child(remove)
@@ -275,7 +275,7 @@ impl CreationPanel {
             let prefix = format!("{scope}/{}", id(part));
             panel = panel.child(self.camera_buttons(part, &prefix, fps(seq), window, cx))
                 .child(self.composition_settings(part, &prefix, window, cx))
-                .child(style::settings_hint("点击切点后选机位可改切。偏移用本片帧数，正数跳过源片开头，负数延后入画。用精确预览或预渲染查看合成。", self.palette));
+                .child(creation_hint("点击切点后选机位可改切。偏移用本片帧数，正数跳过源片开头，负数延后入画。用精确预览或预渲染查看合成。", self.palette));
         }
         panel
     }

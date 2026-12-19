@@ -70,7 +70,7 @@ impl CreationPanel {
         };
         let envelope = Envelope::new(asset, timing, length, rate)?;
         let length = duration(block) as f64;
-        let wave_height = if clip.is_some() { height - 30. } else { height - 15. };
+        let wave_height = if clip.is_some() { height - 30. } else { height - 18. };
         Some(waveform_canvas(color, wave_height, None, move |i, count| {
             let at = |n: usize| offset as f64 + n as f64 * length / count as f64;
             envelope.peak(at(i), at(i + 1))

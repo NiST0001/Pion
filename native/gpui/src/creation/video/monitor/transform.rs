@@ -383,7 +383,7 @@ impl CreationPanel {
             let opacity = if pose.keyed_opacity { "不透明度关键帧" } else { "Ctrl+Shift ↕ 不透明度" };
             let text = if mode.is_some() { format!("{} · 松开保存 · Esc 取消", pose.caption(mode)) }
                 else { format!("{movement}　{scale}　{rotation}　{opacity}") };
-            layer = layer.child(div().absolute().top(px(4.)).left(px(4.)).right(px(4.)).opacity(gain).text_size(px(13.))
+            layer = layer.child(div().absolute().top(px(4.)).left(px(4.)).right(px(4.)).opacity(gain).text_size(type_px(13.))
                 .line_height(px(18.)).text_color(rgb(0xffffff)).child(text));
         }
         Some((layer.into_any_element(), hint))

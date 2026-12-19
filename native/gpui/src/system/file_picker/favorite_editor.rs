@@ -1,13 +1,11 @@
 //! Edit a shortcut in the existing chooser. File selection and navigation stay parked.
 use super::{PlaceEdit, browser::Browser, panel::{input, name}, places::Favorite, places_view::folder_icon};
 use crate::{controls::{SmoothScrollHandle, StatusHint, primary_activation}, glass_window::project_picker::popup_button,
-    p4_models::panel_style as style, theme::{NativePalette, SIGNAL_ORANGE, WHITE}};
+    p4_models::panel_style as style, theme::{NativePalette, LABEL_COLORS, WHITE, label_rgb}};
 use gpui::{AnyElement, App, Context, Div, Entity, Focusable, Window, div, prelude::*, px, rgb};
 use gpui_base::input::{InputEvent, InputState};
 use std::path::PathBuf;
 
-const COLORS: [(&str, u32); 8] = [("白", WHITE), ("橙", SIGNAL_ORANGE), ("金", 0xffd36b), ("绿", 0x81dc91),
-    ("青", 0x55ded7), ("蓝", 0x7db8ff), ("紫", 0xc4a0ff), ("粉", 0xff90ae)];
 const ICONS: [(&str, &str); 8] = [("文件夹", ""), ("星标", "★"), ("爱心", "♥"), ("音乐", "♫"),
     ("照片", "📷"), ("视频", "🎬"), ("代码", "💻"), ("文档", "📚")];
 
@@ -30,11 +28,7 @@ impl Editor {
     pub fn fields(&self) -> [&Entity<InputState>; 4] { [&self.name, &self.icon, &self.color, &self.group] }
 
     fn color(&self, cx: &App) -> Option<u32> {
-        let value = self.color.read(cx).value();
-        let hex = value.trim();
-        let hex = hex.strip_prefix('#').unwrap_or(hex);
-        if hex.len() != 6 { return None; }
-        u32::from_str_radix(hex, 16).ok()
+        label_rgb(&self.color.read(cx).value())
     }
 
     fn draft(&self, cx: &App) -> Favorite {
@@ -150,7 +144,7 @@ impl Browser {
         let icons = choices().children(ICONS.into_iter().enumerate().map(|(i, (hint, icon))| {
             preset(("favorite-icon", i), &edit.icon, hint, icon.to_owned(), draft.icon == icon, folder_icon(icon, ink))
         }));
-        let colors = choices().children(COLORS.into_iter().enumerate().map(|(i, (hint, color))| {
+        let colors = choices().children(LABEL_COLORS.into_iter().enumerate().map(|(i, (hint, color))| {
             let dot = div().text_color(rgb(if forced { p.colors().text } else { color })).text_size(px(20.))
                 .child(if forced { hint } else { "●" });
             preset(("favorite-color", i), &edit.color, hint, format!("#{color:06X}"), current_color == Some(color), dot.into_any_element())

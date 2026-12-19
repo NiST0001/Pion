@@ -7,6 +7,9 @@ use std::path::Path;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
+mod labels;
+
+const COLOR: &str = "asset-tag-color";
 const QUICK: &str = "asset-quick-edit";
 
 pub(in crate::creation) struct Menu {
@@ -16,15 +19,17 @@ pub(in crate::creation) struct Menu {
     trigger: FocusHandle,
     editing: Option<Edit>,
     deleting: Option<Value>,
+    tags: labels::TagMenu,
 }
 
 #[derive(Clone, Copy)]
-enum Command { Edit(Edit), Import, References, Reveal, Previews, Transfer, Links, Delete, ConfirmDelete, Cancel }
+enum Command { Tags, Edit(Edit), Import, References, Reveal, Fullscreen, Previews, Transfer, Links, Delete, ConfirmDelete, Cancel }
 
 impl CreationPanel {
     pub(super) fn close_asset_menu(&mut self) {
         self.asset_menu = None;
         self.fields.remove(QUICK);
+        self.fields.remove(COLOR);
     }
 
     pub(super) fn asset_grid_area(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -42,7 +47,7 @@ impl CreationPanel {
         self.close_transfer();
         self.close_asset_menu();
         window.prevent_default();
-        let menu = Menu { target: target.map(str::to_owned), anchor, focus: cx.focus_handle(), trigger: trigger.clone(), editing: None, deleting: None };
+        let menu = Menu { target: target.map(str::to_owned), anchor, focus: cx.focus_handle(), trigger: trigger.clone(), editing: None, deleting: None, tags: Default::default() };
         if rename { self.quick_edit(menu, Edit::Name, window, cx); }
         else {
             window.focus(&menu.focus, cx);
@@ -56,6 +61,13 @@ impl CreationPanel {
         let Some(mut menu) = self.asset_menu.take() else { return };
         let project = &self.data["project"];
         match (command, menu.target.as_deref()) {
+            (Command::Tags, Some(_)) => {
+                menu.tags.since = None;
+                menu.tags.open = true;
+                menu.tags.manage = None;
+                self.asset_menu = Some(menu);
+                return;
+            }
             (Command::Import, None) => {
                 window.focus(&menu.trigger, cx);
                 return self.pick_paths(crate::system::file_picker::Mode::Files, None, window, cx);
@@ -67,12 +79,14 @@ impl CreationPanel {
                 self.form["assetReference"] = json!(id);
                 self.scroll.set_offset(Default::default());
             }
+            (Command::Fullscreen, Some(id)) => self.view_original(id, window, cx),
             (Command::Reveal, Some(id)) => {
                 if let Some(path) = studio::find(&project["assets"], id).and_then(|asset| self.original_path(asset)) {
                     cx.reveal_path(&path);
                 }
             }
             (Command::Delete, Some(_)) => {
+                menu.tags = Default::default();
                 menu.deleting = Some(json!({"projectId":project["id"],"revision":project["revision"],"ids":self.selected_assets()}));
                 self.asset_menu = Some(menu);
                 return;
@@ -99,6 +113,12 @@ impl CreationPanel {
         let mut item = |id: &str, title: &str, command| {
             let focus = menu.focus.clone();
             self.menu_item(format!("asset-menu-{id}"), title.to_owned(), window, cx)
+                .when(matches!(command, Command::Tags), |b| b.relative().child("›").child(menu.tags.anchor()))
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if let Some(m) = this.asset_menu.as_mut() {
+                        m.tags.hover(matches!(command, Command::Tags), cx);
+                    }
+                }))
                 .when(matches!(command, Command::Edit(Edit::Name)), |b| b.child(studio::caption("F2", p)))
                 .on_click(cx.listener(move |this, event, window, cx| {
                     if !primary_activation(event) || !this.ready()
@@ -125,20 +145,22 @@ impl CreationPanel {
             .child(item("name", "重命名", Command::Edit(Edit::Name)))
             .child(item("references", "查看引用", Command::References))
             .child(item("reveal", "在文件夹中显示", Command::Reveal))
-            .child(item("relink", "重新链接…", Command::Edit(Edit::Relink)));
+            .child(item("relink", "重新链接…", Command::Edit(Edit::Relink)))
+            .child(item("fullscreen", "全屏查看", Command::Fullscreen));
         if count > 1 {
             list = list.child(studio::caption(&format!("已选 {count} 项"), p).px_3().py_1().flex_none());
         }
         body.child(list.child(item("links", "链接到目录…", Command::Links))
             .child(item("folder", "移动到目录…", Command::Edit(Edit::Folder)))
-            .child(item("tags", if count > 1 { "替换标签…" } else { "编辑标签…" }, Command::Edit(Edit::Tags)))
+            .child(item("tags", "标签", Command::Tags))
             .child(item("previews", "补齐预览", Command::Previews))
             .child(item("transfer", "发送到其他工程…", Command::Transfer))
             .child(item("delete", "删除…", Command::Delete)))
     }
 
-    pub(super) fn asset_popup(&self, count: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn asset_popup(&mut self, count: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.ready() { return None; }
+        self.asset_menu.as_mut()?.tags.tick(window, cx);
         let menu = self.asset_menu.as_ref()?;
         let asset = match &menu.target {
             Some(id) => Some(studio::find(&self.data["project"]["assets"], id)?),
@@ -149,21 +171,34 @@ impl CreationPanel {
             Some(edit) => self.quick_editor(menu, edit, asset, count, window, cx),
         };
         let focus = menu.focus.clone();
-        let body = body.on_mouse_down_out(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-            if this.asset_menu.as_ref().is_some_and(|m| m.focus == focus) { this.close_asset_menu(); cx.notify(); }
+        let body = body.on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            if this.asset_menu.as_ref().is_some_and(|m| m.focus == focus && !m.tags.contains(event.position)) {
+                this.close_asset_menu();
+                cx.notify();
+            }
         })).capture_key_down(cx.listener(Self::asset_menu_key));
-        Some(motion::popup(body, menu.anchor, self.palette, window, cx))
+        let main = motion::popup(body, menu.anchor, self.palette, window, cx);
+        if !menu.tags.open { return Some(main); }
+        let sub = self.tag_popup(menu, window, cx);
+        Some(div().absolute().child(main).child(sub).into_any_element())
     }
 
     fn quick_edit(&mut self, mut menu: Menu, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         let asset = menu.target.as_deref().and_then(|id| studio::find(&self.data["project"]["assets"], id));
-        let value = asset.filter(|_| !edit.batch() || self.selected_assets().len() == 1)
-            .map(|asset| edit.initial(asset)).unwrap_or_default();
+        menu.tags.open = false;
+        menu.tags.since = None;
+        let value = if edit == Edit::RenameTag { menu.tags.manage.clone().unwrap_or_default() }
+            else { asset.filter(|_| !edit.batch() || self.selected_assets().len() == 1)
+            .map(|asset| edit.initial(asset)).unwrap_or_default() };
         // Keep the extension selected separately from the editable stem.
         let name = Path::new(&value);
         let end = if edit == Edit::Name && name.extension().is_some() {
             value.rfind('.').unwrap_or(value.len())
         } else { value.len() };
+        if matches!(edit, Edit::NewTag | Edit::RenameTag) {
+            let color = format!("#{:06X}", self.tag_color(&value));
+            self.search_input(COLOR, "#RRGGBB", window, cx).update(cx, |s, cx| s.set_value(color, window, cx));
+        }
         let input = self.search_input(QUICK, edit.labels().1, window, cx);
         input.update(cx, |s, cx| {
             s.set_value(value, window, cx);
@@ -180,11 +215,19 @@ impl CreationPanel {
         let Some(edit) = menu.editing else { return };
         let value = self.value(QUICK, cx);
         if !edit.batch() && value.trim().is_empty() { return; }
+        if self.fields.contains_key(COLOR) && self.draft_tag_color(cx).is_none() { return; }
         window.focus(&menu.trigger, cx);
         if edit == Edit::Name && let Some(id) = &menu.target
             && studio::find(&self.data["project"]["assets"], id).is_some_and(|asset| file_name(asset) == value.trim()) {
             self.close_asset_menu();
             return;
+        }
+        if edit == Edit::NewTag {
+            return self.change_tag("add", value.trim(), None, cx);
+        }
+        if edit == Edit::RenameTag {
+            let tag = menu.tags.manage.clone().unwrap();
+            return self.change_tag("rename", &tag, Some(value.trim()), cx);
         }
         let ids = if edit.batch() { self.selected_assets() } else { menu.target.iter().cloned().collect() };
         let (op, args) = edit.request(&ids, &value);
@@ -192,6 +235,12 @@ impl CreationPanel {
     }
 
     pub(in crate::creation) fn asset_edit_saved(&mut self, cx: &App) {
+        if let Some(menu) = &self.asset_menu
+            && let Some(tag) = menu.tags.manage.as_deref()
+            && self.form["assetTag"] == tag && (menu.editing == Some(Edit::RenameTag) || menu.tags.deleting) {
+            self.form["assetTag"] = if menu.tags.deleting { Value::Null } else { json!(self.value(QUICK, cx).trim()) };
+        }
+        if self.asset_menu.as_ref().is_some_and(|m| m.tags.deleting) { self.close_asset_menu(); }
         if let Some(edit) = self.asset_menu.as_ref().and_then(|m| m.editing) {
             if edit == Edit::NewFolder {
                 self.form["assetFolder"] = json!(format!("folder:{}", self.value(QUICK, cx).trim()));
@@ -213,16 +262,19 @@ impl CreationPanel {
         let (_, hint, action) = edit.labels();
         let title = match edit {
             Edit::NewFolder => "新建文件夹", Edit::Folder => "移动到目录",
-            Edit::Tags if count == 1 => "编辑标签", _ => action,
+            Edit::NewTag => "新建标签", _ => action,
         };
         let header = div().w_full().flex().items_center().gap_3().child(studio::heading(title).flex_none())
             .children(asset.map(|asset| {
-                let scope = if edit.batch() && count > 1 { format!("已选 {count} 项") } else { file_name(asset).to_owned() };
+                let scope = if edit == Edit::RenameTag { "整个工程".to_owned() }
+                    else if (edit.batch() || edit == Edit::NewTag) && count > 1 { format!("已选 {count} 项") } else { file_name(asset).to_owned() };
                 studio::caption(&scope, p).truncate()
             }));
         let mut footer = style::actions().justify_end();
         if edit == Edit::Relink { footer = footer.child(self.path_button(Choose::File(QUICK), window, cx)); }
-        let valid = edit.batch() || !input.read(cx).value().trim().is_empty();
+        let color = self.fields.get(COLOR);
+        let valid = (edit.batch() || !input.read(cx).value().trim().is_empty())
+            && (color.is_none() || self.draft_tag_color(cx).is_some());
         let button = |id, title, submit: bool, window: &mut Window, cx: &mut Context<Self>| {
             let focus = menu.focus.clone();
             self.floating_action(id, title, !submit || valid, &option, window, cx)
@@ -240,7 +292,8 @@ impl CreationPanel {
             .child(button("asset-edit-submit", action, true, window, cx));
         panel.w((window.viewport_size().width - px(24.)).clamp(px(1.), px(420.))).track_focus(&menu.focus)
             .child(header).when(edit.batch(), |b| b.child(studio::caption(hint, p)))
-            .child(style::input_with(input, p, None)).child(footer)
+            .child(style::input_with(input, p, None))
+            .children(color.map(|field| self.tag_palette(field, &option, window, cx))).child(footer)
     }
 
     fn asset_menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -249,12 +302,17 @@ impl CreationPanel {
             || !matches!(key, "escape" | "f2" | "enter") || self.settings_composing(window, cx) { return; }
         let Some(menu) = &self.asset_menu else { return };
         match key {
+            "escape" if menu.tags.open => {
+                let tags = &mut self.asset_menu.as_mut().unwrap().tags;
+                if tags.manage.take().is_none() { tags.open = false; }
+            }
             "escape" => {
                 window.focus(&menu.trigger, cx);
                 self.close_asset_menu();
             }
             "f2" if menu.target.is_some() && menu.editing.is_none() && self.ready() => self.asset_command(Command::Edit(Edit::Name), window, cx),
-            "enter" if menu.editing.is_some() && self.fields[QUICK].read(cx).focus_handle(cx).is_focused(window) => {
+            "enter" if menu.editing.is_some() && [QUICK, COLOR].iter().any(|key|
+                self.fields.get(*key).is_some_and(|field| field.read(cx).focus_handle(cx).is_focused(window))) => {
                 self.submit_quick_edit(window, cx);
             }
             _ => return,

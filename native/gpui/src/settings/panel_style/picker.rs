@@ -54,6 +54,7 @@ impl Search {
 
 /// One open menu per panel, with a distinct trigger focus handle supplied by the caller.
 pub struct PanelPicker<K> {
+    text_size: gpui::Pixels,
     menu: Option<K>,
     generation: Rc<()>,
     highlighted: usize,
@@ -63,7 +64,7 @@ pub struct PanelPicker<K> {
 
 impl<K> Default for PanelPicker<K> {
     fn default() -> Self {
-        Self { menu: None, generation: Rc::new(()), highlighted: 0, scroll: UniformListScrollHandle::default(), search: None }
+        Self { text_size: px(18.), menu: None, generation: Rc::new(()), highlighted: 0, scroll: UniformListScrollHandle::default(), search: None }
     }
 }
 
@@ -97,6 +98,11 @@ fn next_index(index: usize, len: usize, direction: Direction) -> Option<usize> {
 }
 
 impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
+    pub fn with_text_size(mut self, size: gpui::Pixels) -> Self {
+        self.text_size = size;
+        self
+    }
+
     pub fn is_open(&self, kind: K) -> bool { self.menu == Some(kind) }
 
     fn dismiss(&mut self) {
@@ -178,6 +184,7 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
         window: &mut Window,
         cx: &mut Context<P>,
     ) -> AnyElement {
+        let text_size = self.text_size;
         let PickerView { kind, id, title, choices, enabled, focus, palette, group } = view;
         let c = palette.colors();
         let contrast = palette == NativePalette::Contrast;
@@ -228,7 +235,7 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
         let trigger_id = gpui::ElementId::from((id, 0usize));
         let trigger = div().id(trigger_id.clone()).px_3().py_2().min_w_0().max_w_full()
             .when(contrast, |d| d.border_1().border_color(rgb(c.border)))
-            .text_size(px(18.)).line_height(px(24.)).font_weight(gpui::FontWeight::MEDIUM);
+            .text_size(text_size).line_height(px(24.)).font_weight(gpui::FontWeight::MEDIUM);
         let (trigger, gain) = feedback(trigger, trigger_id, Rc::as_ptr(&self.generation) as usize as u64,
             enabled, palette, window, cx);
         let controlled = selection.is_some();
@@ -334,7 +341,7 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                 let navigate = navigate.clone();
                 let activate = activate.clone();
                 let dismiss = change_open.clone();
-                let field = super::input_with(&input, palette, None).h(SEARCH_HEIGHT).line_height(px(24.))
+                let field = super::input_with(&input, palette, None).text_size(text_size).h(SEARCH_HEIGHT).line_height(px(24.))
                     .children(option.as_ref().map(|glass| glass(RADIUS, 0.)));
                 menu = menu.child(field)
                     .capture_key_down(move |event, window, cx| {
@@ -367,13 +374,13 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                     let row = div().id(key.clone()).role(Role::ListBoxOption).aria_selected(selected).aria_label(choice.label.clone())
                         .when_some(heading.filter(|_| placeholder.is_some()), |d, name| d.aria_description(name.to_owned()))
                         .relative().size_full().px_3().flex().flex_col().justify_center().rounded(px(RADIUS)).cursor_pointer()
-                        .text_size(px(17.)).line_height(px(22.))
+                        .text_size(text_size - px(1.)).line_height(px(22.))
                         .when(highlighted == index, |d| d.underline());
                     let activate = activate.clone();
                     let (row, lift) = feedback(row, key, incarnation, enabled, palette, window, cx);
                     let row = Projected(row.children(option.as_ref().map(|glass| glass(RADIUS, lift))))
                         .text_color(super::hover_ink(palette, if selected { c.accent } else { c.text }, lift))
-                        .when_some(heading, |row, heading| row.child(div().truncate().text_size(px(15.))
+                        .when_some(heading, |row, heading| row.child(div().truncate().text_size(text_size - px(3.))
                             .when(!chosen, |d| d.text_color(rgb(c.muted))).child(heading.to_owned())))
                         .child(div().truncate().child(if chosen { format!("✓ {}", choice.label) } else { choice.label.clone() }))
                         .on_click(move |_, window, cx| activate(&Some(index), window, cx));

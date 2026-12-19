@@ -92,7 +92,7 @@ impl CreationPanel {
         for &name in names {
             let key = owner.clone();
             bar = bar.child(style::action(format!("{owner}preset-{name}"), name, self.ready(), self.wire.scope().epoch,
-                self.palette, window, cx).px_2().text_size(px(15.)).accessibility_label(format!("插入或定位{name}"))
+                self.palette, window, cx).px_2().text_size(type_px(15.)).accessibility_label(format!("插入或定位{name}"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if !this.ready() { return; }
                     this.video.stop();
@@ -117,7 +117,7 @@ impl CreationPanel {
             let key = format!("{owner}{field}");
             let cue_id = id(cue).to_owned();
             timing = timing.child(style::action(format!("{owner}align-{suffix}"), title, self.ready(), self.wire.scope().epoch,
-                self.palette, window, cx).px_2().text_size(px(15.)).on_click(cx.listener(move |this, _, window, cx| {
+                self.palette, window, cx).px_2().text_size(type_px(15.)).on_click(cx.listener(move |this, _, window, cx| {
                     if !this.ready() { return; }
                     this.video.stop();
                     match this.cue_time(&cue_id, align, cx) {

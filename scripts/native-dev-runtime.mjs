@@ -376,6 +376,40 @@ function copyEnvironment(source, managed) {
   }))
 }
 
+const toolVariables = {
+  'jimeng-novel': 'PION_CREATION_JIMENG', ffmpeg: 'PION_CREATION_FFMPEG', ffprobe: 'PION_CREATION_FFPROBE',
+  ffplay: 'PION_CREATION_FFPLAY', git: 'PION_GIT_EXECUTABLE', python: 'PYTHON'
+}
+
+// Apply a profile only to its interactive child, including the Rust playback helpers.
+export function applyExternalTools(env, profile, platform = process.platform) {
+  const path = platform === 'win32' ? win32 : posix
+  const pathKey = platform === 'win32' ? Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH' : 'PATH'
+  const dirs = (env[pathKey] ?? '').split(path.delimiter)
+  if (platform === 'darwin') dirs.push('/opt/homebrew/bin', '/usr/local/bin')
+  if (platform === 'win32') {
+    for (const base of [env.ProgramFiles, env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs')]) {
+      if (base) dirs.push(path.join(base, 'Git', 'cmd'))
+    }
+  }
+  let saved
+  if (profile) {
+    try { saved = JSON.parse(readFileSync(path.join(profile, 'pion-external-tools.json'), 'utf8')) }
+    catch (error) { if (error.code !== 'ENOENT') console.warn('外部工具配置读取失败，保留原文件。') }
+  }
+  for (const [tool, key] of Object.entries(toolVariables)) {
+    const file = saved?.[tool]
+    if (typeof file !== 'string' || !path.isAbsolute(file) || file.includes('\0')) continue
+    env[`PION_DEFAULT_${key}`] = env[key] ?? ''
+    env[key] = file
+    if (tool === 'python') {
+      env.PION_DEFAULT_TOOL_PATH = dirs.join(path.delimiter)
+      dirs.unshift(path.dirname(file))
+    }
+  }
+  env[pathKey] = [...new Set(dirs)].join(path.delimiter)
+}
+
 export function nativeWindowEnvironment(launch, directories) {
   if (launch.mode === 'interactive') {
     const env = copyEnvironment(process.env, ['PION_NATIVE_PROFILE_MIGRATION', 'PION_USER_DATA_DIR', 'PION_BOT_RUNTIME_ROOT'])
@@ -383,6 +417,8 @@ export function nativeWindowEnvironment(launch, directories) {
     if (directories && !env.PION_USER_DATA_DIR?.trim()) {
       env.PION_NATIVE_PROFILE_MIGRATION = migrateProfile(directories.userData)
     }
+    const index = launch.argv?.indexOf('--read-only-user-data') ?? -1
+    applyExternalTools(env, directories?.userData ?? (index >= 0 ? launch.argv[index + 1] : undefined))
     const root = nativeBotRuntimeRoot(resolve(import.meta.dirname, '..'), env)
     if (root) env.PION_BOT_RUNTIME_ROOT = root
     return env

@@ -88,8 +88,8 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                 win.update(cx, |_, window, cx| {
                     use gpui::Focusable;
                     panel.update(cx, |p, _| p.data["project"]["assets"] = json!([
-                        {"id":"one","kind":"image","name":"海","folder":"别处"},
-                        {"id":"two","kind":"image","name":"山","folder":"视频/测试"}
+                        {"id":"one","kind":"image","name":"海","folder":"别处","links":["image"]},
+                        {"id":"two","kind":"image","name":"山","folder":"视频/测试","links":["image"]}
                     ]));
                     window.refresh(); window.draw(cx).clear(cx);
                     let prompt = panel.read(cx).bodies["image.prompt"].clone();
@@ -108,6 +108,7 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                 assert_eq!(panel.read(cx).value("image.prompt", cx), "🌊看@【山#two】 ");
                 assert!(requests.borrow().is_empty());
                 panel.update(cx, |p, _| p.data["project"]["assets"] = json!([]));
+                panel.update(cx, |p, cx| p.sync_jobs(&p.data["project"], cx));
                 let prompt = win.update(cx, |_, window, cx| {
                     window.refresh();
                     window.draw(cx).clear(cx);
@@ -132,6 +133,14 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                     "kind":"image","provider":"codex","prompt":"落日","assetIds":["image"],"entities":[],
                     "size":"auto","quality":"auto","model":"gpt-image-2"}}));
                 assert!(!panel.read(cx).ready() && !panel.read(cx).jobs_visible());
+                win.update(cx, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    panel.update(cx, |p, cx| {
+                        assert!(p.image_generation(cx).is_some());
+                        assert!(p.node_generation("unrelated", cx).is_none());
+                    });
+                }).unwrap();
                 panel.update(cx, |p, cx| p.receive(&Response { connection_epoch:1, ticket:req.ticket,
                     id:req.ticket, method:req.method, result:Ok(json!({"payload":{"imageOutputId":"new"}})) }, cx));
                 assert!(panel.read(cx).ready() && !panel.read(cx).jobs_visible());
@@ -1022,6 +1031,12 @@ fn timeline_menus(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx:
             window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
                 button: MouseButton::Left, position, click_count: 1, ..Default::default()
             }), cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let p = panel.read(cx);
+            assert!(p.video.drag.is_none());
+            assert_eq!(p.pending_drop(), (!cancel).then_some(&preview));
+            assert_eq!(rows(&p.sequence().unwrap()["tracks"]).len(), 2);
             id(lane).to_owned()
         }).unwrap();
         if cancel { assert!(requests.borrow().is_empty()); continue; }
@@ -1032,7 +1047,8 @@ fn timeline_menus(panel: &Entity<CreationPanel>, win: gpui::AnyWindowHandle, cx:
             {"op":"track.add","args":{"kind":"audio","index":2,"id":key}},
             {"op":"clips.move","args":{"trackId":key,"ids":[voice],"delta":30}}
         ]));
-        panel.update(cx, |p, _| p.wire.rejected(req.ticket));
+        panel.update(cx, |p, cx| p.rejected(req.ticket, cx));
+        assert!(panel.read(cx).video.pending_drop.is_none());
     }
 }
 

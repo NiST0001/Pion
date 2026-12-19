@@ -1,3 +1,4 @@
+import { gitExecutable } from '../external-tools'
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -81,7 +82,7 @@ export async function runGitBuffer(
 ): Promise<Buffer> {
   const scoped = readonlyRunner.getStore()
   if (scoped) return scoped(cwd, args, options)
-  const child = spawn('git', args, {
+  const child = spawn(gitExecutable(), args, {
     cwd,
     shell: false,
     stdio: ['pipe', 'pipe', 'pipe'],

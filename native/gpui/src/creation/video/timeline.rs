@@ -242,7 +242,7 @@ impl CreationPanel {
         let mut add = style::actions().gap_1();
         for k in ["video", "audio"] {
             add = add.child(self.action(format!("video-add-{k}"), &format!("＋ {}", track_name(k)), window, cx,
-                move |this, cx| this.add_track(k, cx)).px_2().text_size(px(15.)));
+                move |this, cx| this.add_track(k, cx)).px_2().text_size(type_px(15.)));
         }
         add
     }
@@ -251,7 +251,7 @@ impl CreationPanel {
         let mut add = style::actions().gap_1();
         for &(mode, name) in [("aiVideo", "视频分镜")].iter().chain(inspector::AUDIO_MODES) {
             add = add.child(self.action(format!("video-add-{mode}"), &format!("＋ {name}"), window, cx,
-                move |this, cx| this.add_generation(mode, cx)).px_2().text_size(px(15.)));
+                move |this, cx| this.add_generation(mode, cx)).px_2().text_size(type_px(15.)));
         }
         add
     }
@@ -281,7 +281,7 @@ impl CreationPanel {
             let focus = focus.clone();
             let button = self.action(("video-pointer", tool as usize), label, window, cx,
                 move |this, _| this.video.desk.pointer = tool)
-                .px_2().text_size(px(15.)).accessibility_label(format!("{label} · {hint}"))
+                .px_2().text_size(type_px(15.)).accessibility_label(format!("{label} · {hint}"))
                 .tooltip(move |_, cx| cx.new(|_| crate::controls::StatusHint(hint.into(), p == NativePalette::Contrast)).into())
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     window.focus(&focus, cx);
@@ -339,21 +339,6 @@ impl CreationPanel {
         };
         let options = current.zip(options).map(|(tool, row)| (tool as usize, row));
         panel = panel.children(motion::drawer("timeline-options", options, p, window, cx));
-        if let Some(asset) = find(&self.data["project"]["assets"], &self.video.asset) {
-            let key = ElementId::from(format!("video-drag-{}", id(asset)));
-            let title = match kind(asset) {
-                "image" => "拖到视频轨插图；拖到分镜上方切镜放图，下方仅放图",
-                "audio" => "拖至音频轨", _ => "拖至视频轨",
-            };
-            let cover = label(&asset["thumbnail"]);
-            let handle = div().id(key.clone()).flex().flex_wrap().items_center().gap_1().px_2().min_h(px(40.))
-                .min_w_0().max_w_full().rounded(px(10.)).text_size(px(14.)).line_height(px(20.))
-                .when(!cover.is_empty(), |d| d.child(self.thumb(cover, 44., 34.)))
-                .child(div().max_w(px(140.)).truncate().child(label(&asset["name"]).to_owned())).child(title);
-            let handle = self.video_asset_source(self.asset_source(handle, asset, cx), asset, cx);
-            panel = panel.child(style::actions().child(style::selection_feedback(handle, key,
-                self.wire.scope().epoch, self.ready(), 10., p, window, cx).with_images()));
-        }
         // Selection changes on pointer-down. Keep the grabbed lane under the pointer.
         let selection = self.clip_actions(&seq, window, cx);
         let menu = self.lane_menu(&seq, window, cx);

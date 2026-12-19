@@ -16,7 +16,25 @@ struct Activity {
     jobs: Vec<(String, Task)>,
 }
 
+#[derive(PartialEq, Debug)]
+enum Surface {
+    Image,
+    Node(String),
+    Clip(String, String),
+}
+
+impl Surface {
+    fn from_input(input: &Value, node: &Value) -> Option<Self> {
+        if let Some(key) = node.as_str() { return Some(Self::Node(key.into())); }
+        if let (Some(seq), Some(clip)) = (input["sequenceId"].as_str(), input["trackId"].as_str()) {
+            return Some(Self::Clip(seq.into(), clip.into()));
+        }
+        (input["kind"] == "image" || input["image"].is_object()).then_some(Self::Image)
+    }
+}
+
 struct Task {
+    targets: Vec<Surface>,
     page: CreationPage,
     title: &'static str,
     detail: String,
@@ -64,14 +82,24 @@ impl Task {
             _ => return None,
         };
         let unit = if matches!(op, "render" | "playback" | "frames.analyze") { "帧" } else { "项" };
-        Some(Self { page, title, detail: module(page).into(), percent: None, unit })
+        let mut targets = Vec::new();
+        if matches!(op, "generate.confirm" | "nodes.audio") {
+            targets.extend(Surface::from_input(args, &args["nodeId"]));
+            for key in rows(&args["ids"]) {
+                if let Some(job) = studio::find(&project["jobs"], label(key)) {
+                    targets.extend(Surface::from_input(&job["input"], &job["nodeId"]));
+                }
+            }
+        }
+        Some(Self { page, targets, title, detail: module(page).into(), percent: None, unit })
     }
 
     fn job(job: &Value) -> Self {
         let page = images::job_page(job);
         let hint = label(&job["input"]["prompt"]).trim().chars().take(32).collect::<String>();
         let detail = format!("{} · {}", module(page), if hint.is_empty() { studio::id(job) } else { &hint });
-        Self { page, title: "生成中", detail, unit: "", percent: percent(&job["remote"]["progress"]) }
+        let targets = Surface::from_input(&job["input"], &job["nodeId"]).into_iter().collect();
+        Self { page, targets, title: "生成中", detail, unit: "", percent: percent(&job["remote"]["progress"]) }
     }
 }
 
@@ -94,10 +122,14 @@ impl Activity {
         true
     }
 
+    fn tasks(&self) -> impl Iterator<Item = &Task> + Clone {
+        self.pending.values().rev().chain(self.jobs.iter().map(|(_, task)| task))
+    }
+
     fn current(&self, page: CreationPage) -> Option<(&Task, usize)> {
-        let mut tasks = self.pending.values().rev().chain(self.jobs.iter().map(|(_, task)| task));
+        let mut tasks = self.tasks().filter(|task| task.targets.is_empty());
         let task = tasks.clone().find(|task| task.page == page).or_else(|| tasks.next())?;
-        Some((task, self.pending.len() + self.jobs.len()))
+        Some((task, self.tasks().filter(|t| t.targets.is_empty()).count()))
     }
 }
 
@@ -156,6 +188,25 @@ impl CreationPanel {
         self.activity.state(cx).update(cx, |state, cx| { state.sync(project); cx.notify(); });
     }
 
+    fn generating(&self, matches: impl Fn(&Surface) -> bool, cx: &mut App) -> Option<Div> {
+        let state = self.activity.state(cx).read(cx);
+        if state.project != studio::id(&self.data["project"]) { return None; }
+        let task = state.tasks().find(|task| task.targets.iter().any(&matches))?;
+        Some(matrix(task.percent, self.palette, cx))
+    }
+
+    pub(super) fn image_generation(&self, cx: &mut App) -> Option<Div> {
+        self.generating(|s| *s == Surface::Image, cx)
+    }
+
+    pub(super) fn node_generation(&self, key: &str, cx: &mut App) -> Option<Div> {
+        self.generating(|s| matches!(s, Surface::Node(id) if id == key), cx)
+    }
+
+    pub(super) fn clip_generation(&self, sequence: &str, visible: impl Fn(&str) -> bool, cx: &mut App) -> Option<Div> {
+        self.generating(|s| matches!(s, Surface::Clip(seq, key) if seq == sequence && visible(key)), cx)
+    }
+
     pub(super) fn activity_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let state = self.activity.state(cx).read(cx);
         let (task, count) = state.current(self.page)?;
@@ -170,12 +221,51 @@ impl CreationPanel {
     }
 }
 
-pub(super) fn job_bar(job: &Value, p: NativePalette, window: &mut Window, cx: &mut App) -> Div {
-    meter(format!("job-progress-{}", studio::id(job)), "生成中", percent(&job["remote"]["progress"]), p, window, cx)
+pub(super) fn job_status(job: &Value) -> String {
+    percent(&job["remote"]["progress"]).map_or_else(|| "生成中".into(), |n| format!("生成中 · {n}%"))
+}
+
+// Paint a travelling amber wave on a fixed grid. No hitbox, timers or simulated progress.
+fn matrix(value: Option<f64>, palette: NativePalette, cx: &App) -> Div {
+    use gpui::{bounds, canvas, fill, point, size};
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let forced = palette == NativePalette::Contrast;
+    let motion = !forced && !cx.reduce_motion();
+    let since = *START.get_or_init(|| cx.background_executor().now());
+    let title = value.map_or_else(|| "生成中".into(), |n| format!("生成中 · {n}%"));
+    div().absolute().inset_0().size_full().overflow_hidden().bg(rgb(if forced { 0 } else { 0x191718 }))
+        .child(canvas(|_, _, _| (), move |rect, _, window, cx| {
+            if rect.intersect(&window.content_mask().bounds).is_empty() { return; }
+            let animated = motion && window.is_window_active() && window.is_visible();
+            let t = if animated {
+                window.request_animation_frame();
+                cx.background_executor().now().saturating_duration_since(since).as_secs_f64().rem_euclid(4.) as f32
+                    * std::f32::consts::FRAC_PI_2
+            } else { 0. };
+            let step = (rect.size.width.as_f32() / 43.).min(rect.size.height.as_f32() / 22.).min(13.);
+            let center = rect.center() - point(px(0.), px(step * 1.6));
+            for col in -16..=16 {
+                let x = col as f32;
+                let envelope = (1. - (x / 17.).powi(2)).max(0.);
+                let wave = envelope * (3.3 * (x * 0.31 - t * 2.).sin() + 1.7 * (x * 0.53 + t).cos());
+                for row in -6..=6 {
+                    let y = row as f32;
+                    let gain = envelope / (1. + (y - wave).powi(2) * 1.35);
+                    let side = px((step * (0.21 + 0.57 * gain)).max(1.));
+                    let origin = center + point(px(x * step) - side / 2., px(y * step) - side / 2.);
+                    let color = if forced { 0xffffff } else if gain > 0.66 { 0xffdf9c }
+                        else if gain > 0.09 { ember::RUNNING_INK } else { 0xe6d7c9 };
+                    window.paint_quad(fill(bounds(origin, size(side, side)), rgb(color).opacity(0.15 + 0.85 * gain.sqrt())));
+                }
+            }
+        }).absolute().inset_0().size_full())
+        .child(div().id("generation-wave-caption").role(Role::ProgressIndicator).aria_label(title.clone())
+            .absolute().top(relative(0.78)).w_full().text_center().text_size(type_px(15.))
+            .text_color(rgb(if forced { 0xffffff } else { 0xffc38a })).child(title))
 }
 
 fn meter(id: String, title: &'static str, value: Option<f64>, p: NativePalette, window: &mut Window, cx: &mut App) -> Div {
-    let row = div().min_w_0().flex().items_center().gap_2().text_size(px(16.)).line_height(px(20.));
+    let row = div().min_w_0().flex().items_center().gap_2().text_size(type_px(16.)).line_height(px(20.));
     let Some(n) = value else {
         let busy = window.use_keyed_state(format!("{id}-{title}-{p:?}"), cx, |_, cx| Busy {
             since: cx.background_executor().now(), title, palette: p,
@@ -202,25 +292,28 @@ fn jobs_follow_the_project_and_keep_zero_distinct_from_an_unreported_percentage(
         {"id":"lost","input":{"provider":"evolink"},"status":"unknown"}
     ]});
     state.sync(&project);
-    let (image, count) = state.current(Images).unwrap();
-    assert_eq!((image.percent, count), (Some(0.), 2));
-    assert_eq!(state.current(Nodes).unwrap().0.percent, None);
+    let reading = |state: &Activity, surface| state.tasks().find(|t| t.targets.contains(&surface)).map(|t| t.percent);
+    let node = || Surface::Node("n".into());
+    assert!(state.current(Images).is_none());
+    assert_eq!(reading(&state, Surface::Image), Some(Some(0.)));
+    assert_eq!(reading(&state, node()), Some(None));
     let update = json!({"id":"node","running":true,"progress":"43.5"});
     assert!(!state.update_job("other", 8, &update));
     assert!(state.update_job("a", 5, &update));
     state.sync(&project);
-    assert_eq!(state.current(Nodes).unwrap().0.percent, Some(43.5));
+    assert_eq!(reading(&state, node()), Some(Some(43.5)));
     assert!(state.update_job("a", 6, &json!({"id":"node","running":true})));
     assert!(!state.update_job("a", 5, &update));
-    assert_eq!(state.current(Nodes).unwrap().0.percent, None);
+    assert_eq!(reading(&state, node()), Some(None));
     assert!(state.update_job("a", 7, &json!({"id":"node","running":false})));
     for page in [Home, Assets, Entities, Images, Video, Nodes, Permissions, Settings] {
-        assert_eq!(state.current(page).unwrap().0.percent, Some(0.));
+        assert!(state.current(page).is_none());
     }
+    assert_eq!(reading(&state, node()), None);
     project["id"] = json!("b");
     project["jobs"] = json!([]);
     state.sync(&project);
-    assert!(state.current(Images).is_none());
+    assert_eq!(reading(&state, Surface::Image), None);
 }
 
 // Only the indeterminate indicator needs frames. Leave the studio and completed jobs at rest.

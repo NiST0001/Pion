@@ -75,11 +75,13 @@ async function fixture() {
 it('跨工程复制导演字段中单独引用的素材并改写编号', async () => {
   const { send, source } = await fixture()
   const track = source.project.sequences[0].tracks.find(t => t.id === 'v')!
-  track.director = { ...track.director, prompt: '取景 @【海#unused.png】' }
+  track.director = { ...track.director, prompt: '取景 @【海#unused.png】 @〔主角·夜#hero/look〕' }
   const p = await send('v')
   const image = p.assets.find(a => a.name === 'unused.png')!
   expect(image.id).not.toBe('unused.png')
-  expect(p.sequences[0].tracks[0].director?.prompt).toBe(`取景 @【海#${image.id.slice(0, 8)}】`)
+  const [hero] = p.entities
+  expect(p.sequences[0].tracks[0].director?.prompt).toBe(
+    `取景 @【海#${image.id.slice(0, 8)}】 @〔主角·夜#${hero.id.slice(0, 8)}/${hero.variants[0].id.slice(0, 8)}〕`)
 })
 
 it('单发 AI 视频保留裁首区、版本来源与两路原声，排除无关剪辑、短片和工程任务', async () => {
@@ -114,7 +116,7 @@ it('单发 AI 视频保留裁首区、版本来源与两路原声，排除无关
 })
 
 it.each([
-  { mode: '手选', assetIds: ['unused.png', 'opening.png', 'unused.png'], sent: ['unused.png', 'opening.png'] },
+  { mode: '手选', assetIds: ['unused.png', 'opening.png', 'unused.png'], sent: ['unused.png', 'opening.png', 'guide.png'] },
   { mode: '实体补图', assetIds: [], sent: ['guide.png'] }
 ])('单发三镜轨保留成图的$mode草案与发送快照，移走源工程后按目标当前内容重新建稿', async ({ assetIds, sent }) => {
   const { source, target, root, projects } = await fixture()
@@ -125,7 +127,7 @@ it.each([
   let open = await runGeneration(projects, source, 'generate.prepare', { inputs: [input] }, 'session:source', sdk, () => {})
   const draft = open.project.jobs.at(-1)!
   expect(draft.draft).toEqual({ prompt, assetIds })
-  expect(draft.input).toMatchObject({ prompt: '主角·夜回望\n主角·夜：白袍', assetIds: sent,
+  expect(draft.input).toMatchObject({ prompt: `主角·夜回望\n【角色】主角·夜\n描述：白袍\n参考：主参考图：参考图 ${sent.length}`, assetIds: sent,
     entities: [{ entityId: 'hero', variantId: 'look' }] })
 
   // Reconnecting after preparation changes the library original, not the approved upload.
@@ -196,9 +198,9 @@ it.each([
   const result = await runGeneration(cold, edited, 'generate.prepare', { inputs }, 'window', sdk, () => {})
   const [original, next, video] = result.project.jobs
   expect(original).toEqual(job)
-  const current = assetIds.length ? sent.map(asset) : [image]
+  const current = [...new Set(assetIds)].map(asset).concat(image)
   expect(next).toMatchObject({ status: 'draft', draft: job.draft, references: current,
-    input: { entities, prompt: '主角·夜回望\n主角·夜：红衣', assetIds: current.map(a => a.id) } })
+    input: { entities, prompt: `主角·夜回望\n【角色】主角·夜\n描述：红衣\n参考：主参考图：参考图 ${current.length}`, assetIds: current.map(a => a.id) } })
   expect(next.remote).toEqual({ mode: 'i2i' })
   expect(next.remote!.runId).toBeUndefined()
   expect(next.quote).toBeUndefined()

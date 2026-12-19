@@ -1,6 +1,8 @@
 # Oneiron 创作选装
 
-默认含[创作工作台](creation.md)。**基础版（Lite）保留「设置 → 创作」的安装说明和 Node 设置路由，裁掉创作编辑器、工程服务、媒体处理和工具工厂。** 两版共用版本号、`pion` 命令、用户配置和 Pi 根。选装参数最多指定一次。
+桌面工作流的 Windows 安装包首次默认基础版，可勾选「创作工作台」。macOS 和 Linux 的 `creation`、`full` 含创作工作台，`lite`、`agent` 省去创作；`agent`、`full` 内置完整智能体依赖。详见[装配步骤](../../scripts/desktop-package/README.md)。
+
+源码构建默认含[创作工作台](creation.md)。**基础版（Lite）保留「设置 → 创作」的安装说明和 Node 设置路由，裁掉创作编辑器、工程服务、媒体处理和工具工厂。** 两版共用版本号、`pion` 命令、用户配置和 Pi 根。选装参数最多指定一次。
 
 在仓库根目录操作。沿用[本机安装](../development.md#本机安装linux-wayland)的 Node ≥ 22.19、本地项目依赖（含 Vite 和已打补丁的 Pi SDK）及 Rust 离线缓存。构建与安装脚本均无自动补依赖步骤。
 

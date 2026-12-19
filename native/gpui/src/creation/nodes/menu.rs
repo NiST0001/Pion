@@ -189,7 +189,7 @@ impl CreationPanel {
         }
         body.w((window.viewport_size().width - px(24.)).clamp(px(1.), px(380.))).track_focus(&menu.focus)
             .child(studio::heading(if create { "新建文件夹" } else { "重命名" }))
-            .child(session_dialog::name_field(&self.fields[NAME], p)).child(footer)
+            .child(session_dialog::name_field(&self.fields[NAME], p).text_size(type_px(18.))).child(footer)
     }
 
     pub(super) fn node_popup(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {

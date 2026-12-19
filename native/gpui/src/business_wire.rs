@@ -79,8 +79,8 @@ impl BusinessPanelState {
     fn current(&self, pending: &Pending) -> bool {
         self.scope.active && pending.scope == self.scope && pending.revision == self.revision
     }
-    /// Show the requested choice while the matching settings write is in flight.
-    pub(crate) fn pending_args(&self, operation: &str) -> Option<&Value> {
+    /// Use the requested value while the matching write is in flight.
+    pub fn pending_args(&self, operation: &str) -> Option<&Value> {
         let pending = self.pending.values().next()?;
         (pending.operation == operation && self.current(pending)).then(|| &pending.params["args"])
     }

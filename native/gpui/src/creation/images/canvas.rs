@@ -74,7 +74,7 @@ impl CreationPanel {
         let description = div().min_w_0().flex().flex_col().gap_3()
             .child(style::actions().justify_between().child(studio::heading("画面描述"))
                 .child(studio::caption("输入 @ 选择素材、实体或变体", p)))
-            .child(self.body_input("image.prompt", &prompt, window, cx).px_3().py_2().text_size(px(17.))
+            .child(self.body_input("image.prompt", &prompt, window, cx).px_3().py_2().text_size(type_px(17.))
                 .when(p != NativePalette::Contrast, |d| d.bg(rgb(0).opacity(0.18))))
             .child(self.image_references(window, cx));
         let generate = style::action("image-generate", "生成", self.ready(), self.wire.scope().epoch, p, window, cx)
@@ -124,8 +124,11 @@ impl CreationPanel {
         let stage = pane(p, cx);
         let header = style::actions().flex_none().justify_between().child(self.image_title(layout::Pane::Preview, window, cx));
         let Some(index) = image_index(project, &history, &self.selected) else {
+            let well = if let Some(dots) = self.image_generation(cx) {
+                studio::media_well().min_h(px(140.)).flex_grow(1.).child(dots)
+            } else { empty_canvas(p) };
             return (stage.child(header.child(self.asset_import(window, cx)))
-                .child(scroll("image-stage", window, cx).child(self.import_target(empty_canvas(p), cx))), None);
+                .child(scroll("image-stage", window, cx).child(self.import_target(well, cx))), None);
         };
         let selected = &assets[index];
         let pinned = history.iter().copied().find(|&i| assets[i]["id"] == self.form["compareImage"]);
@@ -139,8 +142,11 @@ impl CreationPanel {
         let pair = std::iter::once((index, "当前")).chain(pinned.filter(|&i| i != index).map(|i| (i, "对照")));
         let views = pair.clone().map(|(i, role)| {
             let asset = &assets[i];
-            let view = self.image_preview(asset, self.original_path(asset).as_deref(), &format!("{role}  #{}", i + 1), None)
-                .w(px(248.)).flex_grow(1.);
+            let view = if i == index && let Some(dots) = self.image_generation(cx) {
+                studio::media_well().min_h(px(140.)).child(dots)
+            } else {
+                self.image_preview(asset, self.original_path(asset).as_deref(), &format!("{role}  #{}", i + 1), None)
+            }.w(px(248.)).flex_grow(1.);
             let view = if i == index { motion::page("image-current", i, view, p, window, cx) } else { view };
             self.asset_source(view.id(format!("preview-drag-{i}")), asset, cx)
         });
@@ -169,8 +175,8 @@ impl CreationPanel {
                         && j["input"]["kind"] == "image" && is_job_result(j, asset)) {
                         info = info.child(format!("发起人：{}", confirmation::origin(record)))
                             .child(studio::caption(&requested(record), p))
-                            .child(label(&record["input"]["prompt"]).to_owned())
-                            .child(self.job_references(record, &materials, &entities))
+                            .child(self.reference_text(format!("record-prompt-{}", record["id"]), label(&record["input"]["prompt"]), cx))
+                            .child(self.job_references(record, &materials, &entities, cx))
                             .child(self.reuse_image(record, "result", window, cx));
                     }
                     details = details.child(info);

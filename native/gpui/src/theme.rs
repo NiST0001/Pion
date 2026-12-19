@@ -23,6 +23,16 @@ pub enum NativePalette {
 pub const DEEP_BLACK: u32 = 0x080808;
 pub const GRAPHITE: u32 = 0x303030;
 pub const WHITE: u32 = 0xf5f5f5;
+pub const LABEL_COLORS: [(&str, u32); 8] = [("白", WHITE), ("橙", SIGNAL_ORANGE), ("金", 0xffd36b), ("绿", 0x81dc91),
+    ("青", 0x55ded7), ("蓝", 0x7db8ff), ("紫", 0xc4a0ff), ("粉", 0xff90ae)];
+
+pub fn label_rgb(value: &str) -> Option<u32> {
+    let value = value.trim();
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    u32::from_str_radix(hex, 16).ok()
+}
+
 pub use pion_raytrace_lab::ui_material::UI_ORANGE_SRGB as SIGNAL_ORANGE;
 
 /// Shared by continuous sliders, the thinking ruler and context meters.

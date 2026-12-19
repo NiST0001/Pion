@@ -83,7 +83,7 @@ impl CreationPanel {
                 this.node_edit(Some(json!({"op":"set", "id":this.selected, "assetId":""})), cx);
             }));
         }
-        row = row.child(self.action_on(layer, "node-remove", "删除节点", window, cx, Self::remove_node).px_2().text_size(px(14.)));
+        row = row.child(self.action_on(layer, "node-remove", "删除节点", window, cx, Self::remove_node).px_2().text_size(type_px(14.)));
         body = body.child(row);
         for (i, source) in inputs.iter().enumerate() {
             let Some((index, n)) = nodes.clone().enumerate().find(|(_, n)| n["id"] == *source) else { continue };
@@ -93,8 +93,12 @@ impl CreationPanel {
             let tag = format!("{}. {} · {name}", i + 1, title(n, index));
             let unlink = self.action_on(layer, format!("node-unlink-{from}"), "断开", window, cx, move |this, cx| {
                 this.node_edit(Some(json!({"op":"disconnect", "id":this.selected, "from":from})), cx);
-            }).h(px(27.)).flex_none().px_2().text_size(px(14.));
-            body = body.child(div().flex().items_center().gap_1().child(studio::caption(&tag, p).flex_1().truncate()).child(unlink));
+            }).h(px(27.)).flex_none().px_2().text_size(type_px(14.));
+            let caption = studio::caption(&tag, p).flex_1().truncate();
+            let caption = if let Some(a) = asset {
+                self.linked(caption.id(("node-ref", i)).underline(), crate::creation::links::asset_link(a), cx).into_any_element()
+            } else { caption.into_any_element() };
+            body = body.child(div().flex().items_center().gap_1().child(caption).child(unlink));
         }
         body
     }
@@ -111,6 +115,18 @@ impl CreationPanel {
         let service = self.node_picker(layer, SERVICE, providers::title(provider), choices, window, cx, move |this, key, cx| {
             if provider != key { this.node_settings(cx, |s| *s = json!({"provider":key})); }
         });
+        let target = self.selected.clone();
+        let generate = style::action_on(layer, "node-generate", "生成", self.ready(), self.wire.scope().epoch, p, window, cx);
+        let generate = studio::accent(generate, p, window, cx).h(px(32.)).px_3().flex_none().text_size(type_px(16.))
+            .accessibility_label("生成当前节点，可能立即扣费")
+            .on_click(cx.listener(move |this, event, window, cx| {
+                if crate::controls::primary_activation(event) && this.ready() && this.selected == target && !this.settings_composing(window, cx) {
+                    this.picker.retire();
+                    this.board.pending_generation = Some(target.clone());
+                    this.flush_properties(cx);
+                    cx.stop_propagation();
+                }
+            }));
         let header = style::actions().gap_1().child(service);
         let mut body = div().flex().flex_col().flex_none().min_w_0().gap_1();
         if provider == "codex" {
@@ -125,7 +141,7 @@ impl CreationPanel {
                     }
                 });
             });
-            return body.child(header.child(div().min_w(px(100.)).flex_1().child(picker)).child(self.preview_button(layer, window, cx)))
+            return body.child(header.child(div().min_w(px(100.)).flex_1().child(picker)).child(generate))
                 .child(self.model_options(&spec, state, "", layer, window, cx));
         }
         let catalog = &self.data[cache][provider];
@@ -167,7 +183,7 @@ impl CreationPanel {
             }
         });
         body = body.child(header.child(div().min_w(px(100.)).flex_1().child(picker)).child(refresh)
-            .child(self.preview_button(layer, window, cx)));
+            .child(generate));
         if let Some(error) = catalog["error"].as_str() { body = body.child(studio::caption(error, p)); }
         if !spec.is_object() { return body; }
         let mut options = state.clone();
@@ -196,12 +212,12 @@ impl CreationPanel {
             actions = actions.child(studio::active(button, node["settings"]["mode"] == mode, self.palette, window, cx));
         }
         actions.child(self.action_on(layer, "node-arrange", "创建本地编排", window, cx, |this, cx| {
-            this.board.audio = Some(this.selected.clone());
+            this.board.pending_generation = Some(this.selected.clone());
             this.flush_properties(cx);
         })).child(studio::caption("在生成任务中关联录好的音频，或连接有声素材直接合成。", self.palette))
     }
 
-    pub(super) fn node_editor(&mut self, reviewing: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+    pub(super) fn node_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         let p = self.palette;
         let selected = self.node_list().enumerate().find(|(_, n)| id(n) == self.selected && label(&n["folderId"]) == self.board.folder);
         let offset = motion::switch("node-editor", selected.map_or(0, |(i, _)| i + 1), motion::timing(165, p, window, cx), window, cx);
@@ -209,7 +225,7 @@ impl CreationPanel {
         let card = self.board.editor_anchor(node)?;
         let area = self.board.rect.get().size;
         let edge = px(10.);
-        let width = (area.width - edge * 2.).clamp(px(1.), px(560.));
+        let width = (area.width - edge * 2.).clamp(px(1.), px(600.));
         let left = (card.center().x - width * 0.5).clamp(edge, (area.width - edge - width).max(edge));
         let above = card.top() - edge * 2.;
         let below = area.height - card.bottom() - edge * 2.;
@@ -218,8 +234,8 @@ impl CreationPanel {
         let limit = room.clamp(px(128.), px(380.));
         let inset = area.height - edge - room.max(limit) + px(6. * offset.abs());
 
-        // A dropdown or the generation preview gets the shared foreground glass while open.
-        let nested = !self.enabled || reviewing || self.mention.is_some() || [ASSET, SOURCE, SERVICE, MODEL].into_iter().any(|id| self.picker.is_open(id));
+        // The open picker owns the foreground glass.
+        let nested = !self.enabled || self.mention.is_some() || [ASSET, SOURCE, SERVICE, MODEL].into_iter().any(|id| self.picker.is_open(id));
         let (pane, option) = if nested { studio::floating_shell("node-editor", p, None) }
             else { studio::floating("node-editor", p, window, cx) };
         let layer = option.as_ref();
@@ -251,7 +267,7 @@ impl CreationPanel {
         let title = format!("连接与输出 · {} 路输入", rows(&node["inputs"]).len());
         form = form.child(self.section_on(layer, "node-links", &title, pinned, connections, window, cx));
         let mut results = style::actions().flex_none().child(self.project_button("node-history-open", "节点历史", &option,
-            window, cx, Self::open_node_history).h(px(32.)).px_3().text_size(px(16.)));
+            window, cx, Self::open_node_history).h(px(32.)).px_3().text_size(type_px(16.)));
         if let Some(job) = rows(&self.data["project"]["jobs"]).iter().rev().find(|j| j["nodeId"] == node["id"]) {
             let status = match label(&job["status"]) {
                 "done" => "已入库", "failed" => "生成失败", "submitted" => "已提交", "unknown" => "待核对",

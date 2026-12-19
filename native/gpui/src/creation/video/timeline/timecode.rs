@@ -82,7 +82,7 @@ impl CreationPanel {
             }).detach();
         }
         style::actions().min_w_0().max_w_full()
-            .child(div().flex().flex_col().text_size(px(15.)).line_height(px(21.))
+            .child(div().flex().flex_col().text_size(type_px(15.)).line_height(px(21.))
                 .child(format!("{elapsed} · 第 {at} 帧"))
                 .child(div().text_color(rgb(self.palette.colors().muted)).child(format!("非丢帧 {ndf}"))))
             .child(field).child(self.action("video-seek", "定位", window, cx, Self::seek_input).px_2())

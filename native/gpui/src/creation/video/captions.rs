@@ -128,7 +128,7 @@ impl CreationPanel {
         let fill_button = |title: &str, fill: Fill, window: &mut Window, cx: &mut Context<Self>| {
             let prefix = prefix.to_owned();
             style::action(format!("{prefix}/{title}"), title.to_owned(), self.ready(), self.wire.scope().epoch,
-                self.palette, window, cx).px_2().text_size(px(15.)).on_click(cx.listener(move |this, _, window, cx| {
+                self.palette, window, cx).px_2().text_size(type_px(15.)).on_click(cx.listener(move |this, _, window, cx| {
                 if !this.ready() { return; }
                 match fill.fields(this.video.cursor, |field| this.value(&format!("{prefix}/{field}"), cx)) {
                     Ok(changes) => {
@@ -159,7 +159,7 @@ impl CreationPanel {
                     Ok(style) => { this.form[&clipboard] = style; this.error = None; }
                     Err(error) => this.error = Some(error),
                 }
-            }).px_2().text_size(px(15.)));
+            }).px_2().text_size(type_px(15.)));
         }
         let key = format!("{scope}/templates");
         let templates = rows(&self.form[&key]);
@@ -168,7 +168,7 @@ impl CreationPanel {
             this.form[&key] = if expanded { Value::Null } else {
                 caption_templates(this.sequence().unwrap(), &this.data["project"]["sequences"])
             };
-        }).selected(expanded).px_2().text_size(px(15.)));
+        }).selected(expanded).px_2().text_size(type_px(15.)));
         if !expanded { return tools; }
         let mut choices = style::actions().gap_1();
         for item in templates {
@@ -324,7 +324,7 @@ impl CreationPanel {
                             this.form[&group] = json!({"id":key});
                         }).selected(active).when(active, |b| b.text_color(rgb(view.palette.selection_ink())))
                             .when(contains(cue, view.video.cursor), |b| b.underline())
-                            .w_full().justify_start().truncate().text_size(px(15.)).into_any_element()
+                            .w_full().justify_start().truncate().text_size(type_px(15.)).into_any_element()
                     }).collect()
                 }).unwrap_or_default()
             });

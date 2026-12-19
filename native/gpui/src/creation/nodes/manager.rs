@@ -94,7 +94,7 @@ impl CreationPanel {
             body = body.track_focus(&focus).child(div().w_full().whitespace_normal().child(question))
                 .child(studio::caption("素材和生成任务会保留。删除后可在工程中撤销。", p));
         } else {
-            body = body.child(crate::glass_window::session_dialog::name_field(&self.fields[CanvasEdit::FIELD], p));
+            body = body.child(crate::glass_window::session_dialog::name_field(&self.fields[CanvasEdit::FIELD], p).text_size(type_px(18.)));
         }
         if let CanvasEdit::Manage(key) = &edit {
             for (action, title, next) in [("canvas-copy", "复制…", CanvasEdit::Copy(key.clone())),

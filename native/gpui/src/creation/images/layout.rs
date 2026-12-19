@@ -215,8 +215,8 @@ impl CreationPanel {
                 })));
         let (bar, lift) = style::feedback(title_bar, key, self.wire.scope().epoch, enabled, p, window, cx);
         let ink = rgb(p.selection_ink()).opacity(lift);
-        bar.child(div().text_size(px(18.)).text_color(rgb(p.colors().muted).blend(ink)).child("⠿"))
-            .child(studio::heading(title).text_size(px(22.)).line_height(px(30.)).text_color(rgb(p.colors().text).blend(ink)))
+        bar.child(div().text_size(type_px(18.)).text_color(rgb(p.colors().muted).blend(ink)).child("⠿"))
+            .child(studio::heading(title).text_size(type_px(22.)).line_height(px(30.)).text_color(rgb(p.colors().text).blend(ink)))
     }
 
     fn image_divider(&self, cut: Cut, window: &mut Window, cx: &mut Context<Self>) -> Div {

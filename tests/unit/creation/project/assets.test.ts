@@ -37,9 +37,37 @@ async function files(...names: string[]) {
   }))
 }
 
+it('逐项编辑多选标签，保留独有标签和空标签，工程改名与删除覆盖全部素材', async () => {
+  const open = project('tags')
+  await applyAssetEdit(open, 'assets.import', { paths: await files('a.png', 'b.png', 'c.png') })
+  const [a, b, c] = open.project.assets
+  a.tags = ['雨', '夜']
+  b.tags = ['海']
+  c.tags = ['雨']
+  const ids = [a.id, b.id]
+  const update = (tag: string, tagAction: string, newTag?: string) =>
+    applyAssetEdit(open, 'assets.update', { ids, tag, tagAction, newTag })
+  await applyAssetEdit(open, 'assets.update', { ids, tag: '雨', tagAction: 'add', tagColor: '#00abff' })
+  expect(open.project.tagColors).toEqual({ 雨: '#00ABFF' })
+  expect(a.tags).toEqual(['雨', '夜'])
+  expect(b.tags).toEqual(['海', '雨'])
+  await update('夜', 'remove')
+  expect(open.project.libraryTags).toContain('夜')
+  await update('雨', 'rename', '海')
+  expect(open.project.assets.map(a => a.tags)).toEqual([['海'], ['海'], ['海']])
+  expect(open.project.tagColors).toEqual({ 海: '#00ABFF' })
+  await applyAssetEdit(open, 'assets.update', { tag: '海', tagAction: 'rename', newTag: '海', tagColor: '#000000' })
+  expect(open.project.tagColors).toEqual({ 海: '#000000' })
+  await update('海', 'delete')
+  expect(open.project.tagColors).toBeUndefined()
+  expect(open.project.assets.map(a => a.tags)).toEqual([[], [], []])
+  expect(open.project.libraryTags).toEqual(['夜'])
+})
+
 it('imports same-name originals, organizes a batch and relinks one ID without overwriting its previous revision', async () => {
   const open = project('film')
   const [first, second, replacement, wrongKind] = await files('a/ref.png', 'b/ref.png', 'new.png', 'voice.wav')
+  await expect(applyAssetEdit(open, 'assets.import', { paths: [first], entityKind: 'video' })).rejects.toThrow('请选择视频文件')
   await expect(applyAssetEdit(open, 'assets.import', { paths: [first], entityKind: 'audio' })).rejects.toThrow('请选择音频文件')
   expect(open.project.assets).toHaveLength(0)
   await applyAssetEdit(open, 'assets.import', { paths: [first, second] })

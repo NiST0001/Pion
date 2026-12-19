@@ -133,7 +133,7 @@ impl CreationPanel {
         if targets.is_empty() {
             let hint = if links { "没有可用的目标目录。" }
                 else if query.is_empty() { "请先在创作首页添加其他工程。" } else { "没有匹配的工程。" };
-            body = body.child(style::settings_hint(hint, p));
+            body = body.child(creation_hint(hint, p));
         } else {
             let height = px(66. * targets.len() as f32 - 4.).min((viewport.height - px(140.)).clamp(px(1.), px(326.)));
             let owner = cx.weak_entity();
@@ -152,8 +152,8 @@ impl CreationPanel {
                             .text_left().p_2().justify_center();
                         let (button, lift) = style::feedback(button, key, view.wire.scope().epoch, true, p, window, cx);
                         style::Projected(button.relative().children(option.as_ref().map(|layer| layer(15., lift))))
-                            .child(div().w_full().truncate().text_size(px(18.)).line_height(px(24.)).child(name.to_owned()))
-                            .child(div().w_full().truncate().text_size(px(15.)).line_height(px(20.))
+                            .child(div().w_full().truncate().text_size(type_px(18.)).line_height(px(24.)).child(name.to_owned()))
+                            .child(div().w_full().truncate().text_size(type_px(15.)).line_height(px(20.))
                                 .text_color(rgb(if field == "unlink" { p.selection_ink() } else { p.colors().muted })).child(detail.to_owned()))
                             .on_click(cx.listener(move |this, event, _, cx| {
                                 if !this.ready() || !primary_activation(event)

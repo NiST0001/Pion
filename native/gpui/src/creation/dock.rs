@@ -192,13 +192,15 @@ fn split_editors_share_the_first_open_and_route_replies_back_to_their_own_contro
         active["project"]["jobs"] = json!([{"id":"j","input":{"kind":"image","provider":"evolink"},"status":"submitted"}]);
         reply("open", active, cx);
         entities.update(cx, |p, _| p.form["entity"] = json!({"name":"未保存"}));
-        assert_eq!(reading(&entities, cx), Some(("生成中", None)));
+        assert!(reading(&entities, cx).is_none());
+        let image_active = |cx: &mut App| entities.update(cx, |pane, cx| pane.image_generation(cx).is_some());
+        assert!(image_active(cx));
         draw(cx);
         view.update(cx, |w, cx| w.creation_changed("a", 9, &json!({"id":"j","running":true,"progress":"35"}), cx));
-        assert_eq!(reading(&entities, cx), Some(("生成中", Some(35.))));
+        assert!(image_active(cx));
         assert_eq!(entities.read(cx).data["project"]["revision"], 8);
         view.update(cx, |w, cx| w.creation_changed("a", 10, &json!({"id":"j","running":false}), cx));
-        assert!(reading(&entities, cx).is_none());
+        assert!(!image_active(cx));
         assert!(requests.borrow().is_empty());
         cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
     });

@@ -99,13 +99,13 @@ impl CreationPanel {
                 return body.child(footer);
             }
         } else if !id.is_empty() {
-            return body.child(style::settings_hint("此工程已从列表移除。", p)).child(footer);
+            return body.child(creation_hint("此工程已从列表移除。", p)).child(footer);
         }
         let initial = if op == "copy" { format!("{name} 副本") } else { name };
         for &(key, arg, label) in inputs(&op) {
             let input = self.line_state(key, if arg == "name" { &initial } else { "" }, window, cx);
             let field = div().min_w_0().flex().flex_col().gap_1().child(label)
-                .child(crate::glass_window::session_dialog::name_field(input, p));
+                .child(crate::glass_window::session_dialog::name_field(input, p).text_size(type_px(18.)));
             body = if arg == "name" || op == "pack" { body.child(field) }
                 else { body.child(self.project_path(field, key, arg == "directory", option, window, cx)) };
         }

@@ -48,8 +48,8 @@ async function recipe(open: OpenProject, source: Source, preview = false): Promi
     throw new Error('图像和视频请选当前生成服务，声音仅支持本地编排')
   }
   const take = trackId ? sourceTrack(open, request) : undefined
-  const extras = request.mode === 'animatic' ? [...new Set(take?.track.director?.animaticAssetIds)] : []
-  if (extras.length) request.assetIds.push(...extras)
+  // Render the storyboard frames into one MP4. Only extras and entity media travel alongside it.
+  if (request.mode === 'animatic' && take) request.assetIds = [...new Set(take.track.director?.animaticAssetIds)]
   const input = resolveGenerationInput(project, request)
   if (!input.prompt.trim()) throw new Error('请填写生成描述')
   if (input.mode !== 'tts') delete input.voice
@@ -66,12 +66,12 @@ async function recipe(open: OpenProject, source: Source, preview = false): Promi
       const file = await renderAnimatic(open, sequenceId, trackId)
       storyboard = (await importAssets(open, [file], videoFolder(sequenceId)))[0]
     }
-    input.assetIds = [storyboard.id, ...extras]
+    input.assetIds.unshift(storyboard.id)
   }
   const assets = new Map(project.assets.map(asset => [asset.id, asset]))
   const references = input.assetIds.map((id, i) => original(i === 0 && storyboard ? storyboard : assets.get(id)!))
   const job: Recipe = { input }
-  if (!trackId && (request.prompt !== input.prompt || !assetIds.length && input.assetIds.length)) {
+  if (!trackId && (request.prompt !== input.prompt || assetIds.length !== input.assetIds.length)) {
     job.draft = { prompt: request.prompt, assetIds: [...assetIds] }
   }
   if (references.length) job.references = references

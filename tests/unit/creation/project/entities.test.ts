@@ -21,6 +21,33 @@ const actor = {
 const coat = { entityId: 'actor', variantId: 'coat' }
 const image: GenerationInput = { kind: 'image', provider: 'codex', prompt: '让@小林·冬装穿过雪地，跟拍@小林·冬装。', assetIds: [] }
 
+it('keeps directory links on rename and binds picker tokens to the chosen look despite a namesake', () => {
+  const p = project()
+  const links = ['image', 'canvas:default']
+  applyEntityEdit(p, 'entities.save', { entity: { ...actor, links } })
+  applyEntityEdit(p, 'entities.save', { entity: { ...actor, name: '林夏' } })
+  applyEntityEdit(p, 'entities.save', { entity: { ...actor, id: 'other' } })
+  expect(p.entities[0].links).toEqual(links)
+  const input = resolveGenerationInput(p, { ...image, prompt: '让@〔小林·冬装#actor/coat〕出门' })
+  expect(input.entities).toEqual([coat])
+  expect(input.prompt).toContain('让林夏·冬装出门')
+  expect(input.prompt).not.toContain('actor')
+  applyEntityEdit(p, 'entities.save', { entity: { ...actor, links: [] } })
+  expect(p.entities[0].links).toBeUndefined()
+})
+
+it('binds each character to numbered originals alongside manual inputs and reserves the animatic slot', () => {
+  const p = project()
+  applyEntityEdit(p, 'entities.save', { entity: actor })
+  const video: GenerationInput = { provider: 'evolink', kind: 'video', prompt: '@小林 与 @小林·冬装', assetIds: ['views'] }
+  const result = resolveGenerationInput(p, video)
+  expect(result.assetIds).toEqual(['views', 'portrait', 'motion', 'voice', 'winter'])
+  expect(result.prompt).toContain('【角色】小林\n描述：常服')
+  expect(result.prompt).toContain('主参考图：@image2；视频：@video1；三视图：@image1；声音样本：@audio1')
+  expect(result.prompt).toContain('音色：沉稳\n参考：主参考图：@image3；声音样本：@audio1；三视图：@image1')
+  expect(resolveGenerationInput(p, { ...video, mode: 'animatic' }).prompt).toContain('视频：@video2')
+})
+
 it('keeps editable project-local templates, generated IDs and per-field variant inheritance', () => {
   const p = project()
   p.types[0].fields.length = 0
@@ -55,7 +82,7 @@ it('expands exact variant references once, freezes the result and respects manua
   expect(auto.prompt).not.toMatch(/常服|声音样本|views|voice/)
   expect(resolveGenerationInput(p, auto)).toEqual(auto)
   const manual = resolveGenerationInput(p, { ...image, assetIds: ['views', 'views'], voice: '旁白', entities: [coat] })
-  expect(manual).toMatchObject({ entities: [coat], voice: '旁白', assetIds: ['views'] })
+  expect(manual).toMatchObject({ entities: [coat], voice: '旁白', assetIds: ['views', 'winter'] })
   const look = resolveEntity(p, coat)
   look.values.外貌 = '更改'
   look.assetIds.pop()

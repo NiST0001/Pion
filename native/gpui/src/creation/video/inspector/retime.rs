@@ -56,7 +56,7 @@ impl CreationPanel {
         let owner = scope.clone();
         let mut body = div().flex().flex_col().gap_1().flex_none().child(style::actions().child(
             self.action(format!("{scope}toggle"), if open { "▾ 变速与倒放" } else { "▸ 变速与倒放" }, window, cx,
-                move |this, _| this.form[&owner]["open"] = json!(!open)).selected(open).px_2().h(px(32.)).text_size(px(15.))));
+                move |this, _| this.form[&owner]["open"] = json!(!open)).selected(open).px_2().h(px(32.)).text_size(type_px(15.))));
         if !open { return body; }
         let source = points(clip);
         if rows(&self.form[&scope]["source"]) != source {
@@ -75,7 +75,7 @@ impl CreationPanel {
             if let Some(point) = point {
                 let time = start(clip) + at(point);
                 bar = bar.child(self.action(format!("{scope}seek-{time}"), &format!("{title} · {time} 帧"), window, cx,
-                    move |this, _| this.timeline_seek(time)).px_2().text_size(px(15.)));
+                    move |this, _| this.timeline_seek(time)).px_2().text_size(type_px(15.)));
             }
         }
         body = body.child(self.field(&field, &format!("从片段第 {first} 帧起 · 倍速（负值倒放）"), &initial, window, cx));
@@ -88,12 +88,12 @@ impl CreationPanel {
                     }
                     Err(error) => this.error = Some(error),
                 }
-            }).px_2().text_size(px(15.)));
+            }).px_2().text_size(type_px(15.)));
         } else if i > 0 {
             bar = bar.child(self.property_action(format!("{scope}remove-{local}"), "删除变速点", window, cx, move |this, _| {
                 this.fields.remove(&field);
                 list(&mut this.form[&scope], "draft").remove(i);
-            }).px_2().text_size(px(15.)));
+            }).px_2().text_size(type_px(15.)));
         }
         body.child(bar).child(hint("时长按时间线帧数设置，源入点取所用素材的最早位置，可填小数帧。", self.palette))
     }

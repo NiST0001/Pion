@@ -1,3 +1,4 @@
+import { gitExecutable } from '../../../main/external-tools'
 import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
@@ -63,7 +64,7 @@ export class NativeReferenceService {
       this.check(owner, guard)
       try {
         result = await this.runner.run(`native-references-${randomUUID()}`, {
-          executable: 'git', args: ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+          executable: gitExecutable(), args: ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
             'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
           cwd: target.cwd,
           env: { GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_COMMON_DIR: undefined,

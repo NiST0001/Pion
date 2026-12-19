@@ -96,6 +96,12 @@ pub struct AppearanceExtras {
     pub scroll: gpui::ScrollHandle,
 }
 
+const TOOL_START: usize = 3;
+const TOOLS: [(&str, &str); 6] = [
+    ("jimeng-novel", "即梦 CLI"), ("ffmpeg", "FFmpeg"), ("ffprobe", "FFprobe"),
+    ("ffplay", "FFplay"), ("git", "Git"), ("python", "Python"),
+];
+
 pub struct PreferencesPanel {
     pub(crate) shortcut_focus: FocusHandle,
     pub(crate) shortcut_error: Option<(&'static str, String)>,
@@ -117,6 +123,9 @@ pub struct PreferencesPanel {
     diagnostics: Option<Diagnostics>,
     error: Option<&'static str>,
     editors: Vec<Editor>,
+    tools: Value,
+    tool_results: [String; TOOLS.len()],
+    tools_saved: bool,
     picker: PanelPicker<Picker>,
     focus: [FocusHandle; 4],
     emoji_license_open: bool,
@@ -142,10 +151,12 @@ impl PreferencesPanel {
             "历史导航最大条数，8 至 120",
         ]
         .into_iter()
+        .chain(TOOLS.iter().map(|&(_, label)| label))
         .enumerate()
         .map(|(index, label)| {
             let input = cx.new(|cx| {
                 let mut state = InputState::new(window, cx);
+                if index >= TOOL_START { state = state.placeholder("自动查找，或填写程序绝对路径"); }
                 state.set_accessibility(
                     InputAccessibility::new(Some(Role::TextInput)).with_label(Some(label.into())),
                 );
@@ -157,6 +168,10 @@ impl PreferencesPanel {
                     let value = input.read(cx).value();
                     let editor = &mut panel.editors[index];
                     editor.dirty = value.as_ref() != editor.baseline;
+                    if index >= TOOL_START {
+                        panel.tool_results[index - TOOL_START].clear();
+                        panel.tools_saved = false;
+                    }
                     if let Some(&(_, key, _, min, max)) = NAVIGATION.iter().find(|item| item.0 == index) {
                         // A return to the baseline while a different write is in
                         // flight is a new edit. Keep only the last value per field.
@@ -211,6 +226,7 @@ impl PreferencesPanel {
             diagnostics: None,
             error: None,
             editors,
+            tools: Value::Null, tool_results: Default::default(), tools_saved: false,
             picker: PanelPicker::default(),
             focus: std::array::from_fn(|_| cx.focus_handle()),
             emoji_license_open: false,
@@ -275,6 +291,9 @@ impl PreferencesPanel {
             self.migration_confirmation = false;
             if epoch_changed {
                 self.migration = None;
+                self.tools = Value::Null;
+                self.tool_results = Default::default();
+                self.tools_saved = false;
                 self.display = None;
                 self.about = None;
                 self.navigation_patch.clear();
@@ -362,7 +381,7 @@ impl PreferencesPanel {
             && (plan
                 || matches!(
                     reply.operation.as_str(),
-                    "theme.set" | "display.set" | "session.set" | "migration.set"
+                    "theme.set" | "display.set" | "session.set" | "migration.set" | "tools.set" | "tools.check"
                 ))
         {
             if reply.error {
@@ -387,6 +406,25 @@ impl PreferencesPanel {
         cx: &mut Context<Self>,
     ) -> bool {
         match operation {
+            "tools.check" => {
+                let Some(args) = pending.map(|p| &p.params["args"]) else { return false };
+                let Some(i) = TOOLS.iter().position(|(key, _)| args["tool"] == *key) else { return false };
+                let Some(result) = payload["result"].as_str() else { return false };
+                if args["path"] == self.editors[TOOL_START + i].input.read(cx).value().trim() {
+                    self.tool_results[i] = result.to_owned();
+                }
+                true
+            }
+            "tools.set" => {
+                if !payload["paths"].is_object() { return false; }
+                self.tools = payload;
+                for ((key, _), editor) in TOOLS.iter().zip(&mut self.editors[TOOL_START..]) {
+                    editor.baseline = self.tools["paths"][*key].as_str().unwrap_or_default().to_owned();
+                    editor.dirty = editor.input.read(cx).value().trim() != editor.baseline;
+                }
+                self.tools_saved = true;
+                true
+            }
             "migration.set" => {
                 self.migration = payload["migration"].as_str().map(str::to_owned);
                 self.migration.is_some()
@@ -408,6 +446,7 @@ impl PreferencesPanel {
                     }
                 }
                 if operation == "read" {
+                    self.tools = payload["tools"].clone();
                     self.migration = payload["migration"].as_str().map(str::to_owned);
                 }
                 self.display = Some(metadata.clone());
@@ -556,7 +595,8 @@ impl PreferencesPanel {
         ];
         let preview = self.preview_about.is_some();
         if preview { values.fill(String::new()); }
-        for (editor, value) in self.editors.iter_mut().zip(values) {
+        let paths = TOOLS.map(|(key, _)| self.tools["paths"][key].as_str().unwrap_or_default().to_owned());
+        for (editor, value) in self.editors.iter_mut().zip(values.into_iter().chain(paths)) {
             editor.input.update(cx, |input, cx| input.set_disabled(preview, cx));
             if !editor.dirty
                 && (editor.baseline != value || editor.input.read(cx).value().as_ref() != value)
@@ -573,12 +613,12 @@ impl PreferencesPanel {
         }
     }
     pub fn settings_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let indices: &[usize] = match self.page {
-            PreferencesPage::General => &[1, 2],
-            PreferencesPage::Session => &[0],
-            _ => &[],
+        let mut indices = match self.page {
+            PreferencesPage::General => 1..self.editors.len(),
+            PreferencesPage::Session => 0..1,
+            _ => 0..0,
         };
-        indices.iter().any(|&index| {
+        indices.any(|index| {
             self.editors[index].input.update(cx, |input, cx| {
                 input.marked_text_range(window, cx).is_some()
             })

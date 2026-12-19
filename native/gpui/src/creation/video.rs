@@ -48,6 +48,7 @@ pub(super) struct VideoState {
     snap: bool,
     format: bool,
     drag: Option<timeline::Drag>,
+    pub(super) pending_drop: Option<Value>,
     menu: Option<timeline::Menu>,
     review: Option<review::Review>,
     inspector_bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
@@ -249,8 +250,8 @@ impl CreationPanel {
             .flex_row().h(px(62.)).flex_none().gap_2().items_center().p_2()
             .when(!preview.is_empty(), |b| b.child(self.thumb(preview, 60., 43.)))
             .child(div().flex_1().min_w_0().flex().flex_col().text_left()
-                .child(div().truncate().text_size(px(16.)).text_color(rgb(p.colors().text)).child(name))
-                .child(div().truncate().text_size(px(14.)).text_color(rgb(p.colors().muted)).child(detail)));
+                .child(div().truncate().text_size(type_px(16.)).text_color(rgb(p.colors().text)).child(name))
+                .child(div().truncate().text_size(type_px(14.)).text_color(rgb(p.colors().muted)).child(detail)));
         let card = self.asset_source(card, asset, cx);
         let card = self.video_asset_source(card, asset, cx);
         self.asset_feedback(card, button_id, selected, window, cx)
@@ -277,7 +278,7 @@ impl CreationPanel {
             let mut form = style::settings_surface(p, cx).max_w(px(704.)).self_center().gap_4()
                 .when(seq.is_none(), |d| d.mt(px(32.)))
                 .child(style::actions().gap_4().child(studio::media_mark(true, p))
-                    .child(studio::heading("新建视频").text_size(px(23.))))
+                    .child(studio::heading("新建视频").text_size(type_px(23.))))
                 .child(self.field("movie-name", "视频名称", "新视频", window, cx));
             for group in [[("width", "宽度 · px", "1920"), ("height", "高度 · px", "1080")],
                 [("fps", "帧率分子", "30"), ("fpsDen", "帧率分母", "1")]] {
@@ -307,6 +308,15 @@ impl CreationPanel {
         header
     }
 
+    // Keep the released frame visible without changing the editable project snapshot.
+    fn pending_drop(&self) -> Option<&Value> {
+        let args = self.wire.pending_args("timeline.edit")?;
+        let project = &self.data["project"];
+        self.video.pending_drop.as_ref().filter(|seq| args["projectId"] == project["id"]
+            && args["revision"] == project["revision"] && args["sequenceId"] == self.video.sequence
+            && seq["id"] == args["sequenceId"])
+    }
+
     pub(super) fn video_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.sync_video_position();
         if !self.ready() { self.video.menu = None; self.video.catalog = None; }
@@ -314,7 +324,7 @@ impl CreationPanel {
         // Do not cancel an accepted transport click on the redraw that launches it.
         if !self.enabled || !self.wire.scope().active {
             self.video.stop_motion();
-        } else if self.wire.busy() {
+        } else if !self.transport_ready() {
             // A pending still request keeps its preview revision.
             self.video.playing = None;
             // Play can flush the final keystroke. Start with the acknowledged recipe.
@@ -325,8 +335,8 @@ impl CreationPanel {
             self.video.desk.cancel();
             self.video.drag = None;
         }
-        let sequence = self.sequence().cloned();
-        let mut root = div().relative().w_full().min_w_0().flex().flex_col().flex_grow(1.).flex_shrink_0().text_size(px(16.))
+        let sequence = self.pending_drop().or_else(|| self.sequence()).cloned();
+        let mut root = div().relative().w_full().min_w_0().flex().flex_col().flex_grow(1.).flex_shrink_0().text_size(type_px(16.))
             .child(self.video_header(sequence.as_ref(), window, cx).mb_2());
         let Some(seq) = sequence.filter(|_| !self.video.format) else { self.video.stop_motion(); return root };
 

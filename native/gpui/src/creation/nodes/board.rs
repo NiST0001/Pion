@@ -515,13 +515,13 @@ impl CreationPanel {
         let lift = style::displayed_lift(element.clone(), window, cx);
         let card = card.relative().child(crate::controls::selection_corners(element, selected, p));
         let head = div().flex().w_full().justify_between().items_center().gap_1().flex_none()
-            .text_size(px(16. * k)).line_height(px(21. * k))
+            .text_size(type_px(16.) * k).line_height(px(21. * k))
             .text_color(style::hover_ink(p, color, lift)).font_weight(FontWeight::SEMIBOLD)
             .child(div().min_w_0().truncate().child(title));
         let folder = kind(n) == "folder";
         let service = if folder { "文件夹" } else if n["assetId"].is_string() { "素材" }
             else { providers::title(label(&n["settings"]["provider"])) };
-        let head = head.when(b.size.width >= px(166. * k), |d| d.child(div().text_size(px(13. * k)).text_color(style::hover_ink(p, p.colors().muted, lift)).child(service.to_owned())));
+        let head = head.when(b.size.width >= px(166. * k), |d| d.child(div().text_size(type_px(13.) * k).text_color(style::hover_ink(p, p.colors().muted, lift)).child(service.to_owned())));
         let footer = b.size.height >= px(96.);
         let h = b.size.height.as_f32() - (if footer { 73. } else { 50. }) * k;
         let w = (b.size.width.as_f32() - 20. * k).max(1.);
@@ -529,7 +529,9 @@ impl CreationPanel {
         let preview = if folder {
             let count = items(&self.data["project"], &self.board.canvas, key).count();
             preview.gap_1().child(crate::sidebar::entry_icon(true))
-                .when(k >= 0.55, |d| d.text_size(px(15. * k)).child(format!("{count} 项")))
+                .when(k >= 0.55, |d| d.text_size(type_px(15.) * k).child(format!("{count} 项")))
+        } else if let Some(dots) = self.node_generation(key, cx) {
+            preview.child(dots)
         } else if let Some(a) = asset && kind(n) == "video" && self.board.drag.is_none() && self.board.history.is_none() {
             let slot = Bounds::new(self.board.rect.get().origin + b.origin, b.size);
             preview.child(self.hover_thumb(a, slot, w, h, window, cx))
@@ -543,7 +545,7 @@ impl CreationPanel {
         let text = if folder { Some("双击打开") } else { asset.map(|a| label(&a["name"])) }
             .or_else(|| self.board.drafts.get(key).map(String::as_str))
             .unwrap_or_else(|| label(&n["prompt"])).lines().next().unwrap_or("待创作");
-        let foot = div().w_full().min_w_0().truncate().text_size(px(14. * k)).line_height(px(19. * k)).child(text.to_owned());
+        let foot = div().w_full().min_w_0().truncate().text_size(type_px(14.) * k).line_height(px(19. * k)).child(text.to_owned());
         let target = key.to_owned();
         let card = card.text_color(style::hover_ink(p, p.colors().text, lift))
             .child(head).child(preview).when(footer, |d| d.child(foot.pr(px(16.))))
@@ -560,7 +562,7 @@ impl CreationPanel {
                 else { gpui::CursorStyle::ResizeUpRightDownLeft };
             box_ = box_.child(div().absolute().left(hit.left() - b.left()).top(hit.top() - b.top())
                 .size(hit.size.width).cursor(cursor)
-                .when(!grip.left && !grip.top && footer, |d| d.text_size(px(13.)).line_height(px(16.))
+                .when(!grip.left && !grip.top && footer, |d| d.text_size(type_px(13.)).line_height(px(16.))
                     .text_color(style::hover_ink(p, p.colors().muted, lift)).child("◢")));
         }
         if folder { return box_; }

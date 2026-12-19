@@ -231,7 +231,8 @@ impl MainView {
                 };
                 if changed { cx.defer(move |cx| cx.notify(owner)); }
             }, |_, _, _, _| {}).absolute().inset_0().size_full())
-            .child(self.composer.clone());
+            .child(self.composer.clone())
+            .children(self.draft_links(cx));
         let anchor = self.bounds.clone();
         let shell = if self.oneiron {
             oneiron::shell(anchor.clone(), self.forced_colors, clearance.is_some(), status, row)

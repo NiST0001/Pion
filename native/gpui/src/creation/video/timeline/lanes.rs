@@ -44,7 +44,7 @@ impl CreationPanel {
         };
         let asset = source.and_then(|key| find(&self.data["project"]["assets"], key));
         let wave = asset.and_then(|a| self.audio_waveform(track, clip, a, lane.rate, height, color));
-        let title_height = if ai(track) && wave.is_some() { 15. } else { 20. };
+        let title_height = if ai(track) && wave.is_some() { 18. } else { 20. };
         let title_left = left.max(lane.clip.left().as_f32());
         let title_width = (left + width).min(lane.clip.right().as_f32()) - title_left;
         let name = asset.map_or_else(|| block["name"].as_str().unwrap_or_else(|| track_name(kind(track))), |a| label(&a["name"]));
@@ -57,7 +57,7 @@ impl CreationPanel {
         let mut title = format!("{link}{name}");
         if !two_lines { title.push_str(&format!(" · {timing}")); }
         let text = |size| div().ml(px(title_left - left)).w(px(title_width)).truncate().px(px(12.))
-            .text_size(px(size)).line_height(px(title_height));
+            .text_size(type_px(size)).line_height(px(title_height));
         let face = ElementId::from(format!("video-block-{}-{key}", id(track)));
         let enabled = self.ready() && row["locked"] != true && !row["linkedTrackId"].is_string();
         let mut content = div().relative().w_full().h(px(height)).flex().flex_col().justify_center().overflow_hidden();
@@ -134,7 +134,7 @@ impl CreationPanel {
                     .cursor(if lock { gpui::CursorStyle::Crosshair } else { gpui::CursorStyle::ResizeLeftRight });
                 let (base, gain) = style::feedback(base, element_id, self.wire.scope().epoch, self.ready(), p, window, cx);
                 let ink = rgb(if cut { p.colors().accent } else { p.colors().text });
-                let mut mark_area = base.flex().items_center().gap_1().text_size(px(13.))
+                let mut mark_area = base.flex().items_center().gap_1().text_size(type_px(13.))
                     .child(div().h_full().flex_none().w(px(if cut { 3. } else { 1. }))
                         .bg(ink.opacity(if p == NativePalette::Contrast { 1. } else { 0.66 + 0.34 * gain })));
                 if frame_mark {
@@ -173,11 +173,11 @@ impl CreationPanel {
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .accessibility_label(title.clone())
             .tooltip(move |_, cx| cx.new(|_| crate::controls::StatusHint(title.clone(), contrast)).into())
-            .child(style::CodeText(div().flex_none().text_size(px(15.)).text_color(rgb(color))
+            .child(style::CodeText(div().flex_none().text_size(type_px(15.)).text_color(rgb(color))
                 .font_weight(gpui::FontWeight::SEMIBOLD).when(active, |d| d.underline()).child(code)))
             .child(div().flex_1().min_w_0().text_left().line_height(px(19.))
-                .child(div().text_size(px(15.)).truncate().text_color(rgb(if active { color } else { ink.text })).child(name.to_owned()))
-                .when(height >= 56., |d| d.child(div().text_size(px(13.)).truncate().text_color(rgb(ink.muted)).child(detail))));
+                .child(div().text_size(type_px(15.)).truncate().text_color(rgb(if active { color } else { ink.text })).child(name.to_owned()))
+                .when(height >= 56., |d| d.child(div().text_size(type_px(13.)).truncate().text_color(rgb(ink.muted)).child(detail))));
         div().size_full().min_w_0().flex().items_center().child(button)
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
                 if !this.ready() || this.video.drag.is_some() { return; }
@@ -206,7 +206,7 @@ impl CreationPanel {
         if let Some((at, action)) = landing {
             let title = match action { Placement::Clip => "插入片段", Placement::Frame => "放入本镜头", Placement::CutFrame => "切镜放图" };
             lane = lane.child(div().absolute().left(px(x_at(at, view.scale))).h_full().px_1()
-                .border_l_2().border_color(rgb(colors.accent)).text_size(px(14.)).child(format!("{title} · 第 {at} 帧")));
+                .border_l_2().border_color(rgb(colors.accent)).text_size(type_px(14.)).child(format!("{title} · 第 {at} 帧")));
         }
         lane
     }
@@ -276,7 +276,7 @@ impl CreationPanel {
                         body = body.child(div().absolute().top(top).w_full().h(px(24.)).text_color(color)
                             .child(div().absolute().w_full().h(px(2.)).bg(color).when(*at != i, |d| d.bottom_0()))
                             .child(div().absolute().left(left).w(px(x_at(duration(track), scale))).h_full().bg(color.opacity(0.22)))
-                            .child(div().ml(left.max(clip.left()).min(clip.right() - px(170.))).px_1().text_size(px(15.))
+                            .child(div().ml(left.max(clip.left()).min(clip.right() - px(170.))).px_1().text_size(type_px(15.))
                                 .child(format!("＋ {}轨 · 第 {} 帧", track_name(kind(track)), start(track)))));
                     }
                     body.into_any_element()
@@ -304,7 +304,7 @@ impl CreationPanel {
         // horizontal origin after GPUI has clamped the scroll range.
         let fixed = div().absolute().top_0().left_0().h(px(RULER)).w_full().flex().gap_2()
             .on_scroll(cx.listener(Self::timeline_wheel))
-            .child(gutter().justify_center().truncate().text_size(px(14.)).child(rate_label))
+            .child(gutter().justify_center().truncate().text_size(type_px(14.)).child(rate_label))
             .child(div().flex_1().min_w_0().overflow_hidden().child(ruler));
         let surface = div().id("video-timeline-surface").relative().size_full().flex().flex_col().pt(px(RULER))
             .role(gpui::Role::Group).aria_label(shortcuts::FINE_HINT)

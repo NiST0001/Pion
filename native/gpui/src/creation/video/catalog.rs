@@ -179,7 +179,7 @@ impl CreationPanel {
         let trigger = focus.clone();
         let button = style::action_on(None, key, format!("{name}  ▾"), self.ready(), self.wire.scope().epoch,
             self.palette, window, cx).0.track_focus(&focus).h(px(34.)).px(px(12.)).min_w_0().max_w_full().truncate()
-            .text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).accessibility_label(format!("选择{kind}，当前为{name}"))
+            .text_size(type_px(17.)).font_weight(FontWeight::SEMIBOLD).accessibility_label(format!("选择{kind}，当前为{name}"))
             .selected(self.video.catalog.is_some()).on_click(cx.listener(move |this, event, window, cx| {
                 if this.ready() && primary_activation(event) && !this.settings_composing(window, cx) {
                     this.open_catalog(trigger.clone(), window, cx);
@@ -190,7 +190,7 @@ impl CreationPanel {
             .children(self.catalog_panel(window, cx));
         if !canvas { return selector; }
         let new = style::action_on(None, "new-canvas", "＋ 画布", self.ready(), self.wire.scope().epoch, self.palette, window, cx)
-            .h(px(34.)).px_2().text_size(px(16.)).accessibility_label("新建画布")
+            .h(px(34.)).px_2().text_size(type_px(16.)).accessibility_label("新建画布")
             .on_click(cx.listener(move |this, event, window, cx| {
                 if this.ready() && primary_activation(event) && !this.settings_composing(window, cx) {
                     this.open_catalog(focus.clone(), window, cx);
@@ -233,7 +233,7 @@ impl CreationPanel {
             .text_color(style::hover_ink(p, p.colors().text, lift)).text_size(px(22.)).child("×").on_click(cx.listener(move |this, _, window, cx| this.close_catalog(editor, true, window, cx)));
         let toolbar = div().w_full().flex().gap_2().items_center().child(studio::heading(&title).flex_1().truncate())
             .when(canvas, |d| d.child(self.project_button("catalog-new-canvas", "新建画布", &option, window, cx,
-                |this, window, cx| this.edit_canvas(Some(CanvasEdit::New), window, cx)).h(px(32.)).px_2().text_size(px(15.))))
+                |this, window, cx| this.edit_canvas(Some(CanvasEdit::New), window, cx)).h(px(32.)).px_2().text_size(type_px(15.))))
             .child(close);
         let mut body = panel.w(px(width)).child(toolbar)
             .child(style::input_with(search, p, None))
@@ -298,7 +298,7 @@ impl CreationPanel {
         };
         let preview = preview.when(!path.is_empty(), |d| d.child(div().absolute().right(px(5.)).bottom(px(4.))
             .px(px(5.)).rounded(px(4.)).bg(gpui::rgba(0x000000b0)).text_color(rgb(0xffffff))
-            .text_size(px(13.)).line_height(px(19.)).child(time.clone())));
+            .text_size(type_px(13.)).line_height(px(19.)).child(time.clone())));
         let rate = format!("{:.2}", fps(seq));
         let rate = rate.trim_end_matches('0').trim_end_matches('.');
         let caption = if path.is_empty() { format!("{size}  ·  {time}") } else { format!("{size}  ·  {rate} fps") };
@@ -323,13 +323,13 @@ impl CreationPanel {
             .accessibility_label(hint.clone()).tooltip(move |_, cx| cx.new(|_| StatusHint(hint.clone(), forced)).into()), selected, p)
             .w(px(width)).flex_none().p(px(9.)).text_left();
         let (button, lift) = style::feedback(button, key, self.wire.scope().epoch, true, p, window, cx);
-        let title = div().flex().w_full().min_w_0().gap_1().items_center().text_size(px(17.)).line_height(px(24.))
+        let title = div().flex().w_full().min_w_0().gap_1().items_center().text_size(type_px(17.)).line_height(px(24.))
             .text_color(style::hover_ink(p, if selected { p.selection_ink() } else { p.colors().text }, lift))
             .when(active, |d| d.underline()).when(selected, |d| d.child("✓"))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()));
         let card = style::Projected(button.relative().children(option.as_ref().map(|layer| layer(15., lift))))
-            .child(preview).child(title.pr(px(66.)).when(!canvas, |d| d.mt_2().text_size(px(21.)).line_height(px(30.))))
-            .child(studio::caption(&caption, p).w_full().truncate().when(!canvas, |d| d.text_size(px(16.)).line_height(px(24.))))
+            .child(preview).child(title.pr(px(66.)).when(!canvas, |d| d.mt_2().text_size(type_px(21.)).line_height(px(30.))))
+            .child(studio::caption(&caption, p).w_full().truncate().when(!canvas, |d| d.text_size(type_px(16.)).line_height(px(24.))))
             .on_click(cx.listener(move |this, event, window, cx| {
                 if primary_activation(event) {
                     this.choose_entry(editor, target.clone(), window, cx);
@@ -341,7 +341,7 @@ impl CreationPanel {
             else { ("删除…", "删除视频项目", CanvasEdit::Remove(key.clone())) };
         let manage = self.project_button(format!("{prefix}-manage-{key}"), action, option, window, cx,
             move |this, window, cx| this.edit_canvas(Some(edit.clone()), window, cx))
-            .px_2().h(px(30.)).text_size(px(15.)).accessibility_label(format!("{hint} {name}"));
+            .px_2().h(px(30.)).text_size(type_px(15.)).accessibility_label(format!("{hint} {name}"));
         div().relative().w(px(width)).h_full().flex_none().child(card)
             .child(div().absolute().right(px(8.)).bottom(px(29.)).occlude().child(manage)).into_any_element()
     }

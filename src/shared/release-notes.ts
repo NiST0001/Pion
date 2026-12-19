@@ -8,6 +8,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    version: '0.2.9',
+    changes: [
+      '素材库支持全屏查看原件和音频试听。创作中可从提示词和参考卡片打开引用，按目录或全局查找素材与实体。',
+      '生成进度显示在对应画面、节点或视频监视器内。创作工作台加大文字，文件选择窗口支持拖动边缘调整大小。',
+      '设置新增外部工具路径与版本检测，支持即梦 CLI、FFmpeg、FFprobe、FFplay、Git 和 Python。',
+      '桌面打包脚本支持 Windows 安装时选配创作与智能体，macOS 和 Linux 按可用资源生成基础、创作、智能体和完整四种版本。'
+    ]
+  },
+  {
     version: '0.2.8',
     changes: [
       '开发版接入 Windows 原生窗口与 Vulkan 渲染、macOS 原生窗口与 Metal 渲染，实机兼容性仍待验证。',

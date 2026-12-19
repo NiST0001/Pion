@@ -169,7 +169,7 @@ impl CreationPanel {
 
     fn fx_action(&self, key: String, title: &str, window: &mut Window, cx: &mut Context<Self>,
         run: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> style::Projected<Button> {
-        self.property_action(key, title, window, cx, run).px_2().h(px(32.)).text_size(px(15.))
+        self.property_action(key, title, window, cx, run).px_2().h(px(32.)).text_size(type_px(15.))
     }
 
     fn effect_draft(&mut self, scope: &str, clip: &Value) -> &mut Value {

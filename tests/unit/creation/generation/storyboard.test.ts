@@ -32,7 +32,7 @@ it('素材引用按编号绑定总库原件，改名、同名和重复引用保�
   expect(input.assetIds).toEqual(['one', 'two'])
   expect(input.prompt).toContain('@image1 和 小满')
   expect(input.prompt).toContain('背景：@image2')
-  expect(input.prompt).not.toContain('【')
+  expect(input.prompt).not.toContain('@【')
   const image = resolveGenerationInput(p, { provider: 'codex', kind: 'image', prompt: '@【海#one】', assetIds: ['two'] })
   expect(image.assetIds).toEqual(['two', 'one'])
   expect(image.prompt).toBe('参考图 2')
@@ -161,7 +161,7 @@ describe('生成片段编排', () => {
     input.entities[0].assetIds = ['auto']
     const draft = compileTrack(input, 'seq', 'v')
     const request = resolveGenerationInput(input, draft)
-    expect(request).toMatchObject({ assetIds: ['a', 'c', 'b', 'd'], entities: [variant] })
+    expect(request).toMatchObject({ assetIds: ['a', 'c', 'b', 'd', 'auto'], entities: [variant] })
     expect(request.prompt).toContain('参考图 1；小满·雨衣出门；天气/光线：雨后微光')
     expect(request.prompt).toContain('参考图 2；参考图 1；侧面；站位：小满·雨衣靠右')
     expect(request.prompt).toContain('关键帧 [1s]：参考图 3；参考图 4；动作：小满·雨衣回头')

@@ -22,7 +22,7 @@ const FINE_EDITS: &[(&str, &str, &str)] = &[
 ];
 
 fn hint(text: &str, p: NativePalette) -> Div {
-    style::settings_hint(text, p).text_size(px(14.)).line_height(px(20.)).flex_none()
+    creation_hint(text, p).text_size(type_px(14.)).line_height(px(20.)).flex_none()
 }
 
 fn linked_tracks(seq: &Value, track: &Value, link: &str) -> String {
@@ -102,7 +102,7 @@ impl CreationPanel {
                 // Keep the real input mounted: removing a focused field would blur and cancel the drag.
                 if let Some(value) = self.placement_readout(subject, path, window, cx) {
                     let readout = div().absolute().inset_0().flex().flex_col().gap_1().child(title.to_owned())
-                        .child(div().flex_1().min_w_0().flex().items_center().px_2().text_size(px(18.))
+                        .child(div().flex_1().min_w_0().flex().items_center().px_2().text_size(type_px(18.))
                             .child(div().min_w_0().truncate().child(value)));
                     return div().relative().min_w_0().flex_none().child(editor.opacity(0.)).child(readout);
                 }
@@ -115,7 +115,7 @@ impl CreationPanel {
         let mut row = style::actions().flex_none();
         for &(path, title) in params {
             row = row.child(self.prop(v, path, title, window, cx).w(px(82.)).flex_grow(1.)
-                .text_size(px(14.)).line_height(px(18.)));
+                .text_size(type_px(14.)).line_height(px(18.)));
         }
         row
     }
@@ -341,7 +341,7 @@ impl CreationPanel {
                 let current = at == local;
                 let text = format!("{prefix}{} · {:.2}s{}", i + 1, at as f64 / rate, if at >= duration(t) { " 段外" } else { "" });
                 navigation = navigation.child(self.action(format!("video-jump-{group}-{i}"), &text, window, cx,
-                    move |this, _| this.timeline_seek(time)).px_1().text_size(px(14.)).selected(current)
+                    move |this, _| this.timeline_seek(time)).px_1().text_size(type_px(14.)).selected(current)
                     .when(current, |b| b.underline()));
             }
         }
@@ -369,9 +369,14 @@ impl CreationPanel {
             for mark in rows(&t["frames"]) {
                 let at = frame(&mark["at"]);
                 if !(start(shot)..next).contains(&at) { continue; }
-                let name = find(&self.data["project"]["assets"], label(&mark["assetId"])).map(|a| label(&a["name"])).unwrap_or("失效图片");
+                let asset = find(&self.data["project"]["assets"], label(&mark["assetId"]));
+                let name = asset.map(|a| label(&a["name"])).unwrap_or("失效图片");
+                let title = div().child(format!("{:.2}s · {name}", at as f64 / rate));
+                let title = if let Some(a) = asset {
+                    self.linked(title.id(format!("frame-ref-{}", mark["id"])).underline(), crate::creation::links::asset_link(a), cx).into_any_element()
+                } else { title.into_any_element() };
                 body = body.child(div().flex().flex_col().gap_1().flex_none()
-                    .child(format!("{:.2}s · {name}", at as f64 / rate))
+                    .child(title)
                     .child(self.reference_actions(t, mark, window, cx)));
             }
         }
@@ -409,8 +414,8 @@ impl CreationPanel {
         }
         let note = match mode {
             "tts" | "music" | "sfx" => "本地编排，可关联录音或音频文件。",
-            "animatic" => "将提交无声分镜视频及另附的原件。",
-            _ => "手选素材优先，默认引用实体图。",
+            "animatic" => "将提交无声分镜视频、另附原件及实体的图片、声音和视频。",
+            _ => "手选素材与实体的图片、声音和视频一起提交。",
         };
         let title = match mode {
             "tts" if rows(&t["cues"]).is_empty() => "台词 · @名称 或 @名称·变体",
@@ -466,7 +471,7 @@ impl CreationPanel {
                     Ok(edit) => this.timeline_batch(vec![edit], cx),
                     Err(error) => this.error = Some(error),
                 }
-            }).px_2().text_size(px(16.)).accessibility_label(format!("{title} · {detail}"))
+            }).px_2().text_size(type_px(16.)).accessibility_label(format!("{title} · {detail}"))
                 .tooltip(move |_, cx| cx.new(|_| StatusHint(detail.into(), forced)).into()));
         }
         div().flex().flex_col().gap_1().flex_none().child(controls).child(edits)
@@ -535,7 +540,7 @@ impl CreationPanel {
     }
 
     pub(super) fn video_inspector(&mut self, seq: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let heading = studio::heading("属性").text_size(px(17.)).flex_none();
+        let heading = studio::heading("属性").text_size(type_px(17.)).flex_none();
         let Some(lane) = owner(seq, &self.video.track) else {
             return pane(self.palette, cx).child(heading)
                 .child(hint("添加轨道或插入片段后，在这里调整属性。", self.palette));
@@ -543,14 +548,14 @@ impl CreationPanel {
         let t = find(&lane["generations"], &self.video.track).unwrap_or(lane);
         let mut panel = pane(self.palette, cx).child(div().min_w_0().flex().flex_none().items_center().gap_2()
             .child(heading).child(studio::caption(label(&t["name"]), self.palette).flex_1().min_w_0().truncate())
-            .when(kind(t) == "aiVideo" && lane["locked"] != true, |d| d.child(self.preview_button(None, window, cx))));
+            .when(kind(t) == "aiVideo" && lane["locked"] != true, |d| d.child(self.preview_button(window, cx))));
         if kind(t) == "aiAudio" && lane["locked"] != true {
             panel = panel.child(self.action("video-audio-prepare", "创建本地编排", window, cx, Self::prepare_audio));
         }
         let clip = self.picked_block(lane).filter(|c| !ai(c)).or_else(|| clip_at(t, self.video.cursor));
         let block = clip.or_else(|| ai(t).then_some(t)).filter(|_| lane["locked"] != true);
         let front = block.filter(|c| self.form["videoEffectFocus"] == format!("fx:{}", self.prop_prefix(c)));
-        let mut props = pane_scroll(format!("video-props-{}-{}", id(t), front.map(id).unwrap_or_default()), window, cx, None).gap_2().text_size(px(15.));
+        let mut props = pane_scroll(format!("video-props-{}-{}", id(t), front.map(id).unwrap_or_default()), window, cx, None).gap_2().text_size(type_px(15.));
         if let Some(c) = front {
             props = props.child(self.clip_effects(c, audio(t), window, cx));
         }

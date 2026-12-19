@@ -344,7 +344,7 @@ impl CreationPanel {
             body = body.child(self.property_action(format!("{scope}lut-{key}"), &name, window, cx, move |this, _| {
                 this.form[&owner]["grade"]["lutId"] = key.clone();
                 this.form[&owner]["lutRevision"] = Value::Null;
-            }).w_full().justify_start().truncate().text_size(px(15.)).selected(selected).when(selected, |b| b.underline()));
+            }).w_full().justify_start().truncate().text_size(type_px(15.)).selected(selected).when(selected, |b| b.underline()));
         }
         body
     }
@@ -377,7 +377,7 @@ impl CreationPanel {
                 let state = &mut this.form[&owner];
                 if add { state[section] = defaults(section); }
                 state["open"] = json!(if open { "" } else { section });
-            }).px_2().text_size(px(15.)).selected(open));
+            }).px_2().text_size(type_px(15.)).selected(open));
         }
         let state = &mut self.form[&scope];
         if state["source"]["blend"] != clip["blend"] {
@@ -389,7 +389,7 @@ impl CreationPanel {
         for (name, title) in [("normal", "普通"), ("screen", "滤色"), ("multiply", "正片叠底")] {
             let owner = scope.clone();
             blend = blend.child(self.property_action(format!("{scope}blend-{name}"), title, window, cx,
-                move |this, _| this.form[&owner]["blend"] = json!(name)).px_1().text_size(px(15.))
+                move |this, _| this.form[&owner]["blend"] = json!(name)).px_1().text_size(type_px(15.))
                 .selected(current == name).when(current == name, |b| b.underline()));
         }
         let body = div().flex().flex_col().gap_1().flex_none().child(blend).child(tabs);

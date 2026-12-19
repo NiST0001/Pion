@@ -125,6 +125,13 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         draw(cx);
         let sky = card(0);
         let sea = card(1);
+        let audio = card(2);
+        let play = point(audio.right() - px(30.), audio.top() + px(22.));
+        click(MouseButton::Left, play, cx);
+        assert_eq!(panel.read(cx).audition.id.as_deref(), Some("music"));
+        assert_eq!(panel.read(cx).form["assetIds"], json!({"sky":true,"sea":true}));
+        click(MouseButton::Left, play, cx);
+        assert!(panel.read(cx).audition.id.is_none());
         {
             let frame = frame.borrow();
             assert!(frame.poses[0].1.lifted());
@@ -256,11 +263,49 @@ fn right_click_and_f2_edit_the_hit_card_and_keep_the_batch() {
         assert_eq!(panel.read(cx).selected_assets(), ["sky", "sea"]);
 
         choose(menu(1, cx), -4, cx);
-        type_text("水面，近景、 夕阳 ", cx);
+        let sub = cx.global::<Faces>().menu.get().unwrap();
+        click(MouseButton::Left, point(sub.center().x, sub.top() + px(24.)), cx);
+        draw(cx);
+        type_text("水面", cx);
+        draw(cx);
+        let blue = cx.global::<Faces>().buttons.borrow()[5].center();
+        click(MouseButton::Left, blue, cx);
+        assert_eq!(panel.read(cx).value(COLOR, cx), "#7DB8FF");
         draw(cx);
         let save = cx.global::<Faces>().buttons.borrow().last().unwrap().center();
         click(MouseButton::Left, save, cx);
-        finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sky","sea"],"tags":["水面","近景","夕阳"]}), json!({}), cx);
+        finish("assets.update", json!({"projectId":"p","revision":4,"ids":["sky","sea"],"tag":"水面","tagAction":"add","tagColor":"#7DB8FF"}), json!({}), cx);
+        panel.update(cx, |p, _| p.data["project"]["assets"][0]["tags"] = json!(["水面"]));
+        let rect = menu(0, cx);
+        let at = point(rect.center().x, rect.bottom() - px(146.));
+        win.update(cx, |_, window, cx| {
+            window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, ..Default::default() }), cx);
+        }).unwrap();
+        draw(cx);
+        panel.update(cx, |p, _| {
+            let state = &mut p.asset_menu.as_mut().unwrap().tags;
+            assert!(!state.open);
+            *state.since.as_mut().unwrap() -= std::time::Duration::from_millis(200);
+        });
+        draw(cx);
+        assert!(panel.read(cx).asset_menu.as_ref().unwrap().tags.open);
+        let sub = cx.global::<Faces>().menu.get().unwrap();
+        click(MouseButton::Right, point(sub.center().x, sub.top() + px(66.)), cx);
+        draw(cx);
+        assert_eq!(panel.read(cx).asset_menu.as_ref().unwrap().tags.manage.as_deref(), Some("水面"));
+        let actions = cx.global::<Faces>().menu.get().unwrap();
+        click(MouseButton::Left, point(actions.center().x, actions.top() + px(66.)), cx);
+        draw(cx);
+        assert_eq!(panel.read(cx).value(QUICK, cx), "水面");
+        type_text("海浪", cx);
+        win.update(cx, |_, window, cx| {
+            panel.read(cx).fields[COLOR].clone().update(cx, |s, cx| {
+                s.set_value("00aa88", window, cx);
+                s.focus(window, cx);
+            });
+        }).unwrap();
+        key("enter", cx);
+        finish("assets.update", json!({"projectId":"p","revision":4,"tagAction":"rename","tag":"水面","newTag":"海浪","tagColor":"#00AA88"}), json!({}), cx);
         choose(menu(0, cx), -5, cx);
         type_text("海边", cx);
         key("enter", cx);

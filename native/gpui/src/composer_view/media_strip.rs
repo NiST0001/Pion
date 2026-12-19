@@ -92,7 +92,66 @@ pub(crate) struct MediaClick {
 }
 impl gpui::EventEmitter<MediaClick> for MainView {}
 
+// Display-only resolution against this draft. Never rewrite user text or
+// open a path from the prompt. Duplicate names stay plain text.
+fn draft_targets<'a>(text: &str, media: &'a DraftMedia) -> Vec<(std::ops::Range<usize>, &'a crate::draft_media::DraftMediaItem)> {
+    let mut hits = Vec::new();
+    let mut end = 0;
+    for (i, _) in text.match_indices('@') {
+        if i < end || text[..i].ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '@')) { continue; }
+        let tail = &text[i + 1..];
+        let (len, name, quoted) = if tail.starts_with('"') {
+            let mut reader = serde_json::Deserializer::from_str(tail).into_iter::<String>();
+            let Some(Ok(path)) = reader.next() else { continue };
+            (reader.byte_offset(), path.rsplit('/').next().unwrap_or_default().to_owned(), true)
+        } else {
+            let token = tail.split(|c: char| c.is_whitespace() || "，。！？,!?@".contains(c)).next().unwrap_or_default();
+            (token.len(), token.to_owned(), false)
+        };
+        end = i + 1 + len;
+        let mut targets = media.attachments.iter().enumerate()
+            .filter(|(n, _)| quoted && name == format!("图像 {}", n + 1)).map(|(_, a)| a)
+            .chain(media.references.iter().filter(|a| if quoted { a.name == name }
+                else { a.name.split_whitespace().collect::<Vec<_>>().join("_") == name }));
+        if let Some(item) = targets.next() && targets.next().is_none() { hits.push((i..end, item)); }
+    }
+    hits
+}
+
+#[test]
+fn preview_resolves_only_current_draft_targets() {
+    use crate::draft_media::DraftMediaItem;
+    let item = |id: &str, name: &str| DraftMediaItem { id: id.into(), name: name.into() };
+    let mut media = DraftMedia { attachments: vec![item("a","x.png")], references: vec![item("b","a b.rs")] };
+    let text = r#"😀 @"图像 1" @a_b.rs，@"src/a b.rs" @"图像 2" mail@a_b.rs"#;
+    assert_eq!(draft_targets(text, &media).iter().map(|(r,a)| (&text[r.clone()], a.id.as_str())).collect::<Vec<_>>(),
+        [(r#"@"图像 1""#, "a"), ("@a_b.rs", "b"), (r#"@"src/a b.rs""#, "b")]);
+    media.references.push(item("c","a b.rs"));
+    media.attachments.clear();
+    assert!(draft_targets(text, &media).is_empty());
+}
+
 impl MainView {
+    pub(super) fn draft_links(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        use crate::controls::reference_link::{Link, overlay};
+        let view = self.composer.read(cx);
+        if view.blocked || view.editor_frozen() || view.model_search.is_some() || view.editor.media.is_empty() { return None; }
+        let (_, selection) = view.backend_media_scope()?;
+        let version = view.editor.revision.get();
+        let epoch = view.backend_media_epoch;
+        let input = &view.editor.input;
+        let links = draft_targets(&input.read(cx).value(), &view.editor.media).into_iter().map(|(range, item)| {
+            let image = self.thumbnails.get(&item.id).cloned().flatten().map(Into::into);
+            (range, Link { id: item.id.clone(), title: item.name.clone(), image })
+        }).collect();
+        let owner = cx.weak_entity();
+        overlay(input, links, move |id, window, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                this.emit_media_click(MediaClick { selection, version, action: Action::Preview(id.into()) }, epoch, window, cx);
+            });
+        })
+    }
+
     fn emit_media_click(&mut self, event: MediaClick, epoch: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.composer.update(cx, |view, cx| view.editor.revision.get() == event.version
             && view.can_select_attachment(Some(epoch), window, cx)) {

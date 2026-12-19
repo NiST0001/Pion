@@ -4,7 +4,7 @@ use crate::controls::primary_activation;
 use crate::system::file_picker::{Mode, PickerOutcome, WindowPicker, choose, chosen_path};
 use std::path::PathBuf;
 
-pub(super) enum Choose { Import, EntityImage, EntityAudio, File(&'static str), Directory(&'static str) }
+pub(super) enum Choose { Import, EntityMedia(String, String), File(&'static str), Directory(&'static str) }
 // Capture the destination before the chooser or drag yields input to the window.
 pub(super) enum AssetImport { Picking(u64, Option<String>), Selected(Vec<PathBuf>, Option<String>) }
 type Editor = (&'static str, gpui::EntityId);
@@ -31,10 +31,8 @@ impl CreationPanel {
     pub(super) fn picker_button(&self, choice: Choose, option: &Option<studio::Surface>, window: &mut Window,
         cx: &mut Context<Self>) -> style::Projected<Button> {
         let field = |key: &'static str| Some((key, self.fields[key].entity_id()));
-        let kind = match choice { Choose::EntityImage => Some("image"), Choose::EntityAudio => Some("audio"), _ => None };
-        let (id, title, mode, editor) = match choice {
-            Choose::EntityImage => ("entity-image".to_owned(), "选择图片", Mode::File, None),
-            Choose::EntityAudio => ("entity-audio".to_owned(), "选择音频文件", Mode::File, None),
+        let (id, title, mode, editor) = match &choice {
+            Choose::EntityMedia(name, _) => (format!("entity-file-{name}"), "从文件选择", Mode::File, None),
             Choose::Import => ("import-assets".to_owned(), "导入素材", Mode::Files, None),
             Choose::File(key) => (format!("choose-{key}"), "选择文件…", Mode::File, field(key)),
             Choose::Directory(key) => (format!("choose-{key}"), "选择目录…", Mode::Directory, field(key)),
@@ -44,11 +42,13 @@ impl CreationPanel {
             self.floating_action(id, title, enabled, option, window, cx)
         } else {
             style::action_on(None, id, title, enabled, self.wire.scope().epoch, self.palette, window, cx)
-                .when(editor.is_none(), |b| b.h(px(34.)).px(px(11.)).text_size(px(16.)).max_w_full())
+                .when(editor.is_none(), |b| b.h(px(34.)).px(px(11.)).text_size(type_px(16.)).max_w_full())
         };
         button.on_click(cx.listener(move |this, event, window, cx| {
             if !this.ready() || !primary_activation(event) || this.settings_composing(window, cx) { return; }
-            if let Some(kind) = kind { this.form["entityImport"] = json!(kind); }
+            if let Choose::EntityMedia(name, kind) = &choice {
+                this.form["entityImport"] = json!({"name":name,"kind":kind});
+            }
             this.pick_paths(mode, editor, window, cx);
         }))
     }
@@ -91,7 +91,9 @@ impl CreationPanel {
                 Ok(paths) => {
                     let mut args = json!({"paths":paths});
                     if let Some(key) = folder { args["folderId"] = json!(key); }
-                    if let Some(kind) = self.form["entityImport"].as_str() { args["entityKind"] = json!(kind); }
+                    if let Some(kind) = self.form["entityImport"]["kind"].as_str().filter(|s| !s.is_empty()) {
+                        args["entityKind"] = json!(kind);
+                    }
                     self.send("assets.import", args, cx);
                 }
                 Err(_) => {

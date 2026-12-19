@@ -252,7 +252,7 @@ impl CreationPanel {
             let motion = rows(&result["motion"]);
             if motion.len() > 1 { panel = panel.child(self.motion_actions(seq, motion, window, cx)); }
         }
-        panel.child(style::settings_hint("按已保存合成画面跟踪到监视器出点，未设出点取约一秒。压缩小样仅跟踪平移，快速运动、遮挡与缩放会引起偏差。应用后可在动画关键帧修改 X/Y，或撤销。", self.palette))
+        panel.child(creation_hint("按已保存合成画面跟踪到监视器出点，未设出点取约一秒。压缩小样仅跟踪平移，快速运动、遮挡与缩放会引起偏差。应用后可在动画关键帧修改 X/Y，或撤销。", self.palette))
     }
 }
 

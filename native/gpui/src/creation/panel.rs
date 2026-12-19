@@ -11,12 +11,13 @@ impl CreationPanel {
             people: vec![], selected: String::new(), form: json!({}), fields: BTreeMap::new(), bodies: BTreeMap::new(),
             error: None, notice: None, refresh: false, opening: None,
             #[cfg(feature = "creation")] mention: None,
-            #[cfg(feature = "creation")] picker: Default::default(),
+            #[cfg(feature = "creation")] picker: style::PanelPicker::default().with_text_size(type_px(18.)),
             #[cfg(feature = "creation")] import: None,
             #[cfg(feature = "creation")] asset_menu: None,
             #[cfg(feature = "creation")] asset_grid: Default::default(),
             #[cfg(feature = "creation")] video: Default::default(),
             #[cfg(feature = "creation")] board: Default::default(),
+            #[cfg(feature = "creation")] audition: Default::default(),
             #[cfg(feature = "creation")] image_desk: Default::default(),
             #[cfg(feature = "creation")] image_editor: None,
         }
@@ -33,7 +34,7 @@ impl CreationPanel {
         if self.enabled == enabled { return; }
         self.enabled = enabled;
         #[cfg(feature = "creation")]
-        if !enabled { self.mention = None; self.picker.retire(); self.video.stop(); self.board.cancel(); self.image_desk.cancel(); }
+        if !enabled { self.mention = None; self.picker.retire(); self.audition.stop(); self.video.stop(); self.board.cancel(); self.image_desk.cancel(); }
         #[cfg(feature = "creation")]
         if enabled && !self.wire.busy() { self.resume_properties(cx); }
         cx.notify();
@@ -109,7 +110,10 @@ impl CreationPanel {
     }
     fn resume(&mut self, cx: &mut Context<Self>) {
         if !self.wire.busy() {
-            #[cfg(feature = "creation")] self.resume_properties(cx);
+            #[cfg(feature = "creation")] {
+                self.video.pending_drop = None;
+                self.resume_properties(cx);
+            }
             if self.refresh { self.refresh(cx); }
         }
         cx.notify();
@@ -288,7 +292,7 @@ impl CreationPanel {
 
     fn settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let mut body = style::settings_page(p);
+        let mut body = style::settings_page(p).text_size(type_px(18.));
         if self.settings.is_null() {
             return body.child(self.action("creation-read-settings", "读取创作设置", window, cx, Self::refresh));
         }
@@ -329,7 +333,7 @@ impl CreationPanel {
         }
         let p = self.palette;
         let mut body = div().w_full().min_w_0().flex().flex_col().gap_4().px(px(24.)).py(px(20.))
-            .text_size(px(18.)).text_color(rgb(p.colors().text));
+            .text_size(type_px(18.)).text_color(rgb(p.colors().text));
         let project = &self.data["project"];
         let has_project = self.has_project();
         let studio = has_project && matches!(self.page, Images | Video | Nodes);
@@ -363,7 +367,7 @@ impl CreationPanel {
                 let action = match label(&edit["action"]) { "undo" => "撤销", "redo" => "重做", _ => "编辑" };
                 version.push_str(&format!(" · {action} · {origin}"));
             }
-            tools = tools.child(if studio { studio::caption(&version, p) } else { style::settings_hint(&version, p) });
+            tools = tools.child(if studio { studio::caption(&version, p) } else { creation_hint(&version, p) });
         }
         tools = tools.child(self.action("creation-refresh", "刷新", window, cx, |this, cx| {
             if this.page == Images { this.form["catalogRead"] = Value::Null; }
@@ -379,7 +383,7 @@ impl CreationPanel {
             body = body.max_w(px(home::HOME_WIDTH + 48.)).self_center();
         }
         if studio {
-            body = body.px(px(18.)).py(px(12.)).gap_3().text_size(px(16.))
+            body = body.px(px(18.)).py(px(12.)).gap_3().text_size(type_px(16.))
                 .when(matches!(self.page, Video | Nodes) && !inbox, |d| d.px_3().py_2().gap_2());
         }
         if has_project {
@@ -409,16 +413,18 @@ impl CreationPanel {
 impl Render for CreationPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "creation")]
+        self.audition_frame(window, cx);
+        #[cfg(feature = "creation")]
         let body = if self.page != CreationPage::Settings && self.available() { self.workspace_page(window, cx) }
             else { self.settings_page(window, cx) };
         #[cfg(not(feature = "creation"))]
         let body = self.settings_page(window, cx);
-        let mut root = div().size_full().min_h_0().flex().flex_col().text_color(rgb(self.palette.colors().text));
+        let mut root = div().size_full().min_h_0().flex().flex_col().text_size(type_px(18.)).text_color(rgb(self.palette.colors().text));
         #[cfg(feature = "creation")]
         if self.available() { root = root.children(self.activity_bar(window, cx)); }
         let message = self.error.as_ref().or(self.notice.as_ref());
         #[cfg(feature = "creation")]
-        let message = message.filter(|_| !self.managing_projects());
+        let message = self.audition.error.as_ref().or(message).filter(|_| !self.managing_projects());
         if let Some(message) = message { root = root.child(div().px_5().py_2().child(message.clone())); }
         if let Some(missing) = self.data["missingMedia"].as_str() {
             root = root.child(div().id("creation-missing-media").max_h(px(72.)).smooth_y(window, cx, None).px_5().child(missing.to_owned()));

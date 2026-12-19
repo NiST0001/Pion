@@ -128,7 +128,7 @@ impl CreationPanel {
                 text.push_str(if open { " ▴" } else { " ▾" });
                 let chip = self.action_on(layer, format!("node-option-{key}"), &text, window, cx, move |this, _| {
                     this.form["nodeOption"] = if open { Value::Null } else { json!(field) };
-                }).h(px(28.)).px_2().text_size(px(14.));
+                }).h(px(28.)).px(px(6.)).text_size(type_px(14.));
                 chips = chips.child(studio::active(chip, open || !current.is_null(), self.palette, window, cx));
                 if !open { continue; }
             } else { line = line.child(spec["labels"][key].as_str().unwrap_or_else(|| option_name(key)).to_owned()); }
@@ -156,7 +156,7 @@ impl CreationPanel {
                     if video { this.track_edit(cx, |t| { apply(t); Ok(()) }); }
                     else if node { this.node_settings(cx, apply); }
                     else { apply(&mut this.form["image"][service]); }
-                }).px_2().text_size(px(15.)).when(node, |b| b.h(px(28.)));
+                }).px_2().text_size(type_px(15.)).when(node, |b| b.h(px(28.)));
                 line = line.child(studio::active(button, active, self.palette, window, cx));
             }
             if node { details = Some((index, line)); }

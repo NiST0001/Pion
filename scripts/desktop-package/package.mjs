@@ -14,7 +14,7 @@ import { desktopPaths } from './launch.mjs'
 const project = resolve(import.meta.dirname, '../..')
 const json = file => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
 const usage = `node scripts/desktop-package/package.mjs --runtime TARGET_ROOT --output NEW_DIR
-  [--binary GPUI_RELEASE] [--main out/main] [--modules node_modules] [--installer]
+  [--binary GPUI_RELEASE] [--main out/main] [--modules node_modules] [--lite LITE_PION_DIR] [--edition lite|creation] [--installer]
 默认复用 npm run build 的 release/pion-native-dev[.exe] 和 out/main。
 目标取 TARGET_ROOT/metadata/node-probe.json。默认只装配；--installer 在目标系统调用 ISCC.exe 或 hdiutil。`
 
@@ -143,7 +143,7 @@ async function desktopIcon(runtime, source, windows) {
   return chunk('icns', Buffer.concat(variants))
 }
 
-function windowsPackage(output, root, version, arch, icon) {
+function windowsPackage(output, root, version, arch, icon, lite) {
   const architecture = arch === 'arm64' ? 'arm64' : 'x64compatible'
   const name = `Oneiron-${version}-windows-${arch}-setup`
   writeFileSync(join(root, 'pion.cmd'), '@echo off\r\n"%~dp0node\\node.exe" "%~dp0scripts\\desktop-package\\launch.mjs" %*\r\n')
@@ -153,6 +153,35 @@ shell.CurrentDirectory = WScript.ScriptFullName.slice(0, WScript.ScriptFullName.
 shell.Run('".\\node\\node.exe" ".\\scripts\\desktop-package\\launch.mjs"', 0, false);
 `)
   writeFileSync(join(root, 'Oneiron.ico'), icon)
+  // Both builds share Node, npm dependencies and launchers.
+  // Select the GPUI executable and its matching Vite graph together.
+  const shared = String.raw`Source: "pion\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs`
+  const assets = join(root, 'runtime-assets/stage2')
+  const bots = existsSync(join(assets, 'postgres'))
+  const memory = existsSync(join(assets, 'hindsight-facts-v1-dev4'))
+  const tasks = []
+  const excludes = []
+  if (lite) {
+    tasks.push('Name: "creation"; Description: "创作工作台 (Creation Workspace)"; Flags: unchecked')
+    excludes.push('\\bin', '\\service')
+  }
+  if (bots) {
+    const label = memory ? '智能体运行环境（心智和普通模式）' : '智能体运行环境（仅心智模式）'
+    tasks.push(`Name: "bots"; Description: "${label} (Agent Runtime)"; Flags: unchecked`)
+    excludes.push('\\runtime-assets')
+  }
+  const files = [
+    ...(tasks.length ? ['[Tasks]', ...tasks, ''] : []),
+    '[Files]',
+    excludes.length ? `${shared}; Excludes: "${excludes.join(',')}"` : shared
+  ]
+  if (bots) files.push(String.raw`Source: "pion\runtime-assets\*"; DestDir: "{app}\runtime-assets"; Tasks: bots; Flags: ignoreversion recursesubdirs createallsubdirs`)
+  if (lite) files.push(String.raw`Source: "pion\service\node_modules\*"; DestDir: "{app}\service\node_modules"; Flags: ignoreversion recursesubdirs createallsubdirs
+${['lite', 'pion'].map(dir => {
+    const when = dir === 'lite' ? 'not creation' : 'creation'
+    return String.raw`Source: "${dir}\bin\pion-native.exe"; DestDir: "{app}\bin"; Tasks: ${when}; Flags: ignoreversion
+Source: "${dir}\service\*.mjs"; DestDir: "{app}\service"; Tasks: ${when}; Flags: ignoreversion`
+  }).join('\n')}`)
   const iss = String.raw`[Setup]
 AppId=dev.pion.native
 AppName=Oneiron
@@ -169,17 +198,16 @@ OutputBaseFilename=${name}
 SetupIconFile=pion\Oneiron.ico
 UninstallDisplayIcon={app}\Oneiron.ico
 
-[Files]
-Source: "pion\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+${files.join('\n')}
 
 [Icons]
 Name: "{userprograms}\Oneiron"; Filename: "{sys}\wscript.exe"; Parameters: "//nologo //E:JScript ""{app}\pion.js"""; WorkingDir: "{app}"; AppUserModelID: "dev.pion.native"; IconFilename: "{app}\Oneiron.ico"
 `
-  writeFileSync(join(output, 'Oneiron.iss'), iss.replaceAll('\n', '\r\n'))
+  writeFileSync(join(output, 'Oneiron.iss'), (tasks.length ? '\uFEFF' + iss : iss).replaceAll('\n', '\r\n'))
   return { tool: 'ISCC.exe', args: ['Oneiron.iss'], file: `${name}.exe` }
 }
 
-function macPackage(output, root, version, arch, icon) {
+function macPackage(root, version, arch, icon, edition) {
   const contents = resolve(root, '../..')
   const bundleVersion = version.split(/[+-]/)[0]
   writeFileSync(join(contents, 'Resources/Oneiron.icns'), icon)
@@ -205,11 +233,15 @@ app="$(/usr/bin/dirname "$0")/../Resources/pion"
 case "$1" in -psn_*) shift ;; esac
 exec "$app/node/bin/node" "$app/scripts/desktop-package/launch.mjs" "$@"
 `, { mode: 0o755 })
-  const file = `Oneiron-${version}-macos-${arch}.dmg`
+  return macInstaller(version, arch, edition)
+}
+
+function macInstaller(version, arch, edition) {
+  const file = `Oneiron-${version}${edition ? '-' + edition : ''}-macos-${arch}.dmg`
   return { tool: '/usr/bin/hdiutil', args: ['create', '-volname', 'Oneiron', '-srcfolder', 'image', '-format', 'UDZO', file], file }
 }
 
-export async function stageDesktop({ binary, runtime, output, main, modules }, source = project) {
+export async function stageDesktop({ binary, runtime, output, main, modules, lite, edition }, source = project) {
   const node = validateNodePtyIdentity(json(join(runtime, 'metadata/node-probe.json')))
   if (!['win32', 'darwin'].includes(node.platform) || !nativeNodeSupportsSdk(node.version)) {
     throw new Error('需要 Windows 或 macOS 的 Node ≥ 22.19')
@@ -246,26 +278,49 @@ export async function stageDesktop({ binary, runtime, output, main, modules }, s
   const rust = join(runtime, 'metadata/rust-licenses.txt')
   if (existsSync(rust)) copy(rust, join(root, 'native/licenses/target-rust.txt'))
   writeFileSync(join(root, 'native/licenses/target-node.json'), JSON.stringify({ node, packages }, null, 2) + '\n')
-  copyBotAssets(runtime, root, node)
+  if (!edition) copyBotAssets(runtime, root, node)
   const icon = await desktopIcon(runtime, source, windows)
-  const installer = (windows ? windowsPackage : macPackage)(output, root, app.version, node.arch, icon)
+  if (windows && lite) {
+    const base = desktopPaths(lite, node.platform)
+    const dest = desktopPaths(join(output, 'lite'), node.platform)
+    verifyBinaryTarget(readFileSync(base.executable), node)
+    copy(base.executable, dest.executable, true)
+    await copyService(base.service, dest.service)
+  }
+  const installer = windows ? windowsPackage(output, root, app.version, node.arch, icon, lite)
+    : macPackage(root, app.version, node.arch, icon, edition)
   return { root, platform: node.platform, arch: node.arch, version: app.version, installer, release: 'blocked' }
+}
+
+// Emit the smaller image before adding the prepared runtime to the same app.
+export function* desktopInstallers({ root, version, platform, arch, installer }, runtime, edition) {
+  yield installer
+  if (platform !== 'darwin' || !edition) return
+  const assets = botRuntimeAssets(runtime, platform)
+  if (!existsSync(assets.initdb) || !existsSync(assets.python) || !existsSync(assets.entry)) return
+  copyBotAssets(runtime, root, { platform, arch })
+  yield macInstaller(version, arch, edition === 'lite' ? 'agent' : 'full')
 }
 
 export async function runDesktopPackage(args, source = project) {
   const path = { type: 'string' }
-  const { values } = parseArgs({ args, options: { binary: path, runtime: path, output: path, main: path, modules: path,
-    installer: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } })
+  const { values } = parseArgs({ args, options: { binary: path, runtime: path, output: path, main: path, modules: path, lite: path,
+    edition: { type: 'string' }, installer: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } })
   if (values.help) return console.log(usage)
   if (!values.runtime || !values.output) throw new Error(usage)
-  const options = Object.fromEntries(Object.entries(values).filter(([, value]) => typeof value === 'string').map(([key, value]) => [key, resolve(value)]))
-  const { root, platform, installer } = await stageDesktop(options, source)
+  const { edition, installer: build, ...paths } = values
+  const options = Object.fromEntries(Object.entries(paths).map(([key, value]) => [key, resolve(value)]))
+  if (edition !== undefined && !['lite', 'creation'].includes(edition)) throw new Error(usage)
+  const staged = await stageDesktop({ ...options, edition }, source)
+  const { root, platform } = staged
   console.log(`本机装配：${root}`)
-  if (values.installer) {
+  if (build) {
     if (process.platform !== platform) throw new Error('生成安装介质需在目标系统执行')
     if (platform === 'darwin') symlinkSync('/Applications', join(options.output, 'image/Applications'))
-    execFileSync(installer.tool, installer.args, { cwd: options.output, stdio: 'inherit' })
-    console.log(`本机安装介质：${join(options.output, installer.file)}`)
+    for (const { tool, args, file } of desktopInstallers(staged, options.runtime, edition)) {
+      execFileSync(tool, args, { cwd: options.output, stdio: 'inherit' })
+      console.log(`本机安装介质：${join(options.output, file)}`)
+    }
   }
 }
 

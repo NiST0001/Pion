@@ -267,15 +267,17 @@ impl Playback {
             self.stop();
             return;
         }
-        let Some(source) = source else {
+        // A job update may advance the project revision mid-play. The running decoder
+        // owns its recipe; only a new visit (seek, loop, replay) needs a current source.
+        if source.is_none() && !(self.playing() && self.active.is_some() && self.started) {
             if self.started { self.stop(); }
             return;
-        };
+        }
         let requested = self.target;
         self.collect(seq, cursor, error);
         if let Some(target) = self.target {
             // A loop returning to an earlier in-point needs that frame's recipe on the next paint.
-            if self.active.is_none() && self.target == requested {
+            if self.active.is_none() && self.target == requested && let Some(source) = source {
                 match Movie::deserialize(source) {
                     Ok(movie) => self.launch(Source::Movie(movie), target, fps(seq), cx),
                     Err(e) => {
@@ -330,7 +332,11 @@ fn resolve_helper(tool: &str, env: impl Fn(&str) -> Option<std::ffi::OsString>,
     installed: impl Fn(&std::path::Path) -> bool) -> Result<PathBuf, String> {
     let key = format!("PION_CREATION_{}", tool.to_ascii_uppercase());
     if let Some(value) = env(&key).filter(|v| !v.is_empty()) { return Ok(value.into()); }
-    if cfg!(target_os = "linux") { return Ok(PathBuf::from("/usr/bin").join(tool)); }
+    #[cfg(target_os = "linux")]
+    {
+        let file = PathBuf::from("/usr/bin").join(tool);
+        if installed(&file) { return Ok(file); }
+    }
     let path = env("PATH").unwrap_or_default();
     let dirs = std::env::split_paths(&path).filter(|dir| !dir.as_os_str().is_empty());
     #[cfg(target_os = "macos")]

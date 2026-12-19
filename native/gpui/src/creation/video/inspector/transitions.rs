@@ -101,7 +101,7 @@ impl CreationPanel {
                 this.form[&owner]["draft"] = json!({"kind":"dissolve", "duration":frames});
             }
             this.form[&owner]["open"] = json!(!open);
-        }).selected(open).px_2().h(px(32.)).text_size(px(15.));
+        }).selected(open).px_2().h(px(32.)).text_size(type_px(15.));
         let body = div().flex().flex_col().gap_1().flex_none().child(style::actions().child(toggle));
         if !open { return body; }
 
@@ -111,7 +111,7 @@ impl CreationPanel {
             let selected = kind(&draft) == mode;
             choices = choices.child(self.property_action(format!("{scope}{mode}"), title, window, cx,
                 move |this, _| this.form[&owner]["draft"]["kind"] = json!(mode))
-                .px_2().text_size(px(15.)).selected(selected).when(selected, |b| b.underline()));
+                .px_2().text_size(type_px(15.)).selected(selected).when(selected, |b| b.underline()));
         }
         let owner = scope.clone();
         let field = self.live_field(&scope, "转场时长（帧）", &draft["duration"].to_string(), window, cx);

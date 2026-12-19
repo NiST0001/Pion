@@ -3,6 +3,7 @@ import { NativeTextTransport, needsTextDownload } from './native/conversation/te
 import { APP_VERSION } from '../shared/app-metadata'
 import { RELEASE_NOTES } from '../shared/release-notes'
 import { createNativePreferencesDomain } from './native/business/preferences'
+import { ExternalTools } from './native/business/external-tools'
 import { NATIVE_TEXT_METHODS, type NativeTextMethod } from '../shared/desktop-protocol/native-text-transport'
 import type { NativeDraftKey } from '../shared/desktop-protocol/native-drafts'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -520,6 +521,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   }
   const sdkMetadataVersion = 'unknown'
   const preferencesDomain = createNativePreferencesDomain({ display: nativeDisplay, readOnly,
+        ...(!readOnly && { tools: new ExternalTools(userData) }),
         migration: readOnly ? undefined : process.env.PION_NATIVE_PROFILE_MIGRATION,
         setTheme: (themeId, guard) => nativeTheme.set(themeId, guard),
         readSessionName: async context => commandSource.sessionName?.('', context),

@@ -26,7 +26,7 @@ fn effective_text<'a>(entity: &'a Value, variant: Option<&'a Value>, key: &str) 
     variant.and_then(|v| v[key].as_str()).unwrap_or_else(|| label(&entity[key]))
 }
 
-fn featured_image<'a>(assets: &'a Value, base: &Value, look: &Value) -> Option<&'a Value> {
+pub(super) fn featured_image<'a>(assets: &'a Value, base: &Value, look: &Value) -> Option<&'a Value> {
     let cover = look.get("coverId").unwrap_or(&base["coverId"]);
     let refs = rows(look.get("assetIds").unwrap_or(&base["assetIds"]));
     std::iter::once(cover).chain(refs).find_map(|id| {
@@ -64,7 +64,7 @@ fn edit_reference(form: &mut Value, id: &Value, add: bool) {
 }
 
 impl CreationPanel {
-    pub(super) fn look_summary(&self, entity: &Value, variant: Option<&Value>, title: &str) -> Div {
+    pub(super) fn look_summary(&self, entity: &Value, variant: Option<&Value>, title: &str, cx: &Context<Self>) -> Div {
         let text = |key| effective_text(entity, variant, key);
         let mut info = div().flex_1().min_w(px(160.)).flex().flex_col().gap_1().child(title.to_owned());
         let description = text("description");
@@ -84,7 +84,8 @@ impl CreationPanel {
             row = row.child(self.thumb(label(&asset["thumbnail"]), 108., 92.));
             format!("{} · {}", label(&asset["name"]), label(&asset["path"]))
         } else { format!("素材缺失 · {cover}") };
-        row.child(info.child(style::settings_hint(&format!("主参考图：{image}"), self.palette)))
+        let link = links::look_link(&self.data["project"], entity, variant);
+        div().child(self.linked(row.id(format!("summary-{title}")).child(info.child(creation_hint(&format!("主参考图：{image}"), self.palette))), link, cx))
     }
 
     pub(super) fn entities_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -141,7 +142,7 @@ impl CreationPanel {
         }
         if matches.is_empty() {
             let empty = if keyword.is_empty() { "此分类暂无实体。" } else { "没有匹配的实体。" };
-            return page.child(style::settings_hint(empty, self.palette));
+            return page.child(creation_hint(empty, self.palette));
         }
         page.child(self.entity_grid(matches, None, cx))
     }
@@ -173,7 +174,9 @@ impl CreationPanel {
                         let entity = &project["entities"][indices[i]];
                         let count = rows(&entity["variants"]).len();
                         let ty = entity_type(project, &entity["typeId"]).map_or("", |t| label(&t["name"]));
-                        let detail = if count == 0 { ty.to_owned() } else { format!("{ty} · {count} 个变体") };
+                        let mut detail = if count == 0 { ty.to_owned() } else { format!("{ty} · {count} 个变体") };
+                        let links = rows(&entity["links"]).len();
+                        if links > 0 { detail.push_str(&format!(" · ↗ {links} 个目录")); }
                         let path = featured_image(&project["assets"], entity, entity)
                             .map_or("", |a| label(&a["thumbnail"]));
                         (entity, path, detail)
@@ -185,17 +188,23 @@ impl CreationPanel {
                     let key = ElementId::from(format!("entity-tile-{field:?}-{id}"));
                     let w = (grid.bounds(i).size.width.as_f32() - 20.).max(1.);
                     let h = (w - 56.).max(1.);
-                    let cover = if path.is_empty() {
+                    let audio = field.is_some() && item["kind"] == "audio";
+                    let cover = if audio {
+                        let peaks = rows(&item["waveform"]);
+                        div().w(px(w)).h(px(h)).flex().flex_col().items_center().justify_center().pb_8()
+                            .when(peaks.is_empty(), |d| d.child("♫"))
+                            .when(!peaks.is_empty(), |d| d.child(assets::waveform(peaks, p.selection_ink(), (h - 36.).max(1.))))
+                    } else if path.is_empty() {
                         div().w(px(w)).h(px(h)).flex().items_center().justify_center().text_size(px(32.))
                             .text_color(rgb(p.selection_ink())).child(name.chars().take(1).collect::<String>())
                     } else { view.thumb(path, w, h) };
                     let card = style::selection_card(Button::new(key.clone()).disabled(!enabled).accessibility_label(format!("{title}，{detail}，{id}"))
                         .when(enabled, |b| b.cursor_pointer()).focus_visible(|s| s.underline()), false, p)
                         .p(px(10.)).text_left().child(cover)
-                        .child(div().w_full().truncate().text_size(px(18.)).text_color(rgb(p.colors().text)).child(title))
-                        .child(div().w_full().truncate().text_size(px(15.)).text_color(rgb(p.colors().muted)).child(detail));
+                        .child(div().w_full().truncate().text_size(type_px(18.)).text_color(rgb(p.colors().text)).child(title))
+                        .child(div().w_full().truncate().text_size(type_px(15.)).text_color(rgb(p.colors().muted)).child(detail));
                     let card = if field.is_some() { view.asset_source(card, item, cx) } else { card };
-                    style::selection_feedback(card, key, view.wire.scope().epoch, enabled, 15., p, window, cx)
+                    let card = style::selection_feedback(card, key, view.wire.scope().epoch, enabled, 15., p, window, cx)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.ready() { return; }
                             match field.as_deref() {
@@ -208,7 +217,11 @@ impl CreationPanel {
                             }
                             cx.stop_propagation();
                             cx.notify();
-                        })).with_images().into_any_element()
+                        })).with_images();
+                    if !audio { return card.into_any_element(); }
+                    div().relative().size_full().child(card)
+                        .child(div().absolute().bottom(px(66.)).right_3().occlude()
+                            .child(view.audition_button(item, "candidate", window, cx))).into_any_element()
                 }).collect()
             }).unwrap_or_default()
         }))
@@ -272,38 +285,57 @@ impl CreationPanel {
 
     fn entity_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let entity = self.form["entity"].clone();
-        let mut actions = style::actions().child(self.entity_back(window, cx));
+        let p = self.palette;
+        let page = div().w_full().max_w(px(1100.)).min_w_0().self_center().flex().flex_col().gap_4();
+        let back = self.entity_back(window, cx);
         let Some(ty) = entity_type(&self.data["project"], &entity["typeId"]) else {
-            let mut choices = style::actions();
+            let mut choices = style::actions().gap_3();
             for item in rows(&self.data["project"]["types"]) {
                 let id = item["id"].clone();
-                choices = choices.child(self.action(format!("entity-choose-{id}"), label(&item["name"]), window, cx,
-                    move |this, _| this.form["entity"]["typeId"] = id.clone()));
+                let name = label(&item["name"]);
+                let fields = rows(&item["fields"]);
+                let sample = fields.iter().take(3).map(|f| label(&f["name"])).collect::<Vec<_>>().join(" · ");
+                let key = ElementId::from(format!("entity-choose-{id}"));
+                let card = style::selection_card(Button::new(key.clone()).disabled(!self.ready())
+                    .accessibility_label(format!("{name}，{sample}")).cursor_pointer().focus_visible(|s| s.underline()), false, p)
+                    .min_w_0().max_w_full().flex_basis(px(230.)).flex_grow(1.).h(px(116.)).p_4().gap_3().text_left()
+                    .child(div().w_full().flex().items_center().justify_between()
+                        .child(studio::heading(name).text_size(type_px(22.)).truncate())
+                        .child(div().text_color(rgb(p.selection_ink())).child("›")))
+                    .child(studio::caption(&sample, p).w_full().truncate());
+                choices = choices.child(style::selection_feedback(card, key, self.wire.scope().epoch, self.ready(), 16., p, window, cx)
+                    .on_click(cx.listener(move |this, event, _, cx| {
+                        if this.ready() && crate::controls::primary_activation(event) {
+                            this.form["entity"]["typeId"] = id.clone();
+                            cx.notify();
+                        }
+                    })));
             }
-            return style::settings_card("选择实体类型", "", self.palette, cx).child(choices).child(actions);
+            return page.child(style::settings_header("选择实体类型", "", p).child(back)).child(choices);
         };
         let fields = rows(&ty["fields"]).to_vec();
-        let title = rows(&self.data["project"]["entities"]).iter().position(|e| e["id"] == entity["id"])
-            .map_or_else(|| label(&ty["name"]).to_owned(), |i| format!("{} · #{}", label(&ty["name"]), i + 1));
-        let mut page = style::settings_card(&title, "", self.palette, cx);
-        actions = actions.child(self.action("entity-save", "保存实体和变体", window, cx, |this, cx| {
+        let title = format!("{}{}", if entity["id"].is_string() { "编辑" } else { "新建" }, label(&ty["name"]));
+        let save = self.action("entity-save", "保存实体", window, cx, |this, cx| {
             match this.entity_payload(cx) {
                 Ok(entity) => this.send("entities.save", json!({"entity":entity}), cx),
                 Err(error) => this.error = Some(error),
             }
-        }));
+        });
+        let header = style::settings_header(&title, "", p)
+            .child(style::actions().child(back).child(studio::primary(save, p)));
         let variant = self.form["variant"].as_u64().map(|v| v as usize);
-        let mut tabs = style::actions().child(self.action("entity-base", "基础设定", window, cx,
-            |this, _| this.switch_look(Value::Null)).selected(variant.is_none()).when(variant.is_none(), |b| b.underline()));
+        let base = self.action("entity-base", "基础设定", window, cx, |this, _| this.switch_look(Value::Null));
+        let mut tabs = style::actions().child(studio::active(base, variant.is_none(), p, window, cx));
         for (i, v) in rows(&entity["variants"]).iter().enumerate() {
             let id = label(&v["id"]);
             let key = format!("{id}:name");
             let name = self.fields.get(&key).map(|_| self.value(&key, cx)).unwrap_or_else(|| label(&v["name"]).to_owned());
             let title = if name.is_empty() { format!("变体 {}", i + 1) } else { format!("{} · {name}", i + 1) };
-            tabs = tabs.child(self.action(format!("variant-{id}"), &title, window, cx,
-                move |this, _| this.switch_look(json!(i))).selected(variant == Some(i)).when(variant == Some(i), |b| b.underline()));
+            let tab = self.action(format!("variant-{id}"), &title, window, cx,
+                move |this, _| this.switch_look(json!(i))).max_w(px(220.)).truncate();
+            tabs = tabs.child(studio::active(tab, variant == Some(i), p, window, cx));
         }
-        tabs = tabs.child(self.action("variant-new", "添加变体", window, cx, |this, _| {
+        tabs = tabs.child(self.action("variant-new", "＋ 添加变体", window, cx, |this, _| {
             let Some(id) = new_local_id() else { this.error = Some("生成变体编号失败".into()); return; };
             let variants = this.form["entity"]["variants"].as_array_mut().unwrap();
             let i = variants.len();
@@ -324,10 +356,12 @@ impl CreationPanel {
                 let role = if look.get("coverId").unwrap_or(&entity["coverId"]) == &asset["id"] {
                     "主参考图"
                 } else { "参考图预览" };
-                self.image_preview(asset, self.original_path(asset).as_deref(), role, Some(368.))
+                div().child(self.linked(self.image_preview(asset, self.original_path(asset).as_deref(), role, Some(292.)).id("entity-cover-preview"), links::asset_link(asset), cx))
             }
-            None => studio::media_well().h(px(368.)).gap_3().child(studio::media_mark(false, self.palette))
-                .child("拖入参考图，或从素材库选择"),
+            None => div().w_full().h(px(232.)).flex().flex_col().items_center().justify_center().gap_3()
+                .child(studio::pixel_mark(false, p, 4))
+                .child(studio::heading("主参考图"))
+                .child(studio::caption("拖入图片，或在下方添加参考素材", p)),
         };
         let preview = self.asset_receiver(preview, cx, |this, ids, _, _, cx| {
             for id in ids {
@@ -337,20 +371,41 @@ impl CreationPanel {
             }
             cx.notify();
         });
-        let details = div().flex().flex_col().gap_3().min_w_0().flex_basis(px(300.)).flex_grow(1.)
+        let details = style::settings_surface(p, cx).gap_4().flex_basis(px(350.)).flex_grow(3.)
             .child(self.entity_live_input(&format!("{key}:name"), name_title, label(&look["name"]), false, window, cx))
             .child(self.entity_live_input(&format!("{key}:description"), "描述", label(&look["description"]), true, window, cx))
-            .child(style::actions().child(self.path_button(Choose::EntityImage, window, cx))
-                .child(self.path_button(Choose::EntityAudio, window, cx)))
-            .when(variant.is_some(), |d| d.child(style::settings_hint("留空的变体字段沿用基础设定。", self.palette)));
-        page = page.child(actions).child(tabs).child(div().w_full().flex().flex_wrap().gap_4()
-            .child(div().min_w_0().flex_basis(px(440.)).flex_grow(2.).child(preview))
-            .child(details));
-        page = page.child(self.entity_media(look, "", "", window, cx));
+            .when(variant.is_some(), |d| d.child(creation_hint("留空的变体字段沿用基础设定。", self.palette)));
+        let summary = div().w_full().flex().flex_wrap().gap_4()
+            .child(style::settings_surface(p, cx).p_3().justify_center().flex_basis(px(320.)).flex_grow(2.).child(preview))
+            .child(details);
+        let links = rows(&entity["links"]);
+        let mut destinations = style::actions();
+        for (id, name) in assets::folder_titles(&self.data) {
+            if id.starts_with("folder:") { continue; }
+            let target = json!(id);
+            let active = links.contains(&target);
+            let title = if active { format!("✓ {name}") } else { name };
+            let button = self.action(format!("entity-link-{id}"), &title, window, cx, move |this, _| {
+                images::toggle(&mut this.form["entity"]["links"], &target);
+            }).max_w_full().truncate();
+            destinations = destinations.child(studio::active(button, active, p, window, cx));
+        }
+        let link_title = format!("链接到目录 · {}", links.len());
+        let mut page = page.child(header)
+            .child(self.section("entity-links", &link_title, true, destinations, window, cx))
+            .child(tabs).child(summary)
+            .child(style::settings_surface(p, cx).child(self.entity_media(look, "", "", window, cx)));
         if !fields.is_empty() {
-            let mut traits = div().flex().flex_col().gap_3();
-            for field in &fields { traits = traits.child(self.entity_property(look, field, window, cx)); }
-            page = page.child(self.section("entity-fields", "自定义属性", true, traits, window, cx));
+            let mut traits = div().w_full().flex().flex_wrap().gap_4();
+            for field in &fields {
+                let wide = matches!(label(&field["kind"]), "longText" | "image" | "audio" | "video");
+                traits = traits.child(self.entity_property(look, field, window, cx).min_w_0()
+                    .when(wide, |d| d.w_full())
+                    .when(!wide, |d| d.flex_basis(px(270.)).flex_grow(1.)));
+            }
+            let title = format!("自定义属性 · {}", fields.len());
+            page = page.child(style::settings_surface(p, cx)
+                .child(self.section("entity-fields", &title, true, traits, window, cx)));
         }
         if let Some(id) = entity["id"].as_str() {
             let manage = div().flex().flex_col().gap_2().child(self.transfer_row(json!({"entityIds":[id]}), window, cx))
@@ -364,15 +419,18 @@ impl CreationPanel {
 
     pub(super) fn accept_entity_import(&mut self, project: &Value) {
         // A single-file import appends its original to the project asset list.
-        if self.form["entity"].is_object() && self.form["entityImport"].is_string()
+        let target = self.form["entityImport"].take();
+        if self.form["entity"].is_object() && let Some(name) = target["name"].as_str()
             && let Some(asset) = rows(&project["assets"]).last()
         {
-            edit_reference(&mut self.form, &asset["id"], true);
-            self.form["entityImport"] = Value::Null;
+            if name.is_empty() { edit_reference(&mut self.form, &asset["id"], true); }
+            else { current_look(&mut self.form)["values"][name] = asset["id"].clone(); }
+            self.form["media"] = Value::Null;
         }
     }
 
     fn switch_look(&mut self, variant: Value) {
+        self.audition.stop();
         self.form["variant"] = variant;
         self.form["media"] = Value::Null;
     }
@@ -415,13 +473,20 @@ impl CreationPanel {
     fn entity_media(&mut self, look: &Value, name: &str, kind: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let multi = kind.is_empty();
         let open = self.form["media"] == name;
-        let title = if multi { "参考素材".into() } else { format!("{name} · {}", kind_name(kind)) };
+        let count = rows(look.get("assetIds").unwrap_or(&self.form["entity"]["assetIds"])).len();
+        let title = if multi { format!("参考素材 · {count}") } else { format!("{name} · {}", kind_name(kind)) };
         let target = name.to_owned();
-        let mut body = div().flex().flex_col().gap_2().child(style::actions().child(title).child(self.action(
-            format!("media-select-{name}"), if open { "收起" } else { "从素材库选择" }, window, cx, move |this, _| {
+        let library = self.action(format!("media-select-{name}"), if open { "收起素材库" } else { "从素材库选择" },
+            window, cx, move |this, _| {
+                this.audition.stop();
                 this.form["media"] = if open { Value::Null } else { json!(target) };
                 this.fields.remove("entity-media-search");
-            })));
+            }).h(px(34.)).px(px(11.)).text_size(type_px(16.));
+        let sources = style::actions()
+            .child(studio::active(library, open, self.palette, window, cx))
+            .child(self.path_button(Choose::EntityMedia(name.into(), kind.into()), window, cx));
+        let mut body = div().w_full().min_w_0().flex().flex_col().gap_3()
+            .child(style::actions().justify_between().child(studio::heading(&title)).child(sources));
         if multi && self.form["variant"].is_number() && (look.get("assetIds").is_some() || look.get("coverId").is_some()) {
             body = body.child(style::actions().child(self.action("entity-inherit-media", "恢复基础参考素材", window, cx, |this, _| {
                 let look = current_look(&mut this.form);
@@ -442,7 +507,7 @@ impl CreationPanel {
             if !multi && asset["kind"] != kind { continue; }
             let id = &asset["id"];
             let selected = if multi { refs.contains(id) || cover == id } else { &look["values"][name] == id };
-            let asset_name = label(&asset["name"]);
+            let asset_name = assets::file_name(asset);
             if !selected {
                 if open && asset_name.to_lowercase().contains(&query) { choices.push(i); }
                 continue;
@@ -454,22 +519,30 @@ impl CreationPanel {
                     .when(!peaks.is_empty(), |d| d.child(assets::waveform(peaks, self.palette.selection_ink(), 32.)))
             } else { self.thumb(label(&asset["thumbnail"]), 76., 60.) };
             let thumb = thumb.id(format!("entity-ref-{name}-{id}"));
-            let mut row = style::actions().child(self.asset_source(thumb, asset, cx))
-                .child(format!("#{} · {} · {asset_name}", i + 1, kind_name(label(&asset["kind"]))));
+            let meta = format!("{} · #{}", kind_name(label(&asset["kind"])), i + 1);
+            let mut row = style::actions().w_full().gap_3().child(self.linked(self.asset_source(thumb, asset, cx), links::asset_link(asset), cx))
+                .child(div().min_w_0().flex_basis(px(160.)).flex_grow(1.).flex().flex_col().gap_1()
+                    .child(self.linked(div().id(format!("entity-name-{name}-{id}")).truncate().underline().child(asset_name.to_owned()), links::asset_link(asset), cx))
+                    .child(studio::caption(&meta, self.palette)));
+            if asset["kind"] == "audio" {
+                row = row.child(self.audition_button(asset, name, window, cx));
+            }
             if multi && asset["kind"] == "image" {
                 let primary = cover == id;
                 let image = id.clone();
-                row = row.child(self.action(format!("cover-{id}"), if primary { "✓ 主参考图" } else { "设为主参考图" }, window, cx,
+                let set_cover = self.action(format!("cover-{id}"), if primary { "✓ 主参考图" } else { "设为主参考图" }, window, cx,
                     move |this, _| {
                         let variant = this.form["variant"].is_number();
                         let look = current_look(&mut this.form);
                         if !primary { look["coverId"] = image.clone(); }
                         else if variant { look["coverId"] = json!(""); }
                         else { remove_key(look, "coverId"); }
-                    }).selected(primary));
+                    });
+                row = row.child(studio::active(set_cover, primary, self.palette, window, cx));
             }
             let (property, id) = (name.to_owned(), id.clone());
             body = body.child(row.child(self.action(format!("media-{name}-{id}"), "移除", window, cx, move |this, _| {
+                if id.as_str() == this.audition.id.as_deref() { this.audition.stop(); }
                 if multi { edit_reference(&mut this.form, &id, false); }
                 else { remove_key(&mut current_look(&mut this.form)["values"], &property); }
             })));
@@ -485,7 +558,7 @@ impl CreationPanel {
             cx.notify();
         });
         if !open { return body; }
-        if choices.is_empty() { return body.child(style::settings_hint("暂无其他匹配素材。", self.palette)); }
+        if choices.is_empty() { return body.child(creation_hint("暂无其他匹配素材。", self.palette)); }
         body.child(self.entity_grid(choices, Some(name.to_owned()), cx))
     }
 
@@ -544,7 +617,7 @@ mod tests {
     #[test]
     fn audio_import_attaches_to_the_edited_variant_and_preserves_legacy_voice() {
         let mut panel = CreationPanel::new(Default::default());
-        panel.form = json!({"variant":0, "entityImport":"audio", "entity":{
+        panel.form = json!({"variant":0, "entityImport":{"name":"","kind":"audio"}, "entity":{
             "assetIds":["portrait"], "voice":"legacy", "variants":[{"id":"night"}]
         }});
         panel.accept_entity_import(&json!({"assets":[{"id":"portrait"},{"id":"sample","kind":"audio"}]}));
@@ -552,6 +625,17 @@ mod tests {
         assert_eq!(entity["variants"][0]["assetIds"], json!(["portrait","sample"]));
         assert_eq!(entity["assetIds"], json!(["portrait"]));
         assert_eq!(entity["voice"], "legacy");
+    }
+
+    #[test]
+    fn file_choice_fills_only_its_media_property() {
+        let mut panel = CreationPanel::new(Default::default());
+        panel.form = json!({"variant":0, "entityImport":{"name":"运镜参考","kind":"video"},
+            "entity":{"assetIds":["portrait"],"variants":[{"id":"night"}]}});
+        panel.accept_entity_import(&json!({"assets":[{"id":"take","kind":"video"}]}));
+        assert_eq!(panel.form["entity"]["variants"][0]["values"]["运镜参考"], "take");
+        assert_eq!(panel.form["entity"]["assetIds"], json!(["portrait"]));
+        assert!(panel.form["entityImport"].is_null());
     }
 
     #[test]

@@ -49,6 +49,13 @@ impl Interval {
     }
 }
 
+fn generating_at(seq: &Value, key: &str, frame: i64) -> bool {
+    generation(seq, key).is_some_and(|(lane, clip)| {
+        let flag = if audio(lane) { "muted" } else { "hidden" };
+        lane[flag] != true && clip[flag] != true && contains(clip, frame)
+    })
+}
+
 impl VideoState {
     fn source<'a>(&self, data: &'a Value, key: &str) -> Option<&'a Value> {
         let project = &data["project"];
@@ -73,11 +80,18 @@ impl VideoState {
 }
 
 impl CreationPanel {
+    // Transport uses the independent live channel. Keep editing on the normal writer.
+    pub(in crate::creation::video) fn transport_ready(&self) -> bool {
+        self.ready() || self.enabled && self.wire.scope().active && self.opening.is_none()
+            && ["generate.confirm", "generate.status", "open"].iter().any(|op|
+                self.wire.pending_args(op).is_some_and(|args| args["projectId"] == self.video.project))
+    }
+
     // Still and play share a recipe at the same frame. Later seeks supersede an in-flight read.
     fn live_owner(&self) -> Option<Value> {
         let start = self.video.playback.requested_start()?;
         let proxies = self.form["useProxies"] == true;
-        (self.ready() && self.page == CreationPage::Video && self.video.movie(&self.data, proxies).is_none()).then(|| {
+        (self.transport_ready() && self.page == CreationPage::Video && self.video.movie(&self.data, proxies).is_none()).then(|| {
             let mut owner = json!({"projectId":self.video.project, "revision":self.data["project"]["revision"],
                 "sequenceId":self.video.sequence, "useProxies":proxies, "start":start});
             if !self.video.switcher.is_empty() { owner["compositionId"] = json!(self.video.switcher); }
@@ -219,8 +233,14 @@ impl CreationPanel {
         let p = self.palette;
         let mut screen = studio::media_well().min_h_0().flex_1();
         let showing_movie = image.is_some();
-        let cover = self.positioned_cover(seq, showing_movie || preview.is_some(), window, cx);
-        if let Some(image) = image {
+        // The decoder and mix above keep advancing underneath the visual placeholder.
+        let dots = self.clip_generation(id(seq), |key| generating_at(seq, key, frame), cx);
+        let cover = if dots.is_some() { None } else {
+            self.positioned_cover(seq, showing_movie || preview.is_some(), window, cx)
+        };
+        if let Some(dots) = dots {
+            screen = screen.child(dots);
+        } else if let Some(image) = image {
             screen = screen.child(img(image).absolute().inset_0().size_full().object_fit(ObjectFit::Contain));
         } else if let Some(path) = preview {
             // GPUI decodes local paths on its background executor. Scope the cache to
@@ -244,7 +264,7 @@ impl CreationPanel {
         }
         let expanded = self.video.desk.monitor;
         let forced = self.palette == NativePalette::Contrast;
-        let compact = |button: style::Projected<Button>| button.px_1().h(px(32.)).text_size(px(15.));
+        let compact = |button: style::Projected<Button>| button.px_1().h(px(32.)).text_size(type_px(15.));
         // Equal side slots keep the play button on the picture's centre line with or without sound.
         let side = || style::actions().gap_1().w(px(86.)).flex_grow(1.).min_w_0();
         let muted = self.video.playback.muted;
@@ -272,7 +292,7 @@ impl CreationPanel {
         else if length == 0 { String::new() } else { "分镜 · 视频封面".into() });
         let spec = format!("{} × {}  ·  {rate:.3} fps", seq["width"], seq["height"]);
         let head = div().w_full().flex().flex_none().gap_2().items_center()
-            .child(studio::heading("节目").text_size(px(16.)).line_height(px(21.)).flex_none())
+            .child(studio::heading("节目").text_size(type_px(16.)).line_height(px(21.)).flex_none())
             .child(studio::caption(&caption, p).flex_1().truncate())
             .child(studio::caption(&spec, p).truncate());
         let panel = pane(p, cx).items_center().gap_1().p(px(9.))
@@ -325,6 +345,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generation_screen_uses_the_visible_clip_and_an_exclusive_end() {
+        let mut seq = json!({"tracks":[{"id":"lane","kind":"video","generations":[
+            {"id":"a","kind":"aiVideo","start":30,"duration":60},
+            {"id":"b","kind":"aiVideo","start":90,"duration":30}
+        ]}]});
+        for at in [29, 30, 89, 90, 120] {
+            assert_eq!(generating_at(&seq, "a", at), (30..90).contains(&at));
+        }
+        assert!(!generating_at(&seq, "lane", 30));
+        seq["tracks"][0]["hidden"] = json!(true);
+        assert!(!generating_at(&seq, "a", 30));
+    }
+
+    #[test]
     fn live_recipe_follows_the_latest_seek_and_is_shared_with_play_at_that_frame() {
         let mut panel = CreationPanel::new(Default::default());
         panel.wire.set_scope(BusinessScope { epoch: 1, active: true, target: None, selection: 0 });
@@ -333,8 +367,11 @@ mod tests {
         panel.data = json!({"project":{"id":"p","revision":7}});
         panel.video.project = "p".into();
         panel.video.sequence = "s".into();
+        let request = panel.wire.request("generate.confirm", json!({"projectId":"p","sequenceId":"s","trackId":"clip"})).unwrap();
+        assert!(!panel.ready() && panel.transport_ready());
         panel.video.seek(12);
         let old = panel.live_owner().unwrap();
+        panel.wire.rejected(request.ticket);
         assert_eq!(old["start"], 12);
         panel.video.seek(21);
         let key = panel.live_owner().unwrap();

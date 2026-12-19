@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import type { CreationGuard, GenerationJob, OpenProject, VisualModelSpec } from '../../../shared/creation'
 import { CommandRunner } from '../../command-runner'
 import { localProgram } from '../programs'
+import { toolCommand } from '../../external-tools'
 import { downloadDirectory, mapRequest, reportPercent, type Mapping, type Result, type VisualKind } from './mapping'
 
 const binary = 'jimeng-novel'
@@ -38,11 +39,12 @@ interface Receipt {
 
 async function localRunner(): Promise<Runner> {
   const executable = await localProgram(binary)
-  if (!executable) throw new Error(`未找到 ${binary}，请检查 PATH 或 ~/.local/bin`)
+  if (!executable) throw new Error(`未找到 ${binary}，请在「设置 → 通用 → 外部工具」指定路径并重启`)
+  const command = await toolCommand(binary, executable, [])
   const runner = new CommandRunner()
   return async args => {
     let stdout = ''
-    const result = await runner.run(randomUUID(), { executable, args, cwd: process.cwd() }, chunk => {
+    const result = await runner.run(randomUUID(), { executable: command.executable, args: [...command.args, ...args], cwd: process.cwd() }, chunk => {
       if (chunk.stream === 'stdout') stdout += chunk.text
     })
     return { exitCode: result.exitCode, stdout }

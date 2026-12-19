@@ -111,9 +111,9 @@ impl CreationPanel {
         let limit = self.settings["recentLimit"].as_u64().map_or(entries.len(), |n| n as usize);
         if empty {
             page = page.child(style::settings_surface(p, cx).items_center().py(px(52.)).gap_4()
-                .child(div().text_size(px(16.)).text_color(rgb(p.selection_ink())).child("Oneiron  /  创作"))
-                .child(div().text_size(px(30.)).font_weight(FontWeight::SEMIBOLD).child("从第一个工程开始"))
-                .child(style::settings_hint("把角色、画面和分镜保存在同一个本机工程里。", p))
+                .child(div().text_size(type_px(16.)).text_color(rgb(p.selection_ink())).child("Oneiron  /  创作"))
+                .child(div().text_size(type_px(30.)).font_weight(FontWeight::SEMIBOLD).child("从第一个工程开始"))
+                .child(creation_hint("把角色、画面和分镜保存在同一个本机工程里。", p))
                 .child(actions.justify_center()));
             return page.children(self.project_overlay(projects, limit, window, cx));
         }
@@ -158,7 +158,7 @@ impl CreationPanel {
                             .child(crate::sidebar::entry_icon(true))
                     } else { view.thumb(cover, 72., 46.) };
                     let info = div().min_w_0().flex_1().flex().flex_col().gap_1()
-                        .child(div().w_full().truncate().text_size(px(19.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD)
+                        .child(div().w_full().truncate().text_size(type_px(19.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD)
                             .when(current, |d| d.text_color(rgb(p.selection_ink())))
                             .child(if current { format!("✓  {title}") } else { title.clone() }))
                         .child(studio::caption(file, p).w_full().truncate());
@@ -221,10 +221,10 @@ impl CreationPanel {
                 gpui::linear_color_stop(gpui::rgba(0x16191fee), 0.), gpui::linear_color_stop(gpui::rgba(0x31221ad6), 1.))))
                 .child(studio::pixel_mark(true, p, (h / 55.).clamp(3., 8.).round() as i32))
         };
-        let small = px(if compact { 15. } else { 18. });
+        let small = type_px(if compact { 15. } else { 18. });
         let caption = div().min_w_0().flex_1().flex().flex_col().gap_2()
             .child(div().w_full().truncate().font_weight(FontWeight::SEMIBOLD)
-                .text_size(px((width / 24.).clamp(22., 36.))).child(label(&item["name"]).to_owned()))
+                .text_size(type_px((width / 24.).clamp(22., 36.))).child(label(&item["name"]).to_owned()))
             .child(studio::caption(project, p).w_full().truncate().text_size(small))
             .child(div().w_full().truncate().mt(px(if compact { 4. } else { 16. }))
                 .text_size(small).text_color(rgb(p.selection_ink())).child("继续剪辑  ›"));
@@ -279,8 +279,8 @@ impl CreationPanel {
                             .text_size(px(36.)).text_color(rgb(p.selection_ink())).child(name.chars().take(1).collect::<String>())
                     } else { view.thumb(path, w, h) };
                     let caption = div().min_w_0().w_full().flex().flex_col().gap_1()
-                        .child(div().w_full().truncate().font_weight(FontWeight::SEMIBOLD).text_size(px(18.)).child(name.to_owned()))
-                        .child(div().w_full().truncate().text_size(px(15.)).text_color(rgb(p.colors().muted)).child(project.to_owned()));
+                        .child(div().w_full().truncate().font_weight(FontWeight::SEMIBOLD).text_size(type_px(18.)).child(name.to_owned()))
+                        .child(div().w_full().truncate().text_size(type_px(15.)).text_color(rgb(p.colors().muted)).child(project.to_owned()));
                     card.when(entity, |b| b.items_center().text_center())
                         .child(cover).child(caption).with_images().into_any_element()
                 }).collect()

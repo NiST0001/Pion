@@ -99,9 +99,10 @@ impl CreationPanel {
     }
 
     pub(super) fn timeline_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ready() { return; }
+        if !self.transport_ready() { return; }
         let event = &pion_native_dev::shortcuts::local_event(event);
         let Some(key) = self.sequence().and_then(|seq| shortcut(event, seq, &self.video)) else { return };
+        if !self.ready() && !matches!(key, Key::Play | Key::Seek(_)) { return; }
         if self.settings_composing(window, cx) { return; }
         match key {
             Key::Cancel => {

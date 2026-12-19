@@ -1,4 +1,5 @@
 pub(crate) mod appearance;
+pub(crate) mod reference_link;
 pub(crate) mod content_glass;
 mod corner_lights;
 pub(crate) mod ember;

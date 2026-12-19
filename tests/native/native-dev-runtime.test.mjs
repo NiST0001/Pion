@@ -5,9 +5,31 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } f
 import { tmpdir } from 'node:os'
 import { join, toNamespacedPath } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { nativeBuildRuntime, nativeCargoReport, nativeCatalogArguments, nativePionDirectories, nativeRuntimeConfig, nativeWorkspaceArguments, nativeWindowEnvironment } from '../../scripts/native-dev-runtime.mjs'
+import { applyExternalTools, nativeBuildRuntime, nativeCargoReport, nativeCatalogArguments, nativePionDirectories, nativeRuntimeConfig, nativeWorkspaceArguments, nativeWindowEnvironment } from '../../scripts/native-dev-runtime.mjs'
 
 const windows = process.platform === 'win32'
+
+test('external paths stay scoped to the interactive environment and preserve Python runtime selection', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'oneiron tools '))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const python = join(root, '工具', 'python'), git = join(root, 'git')
+  await writeFile(join(root, 'pion-external-tools.json'), JSON.stringify({ python, git, 'jimeng-novel': join(root, 'jimeng'), ffplay: join(root, 'ffplay') }))
+  const env = { PATH: 'original', PYTHON: 'old', PION_BOT_RUNTIME_ROOT: 'runtime' }
+  applyExternalTools(env, root)
+  assert.equal(env.PYTHON, python)
+  assert.equal(env.PION_DEFAULT_PYTHON, 'old')
+  assert.equal(env.PION_BOT_RUNTIME_ROOT, 'runtime')
+  assert.equal(env.PION_GIT_EXECUTABLE, git)
+  assert.equal(env.PION_CREATION_JIMENG, join(root, 'jimeng'))
+  assert.equal(env.PION_CREATION_FFPLAY, join(root, 'ffplay'))
+  assert.ok(env.PATH.startsWith(join(root, '工具')))
+  const finder = { PATH: '/usr/bin' }
+  applyExternalTools(finder, undefined, 'darwin')
+  assert.equal(finder.PATH, '/usr/bin:/opt/homebrew/bin:/usr/local/bin')
+  const win = { Path: 'C:\\Windows', ProgramFiles: 'C:\\Program Files' }
+  applyExternalTools(win, undefined, 'win32')
+  assert.equal(win.Path, 'C:\\Windows;C:\\Program Files\\Git\\cmd')
+})
 
 test('confirmed profile migration copies the old tree once and retains the replaced profile', async t => {
   const root = await mkdtemp(join(tmpdir(), 'oneiron-migrate-'))

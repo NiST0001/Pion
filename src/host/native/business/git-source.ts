@@ -1,3 +1,4 @@
+import { gitExecutable } from '../../../main/external-tools'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, lstatSync, realpathSync, statSync, type BigIntStats } from 'node:fs'
 import { lstat, open, readdir, readlink, realpath, rename, unlink } from 'node:fs/promises'
@@ -135,7 +136,7 @@ export function createNativeP4GitSource(options: {
     let stdout = '', stderr = ''
     const raw: Buffer[] = []
     const result = await options.runner.run(`native-p4-git-${randomUUID()}`, {
-      executable: 'git', args: argv, cwd, timeoutMs: processOptions.timeoutMs,
+      executable: gitExecutable(), args: argv, cwd, timeoutMs: processOptions.timeoutMs,
       env: { ...processOptions.env, ...ENV, ...(output === 'literal-index' ? { GIT_LITERAL_PATHSPECS: '0' } : {}) },
       ...(processOptions.input !== undefined ? { input: processOptions.input } : {})
     }, chunk => {

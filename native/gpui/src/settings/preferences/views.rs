@@ -234,6 +234,7 @@ impl PreferencesPanel {
             .gap_4()
             .child(metrics)
             .child(history)
+            .when(!self.tools.is_null(), |view| view.child(self.external_tools(window, cx)))
             .child(links)
             .when_some(self.migration.as_deref(), |view, status| {
                 let mut section = card("配置迁移", "", p, cx);
@@ -266,6 +267,45 @@ impl PreferencesPanel {
                 }
                 view.child(section)
             })
+    }
+    fn external_tools(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let mut section = card("外部工具", "", p, cx);
+        if let Some(error) = self.tools["error"].as_str() { return section.child(hint(error, p)); }
+        let enabled = self.enabled();
+        let mut valid = true;
+        for (i, (key, label)) in TOOLS.into_iter().enumerate() {
+            let input = &self.editors[TOOL_START + i].input;
+            let value = input.read(cx).value();
+            let invalid = !value.trim().is_empty() && !std::path::Path::new(value.trim()).is_absolute();
+            valid &= !invalid;
+            let detail = if invalid { "请填写程序的绝对路径" }
+                else if !self.tool_results[i].is_empty() { &self.tool_results[i] }
+                else if value.trim().is_empty() { self.tools["automatic"][key].as_str().unwrap_or("未找到程序") }
+                else { "" };
+            section = section.child(row(label, detail, p).child(self.action(
+                ("external-tool-check", i), "检测版本", enabled && !invalid, false,
+                move |panel, window, cx| {
+                    if panel.settings_composing(window, cx) { return; }
+                    let path = panel.editors[TOOL_START + i].input.read(cx).value();
+                    panel.submit("tools.check", json!({"tool":key,"path":path.trim()}), cx);
+                }, window, cx,
+            ))).child(panel_style::input(input, p, cx));
+        }
+        let dirty = self.editors[TOOL_START..].iter().any(|e| e.dirty);
+        let status = if self.tools_saved && !dirty { "路径已保存，重启 Oneiron 后生效" }
+            else { "留空自动查找。Python 仅用于通用命令，智能体记忆沿用专用解释器。" };
+        section.child(row("工具路径", status, p).child(self.action(
+            "external-tool-save", "保存路径", enabled && dirty && valid, false,
+            |panel, window, cx| {
+                if panel.settings_composing(window, cx) { return; }
+                let mut paths = json!({});
+                for ((key, _), editor) in TOOLS.iter().zip(&panel.editors[TOOL_START..]) {
+                    paths[*key] = json!(editor.input.read(cx).value().trim());
+                }
+                panel.submit("tools.set", json!({"paths":paths}), cx);
+            }, window, cx,
+        )))
     }
     fn session_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;

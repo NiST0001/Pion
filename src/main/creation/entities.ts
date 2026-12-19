@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { assetFolders } from './folders'
 import { sources, subject } from './lanes'
 import { trackMarks } from './timeline'
 import type {
@@ -150,6 +151,12 @@ export function applyEntityEdit(project: CreationProject, op: string, args: Reco
     ...readLook(source, type, assets), variants, updatedAt: Date.now()
   }
   const previous = project.entities.find(item => item.id === entity.id)
+  const links = new Set(source.links ?? previous?.links)
+  if (links.size) {
+    const folders = assetFolders(project)
+    for (const id of links) if (!folders.has(id)) throw new Error('请选择当前工程的目录')
+    entity.links = [...links]
+  }
   if (previous?.variants.some(variant => !ids.has(variant.id))) checkTimelineRefs(project, entity.id, ids)
   save(project.entities, entity)
 }
@@ -185,6 +192,20 @@ export function assetMentions(project: CreationProject, text: string, render: (i
   })
 }
 
+// Picker tokens carry project-local identity. Their displayed title may predate a rename.
+export function entityTokens(project: CreationProject, text: string, render: (ref: EntityRef, title: string) => string) {
+  return text.replace(/@〔([^〔〕\n]*)#([^#〔〕/\s]+)(?:\/([^#〔〕/\s]+))?〕/gu,
+    (_, title: string, key: string, variant?: string) => {
+      const pick = <T extends { id: string }>(items: T[], prefix: string) => {
+        const matches = items.filter(item => item.id.startsWith(prefix))
+        if (matches.length !== 1) throw new Error(`请重新选择实体「${title}」`)
+        return matches[0]
+      }
+      const entity = pick(project.entities, key)
+      return render({ entityId: entity.id, ...(variant && { variantId: pick(entity.variants, variant).id }) }, title)
+    })
+}
+
 // Match the longest known label so a Chinese verb can immediately follow a mention.
 export function mentions(project: CreationProject,
   input: Pick<GenerationInput, 'prompt' | 'entities' | 'mode' | 'trackId'> & { parents?: (EntityRef[] | undefined)[]; materialTags?: boolean },
@@ -199,6 +220,18 @@ export function mentions(project: CreationProject,
   for (const match of input.prompt.matchAll(/(?<![\w@])@(?=[^\s@])/g)) {
     if (match.index < cursor) continue
     const start = match.index + 1
+    if (input.prompt[start] === '〔') {
+      const end = input.prompt.indexOf('〕', start)
+      const token = input.prompt.slice(match.index, end + 1)
+      const resolved = entityTokens(project, token, ref => {
+        add(ref, false)
+        return tag ? tag(ref) : input.mode === 'tts' ? '' : resolveEntity(project, ref).name
+      })
+      if (!token || resolved === token) throw new Error('请重新选择实体')
+      prompt += input.prompt.slice(cursor, match.index) + resolved
+      cursor = end + 1
+      continue
+    }
     // Provider material tags are numbered within each media type, independently of cast names.
     if (input.materialTags && /^(?:image|video|audio)_?[1-9]\d*\b/.test(input.prompt.slice(start))) continue
     const matches = labels.filter(({ name }) => input.prompt.startsWith(name, start) &&
@@ -244,37 +277,56 @@ export function resolveGenerationInput(project: CreationProject, input: Generati
     chosen.add(item.id)
     if (input.mode === 'tts') return ''
     const index = [...chosen].filter(id => assets.get(id)?.kind === item.kind).indexOf(item.id) + 1
+      + Number(input.mode === 'animatic' && item.kind === 'video')
     return materialTags ? `@${item.kind}${index}` : `${item.kind === 'image' ? '参考图' : item.kind === 'audio' ? '参考音频' : '参考视频'} ${index}`
   }
   const prompt = mentions(project, { ...input, prompt: assetMentions(project, input.prompt, material), materialTags }, add)
-  // A manual list is authoritative. Automatic references are images only, never voice or video samples.
-  const automatic = !chosen.size && input.kind !== 'audio'
+  // Exclude preview-only frames before numbering automatic references.
+  const local = new Set<string>()
+  if (input.trackId && input.kind === 'video') {
+    const sequence = project.sequences.find(s => s.id === input.sequenceId)
+    const track = sequence && subject(sequence, input.trackId)
+    if (track) for (const frame of track.frames ?? []) {
+      if (!frame.submit && frame.at >= 0 && frame.at < track.duration && !chosen.has(frame.assetId)) local.add(frame.assetId)
+    }
+  }
   const voices = new Set<string>()
   for (const ref of refs.values()) {
     const { type, look } = resolveLook(project, ref, assets)
     if (look.voice) voices.add(look.voice)
-    if (automatic) {
-      if (look.coverId) chosen.add(look.coverId)
-      for (const id of look.assetIds) if (assets.get(id)?.kind === 'image') chosen.add(id)
+    if (input.mode === 'tts') continue
+    const parts: string[] = []
+    const media = new Map<string, string[]>()
+    const accepts = (item: Asset) => !local.has(item.id) &&
+      (input.kind === 'video' || (input.kind === 'image' && item.kind === 'image'))
+    const attach = (id: string, role: string) => {
+      if (!accepts(asset(assets, id))) return
+      const roles = media.get(id) ?? []
+      if (role) roles.push(role)
+      media.set(id, roles)
     }
-    const parts = [look.description].filter(Boolean)
+    if (look.coverId) attach(look.coverId, '主参考图')
+    for (const id of look.assetIds) attach(id, '')
     for (const { name, kind } of type.fields) {
       if (!Object.hasOwn(look.values, name)) continue
       const value = look.values[name]
       if (value === '') continue
-      if (kind === 'image' || kind === 'audio' || kind === 'video') {
-        if (automatic && kind === 'image') chosen.add(String(value))
-      } else parts.push(`${name}：${value}`)
+      if (kind === 'image' || kind === 'audio' || kind === 'video') attach(String(value), name)
+      else parts.push(`${name}：${value}`)
     }
-    if (parts.length && input.mode !== 'tts') descriptions.push(`${look.name}：${assetMentions(project, parts.join('；'), item => automatic && item.kind === 'image' ? material(item) : item.name)}`)
-  }
-  // A local-only frame can also be an entity's cover. Only another explicit selection may submit it.
-  if (automatic && input.mode === 'references' && input.trackId) {
-    const sequence = project.sequences.find(s => s.id === input.sequenceId)
-    const track = sequence && subject(sequence, input.trackId)
-    if (track) for (const frame of track.frames ?? []) {
-      if (!frame.submit && frame.at >= 0 && frame.at < track.duration) chosen.delete(frame.assetId)
-    }
+    const bindings = Array.from(media, ([id, roles]) => {
+      const item = asset(assets, id)
+      const role = item.kind === 'audio' ? '声音' : item.kind === 'image' ? '形象' : '视频'
+      return `${roles.join('、') || role}：${material(item)}`
+    })
+    const expand = (text: string) => assetMentions(project, text, item =>
+      accepts(item) ? material(item) : local.has(item.id) ? '仅本机预演' : item.name)
+    const lines = [`【${type.name}】${look.name}`]
+    if (look.description) lines.push(`描述：${expand(look.description)}`)
+    if (parts.length) lines.push(`属性：${expand(parts.join('；'))}`)
+    if (look.voice && input.kind === 'video') lines.push(`音色：${look.voice}`)
+    if (bindings.length) lines.push(`参考：${bindings.join('；')}`)
+    descriptions.push(lines.join('\n'))
   }
   const voice = input.voice || (voices.size === 1 ? [...voices][0] : undefined)
   const details = descriptions.join('\n')

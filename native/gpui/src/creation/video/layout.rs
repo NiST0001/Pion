@@ -216,7 +216,7 @@ impl CreationPanel {
                 let title = format!("{}{label}", if folded { "展开" } else { "收起" });
                 let button = self.action(("video-fold", side), if side == 0 { "素材" } else { "属性" }, window, cx,
                     move |this, _| this.video.desk.folded[side] ^= true)
-                    .accessibility_label(title).px_2().text_size(px(15.))
+                    .accessibility_label(title).px_2().text_size(type_px(15.))
                     .on_any_mouse_down(|_, window, _| window.prevent_default());
                 let ink = self.palette.colors();
                 bar = bar.child(motion::tone(button, !folded, [ink.muted, ink.text], self.palette, window, cx)
@@ -225,7 +225,7 @@ impl CreationPanel {
         }
         let toggle = self.action("video-enlarge", if large { "还原" } else { "放大" }, window, cx,
             |this, _| this.video.desk.large = !this.video.desk.large)
-            .accessibility_label(if large { "还原节目监视器" } else { "放大节目监视器" }).px_2().text_size(px(15.))
+            .accessibility_label(if large { "还原节目监视器" } else { "放大节目监视器" }).px_2().text_size(type_px(15.))
             .on_any_mouse_down(|_, window, _| window.prevent_default());
         bar.child(studio::active(toggle, large, self.palette, window, cx))
     }
@@ -306,7 +306,7 @@ impl CreationPanel {
                 let desk = &mut this.video.desk;
                 desk.tool = if !desk.large && current == tool { Edit } else { tool };
                 desk.large = false;
-            }).px_2().text_size(px(15.)).h(px(30.));
+            }).px_2().text_size(type_px(15.)).h(px(30.));
             let selected = current == tool && !self.video.desk.large;
             let button = button.relative().when(selected, |b| b.child(marker.anchor()));
             modes = modes.child(studio::active(button, selected, self.palette, window, cx));

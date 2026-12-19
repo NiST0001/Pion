@@ -41,6 +41,9 @@ async function fixture() {
 it('按工程清单往返多块原件、各版镜头和实体定义，副本独立且省去预览与本机身份', async () => {
   const { open, file, parent, data } = await fixture()
   const project = open.project
+  project.libraryTags = ['日出']
+  project.tagColors = { 日出: '#FFAABB' }
+  await writeFile(open.entry.file, JSON.stringify(project))
   await packProject(open, file)
   expect((await readFile(file)).includes('private-')).toBe(false)
   expect(JSON.parse(await readFile(open.entry.file, 'utf8'))).toEqual(project)
@@ -52,7 +55,8 @@ it('按工程清单往返多块原件、各版镜头和实体定义，副本独�
     const result: CreationProject = JSON.parse(await readFile(entry, 'utf8'))
     expect(ids.has(result.id)).toBe(false)
     ids.add(result.id)
-    expect(result).toMatchObject({ types: project.types, entities: project.entities, sequences: project.sequences })
+    expect(result).toMatchObject({ types: project.types, entities: project.entities, sequences: project.sequences,
+      libraryTags: project.libraryTags, tagColors: project.tagColors })
     expect(result.jobs.map(job => job.outputId)).toEqual(['v1', 'v2'])
     for (const [i, asset] of result.assets.entries()) {
       expect(asset).not.toHaveProperty('thumbnail')

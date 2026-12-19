@@ -32,7 +32,7 @@ impl CreationPanel {
         let open = *state.read(cx);
         let header = style::action_on(layer, (ElementId::from(key), "toggle"), title.to_owned(),
             self.enabled, self.wire.scope().epoch, self.palette, window, cx)
-            .w_full().min_w_0().h(px(34.)).px_3().justify_between().text_size(px(16.))
+            .w_full().min_w_0().h(px(34.)).px_3().justify_between().text_size(type_px(16.))
             .aria_expanded(open).child(if open { "▾" } else { "›" })
             .on_click(cx.listener(move |this, event, window, cx| {
                 if !this.enabled || !crate::controls::primary_activation(event) || this.settings_composing(window, cx) { return; }
@@ -44,12 +44,12 @@ impl CreationPanel {
 }
 
 pub(super) fn heading(title: &str) -> Div {
-    div().min_w_0().text_size(px(19.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD)
+    div().min_w_0().text_size(type_px(19.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD)
         .child(title.to_owned())
 }
 
 pub(super) fn caption(text: &str, p: NativePalette) -> Div {
-    style::settings_hint(text, p).min_w_0().text_size(px(14.)).line_height(px(20.))
+    style::settings_hint(text, p).min_w_0().text_size(type_px(14.)).line_height(px(20.))
 }
 
 pub(super) use style::ButtonLayer as Surface;
@@ -106,7 +106,7 @@ pub(super) fn pixel_mark(film: bool, p: NativePalette, unit: i32) -> impl IntoEl
 }
 
 pub(super) fn primary(button: style::Projected<Button>, p: NativePalette) -> style::Projected<Button> {
-    button.px_5().h(px(40.)).text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.selection_ink()))
+    button.px_5().h(px(40.)).text_size(type_px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.selection_ink()))
 }
 
 pub(super) fn accent(mut button: style::Projected<Button>, p: NativePalette, window: &mut Window, cx: &mut App) -> style::Projected<Button> {
@@ -164,21 +164,22 @@ impl CreationPanel {
                 })))
     }
 
-    pub(super) fn floating_action(&self, id: impl Into<ElementId>, title: &'static str, enabled: bool, option: &Option<Surface>,
+    pub(super) fn floating_action(&self, id: impl Into<ElementId>, title: impl Into<gpui::SharedString>, enabled: bool, option: &Option<Surface>,
         window: &mut Window, cx: &mut App) -> style::Projected<Button> {
         let key = id.into();
+        let title = title.into();
         let button = Button::new(key.clone()).disabled(!enabled).relative().rounded_full().h(px(38.)).px_4()
-            .when(enabled, |b| b.cursor_pointer()).accessibility_label(title).focus_visible(|s| s.underline());
+            .when(enabled, |b| b.cursor_pointer()).accessibility_label(title.clone()).focus_visible(|s| s.underline());
         let (button, lift) = style::feedback(button, key, self.wire.scope().epoch, enabled, self.palette, window, cx);
         let ink = if enabled { self.palette.colors().text } else { self.palette.colors().muted };
         style::Projected(button.children(option.as_ref().map(|layer| layer(19., lift))))
-            .text_color(style::hover_ink(self.palette, ink, lift)).text_size(px(17.)).child(title)
+            .text_color(style::hover_ink(self.palette, ink, lift)).text_size(type_px(17.)).child(title)
     }
 
     pub(super) fn menu_item(&self, key: String, title: String, window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {
         let key = ElementId::from(key);
         let button = style::selection_card(Button::new(key.clone()), false, self.palette)
-            .h(px(36.)).w_full().flex_none().px_3().py_0().flex_row().items_center().gap_2().rounded(px(12.)).cursor_pointer().text_size(px(16.))
+            .h(px(36.)).w_full().flex_none().px_3().py_0().flex_row().items_center().gap_2().rounded(px(12.)).cursor_pointer().text_size(type_px(16.))
             .accessibility_label(title.clone()).focus_visible(|s| s.underline())
             .child(div().flex_1().min_w_0().text_left().truncate().child(title));
         style::menu_feedback(button, key, self.wire.scope().epoch, true, self.palette, window, cx)

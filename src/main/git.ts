@@ -4,6 +4,7 @@
  * 独立于 AgentBridge 的纯 Git 逻辑：列出项目全部分支 worktree、
  * 创建新分支 worktree（位于主项目内 .pion-worktrees/ 目录）。
  */
+import { gitExecutable } from './external-tools'
 import { execFile } from 'node:child_process'
 import { constants, existsSync, type BigIntStats } from 'node:fs'
 import { lstat, mkdir, open, realpath, type FileHandle } from 'node:fs/promises'
@@ -54,7 +55,7 @@ export async function runGit(
     const output = (await scoped(cwd, args, { input: options.input, env: options.env, timeoutMs: options.timeout })).toString('utf8')
     return options.trim === false ? output : output.trim()
   }
-  const pending = execFileAsync('git', ['-C', cwd, ...args], {
+  const pending = execFileAsync(gitExecutable(), ['-C', cwd, ...args], {
     encoding: 'utf8',
     maxBuffer: Infinity,
     env: options.env,

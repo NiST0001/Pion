@@ -60,13 +60,20 @@ impl CreationPanel {
             let focus = key_focus.clone();
             let primary = matches!(action, Play | Pause);
             let ink = if primary { p.selection_ink() } else { p.colors().text };
-            controls = controls.child(self.action(("program-shuttle", i), "", window, cx, move |this, cx| match action {
-                First => this.timeline_seek(0),
-                Back => this.timeline_seek(this.video.cursor - 1),
-                Play | Pause => this.toggle_program(cx),
-                Forward => this.timeline_seek(this.video.cursor + 1),
-                Last => this.timeline_seek(length - 1),
-            }).relative().w(px(if primary { 44. } else { 30. })).h(px(30.)).px_0()
+            let control = style::action_on(None, ("program-shuttle", i), "".to_owned(), self.transport_ready(),
+                self.wire.scope().epoch, p, window, cx);
+            controls = controls.child(control.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if !this.transport_ready() { return; }
+                match action {
+                    First => this.timeline_seek(0),
+                    Back => this.timeline_seek(this.video.cursor - 1),
+                    Play | Pause => this.toggle_program(cx),
+                    Forward => this.timeline_seek(this.video.cursor + 1),
+                    Last => this.timeline_seek(length - 1),
+                }
+                cx.stop_propagation();
+                cx.notify();
+            })).relative().w(px(if primary { 44. } else { 30. })).h(px(30.)).px_0()
                 .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                     window.focus(&focus, cx);
                     window.prevent_default();
@@ -94,14 +101,14 @@ impl CreationPanel {
         let last = (length - 1).max(0);
         let cursor = self.video.cursor;
         let value = cursor.min(last) as f32;
-        let enabled = self.ready() && last > 0;
+        let enabled = self.transport_ready() && last > 0;
         if self.video.program_rail.as_ref().is_none_or(|(old, _)| *old != last) {
             self.video.program_rail = Some((last, Rail::new(frames(last), value, cx)));
         }
         let p = self.palette;
         let rail = &self.video.program_rail.as_ref().unwrap().1;
         let mut slider = rail.render("节目播放头 · 帧", value, p, enabled, false,
-            move |this: &Self| this.ready().then_some(this.video.cursor.min(last) as f32),
+            move |this: &Self| this.transport_ready().then_some(this.video.cursor.min(last) as f32),
             |this, edit, cx| {
                 match edit {
                     Edit::Begin(bounds, x) => {
@@ -120,7 +127,7 @@ impl CreationPanel {
                 .min_w(px(2.)).h(px(2.)).bg(rgb(p.selection_ink())));
         }
         let clock = timeline::Clock::new(seq);
-        let time = |at, ink| style::CodeText(div().flex_none().text_size(px(14.)).text_color(rgb(ink)).child(clock.non_drop(at)));
+        let time = |at, ink| style::CodeText(div().flex_none().text_size(type_px(14.)).text_color(rgb(ink)).child(clock.non_drop(at)));
         div().w_full().flex().flex_none().items_center().gap_3()
             .on_key_down(cx.listener(Self::program_key))
             .child(time(cursor, p.selection_ink())).child(div().flex_1().min_w_0().child(slider))

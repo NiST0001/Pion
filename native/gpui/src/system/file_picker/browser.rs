@@ -306,8 +306,9 @@ impl Browser {
         if let PickerOutcome::Selected(paths) = &outcome {
             picker.last_directory = if self.dir.mode == Mode::Directory { paths.first().cloned() } else { Some(self.dir.path.clone()) };
         }
+        let separate = picker.child == Some(window.window_handle());
         picker.resolve(self.id, outcome);
-        window.refresh();
+        if separate { window.remove_window(); } else { window.refresh(); }
         cx.notify();
     }
 

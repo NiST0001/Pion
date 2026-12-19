@@ -4,6 +4,8 @@ Oneiron 交互工作区的「智能体」管理长期对话。每个智能体拥
 
 ## 运行条件
 
+普通项目对话无需长期智能体依赖。Windows 安装时勾选「智能体运行环境」，只有数据库时选项标明「仅心智模式」。macOS 和 Linux 选择 Agent 或 Full，已包含 PostgreSQL、pgvector、Hindsight 和独立 Python。Lite 和 Creation 省去这些依赖。缺少对应架构的完整资源时，构建仅提供 Lite 和 Creation。
+
 Windows 和 macOS 使用[目标架构运行包](../scripts/desktop-runtime/README.md)。心智模式需要 PostgreSQL 和 pgvector。普通模式另需 dev4 和相应扩展；装配脚本从原 `service/` 生成 `desktop/`，处理专用管道及平台差异。以下布局和本机安装命令为 Linux 示例。
 
 沿用[开发环境](development.md)，Node 依赖增加 `pg`，类型检查使用 `@types/pg`。PostgreSQL、pgvector 和 Hindsight 的运行包单独准备。开发和本机安装优先使用 `PION_BOT_RUNTIME_ROOT` 指定的**包含 `runtime-assets` 的绝对目录**。未设置时依次查找当前工作树和其中的 `.pion-worktrees/Pion-feature-bot`，以 PostgreSQL 的 `bin/initdb` 定位。目录结构：

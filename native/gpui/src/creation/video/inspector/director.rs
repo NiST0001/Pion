@@ -82,11 +82,15 @@ impl CreationPanel {
         let mut choices = style::actions().gap_1();
         if extra { choices = choices.child(format!("另附原件 · {} 项", ids.len())); }
         for asset_id in ids {
-            let name = find(assets, label(asset_id)).map_or("失效素材", |item| label(&item["name"]));
+            let name = if let Some(a) = find(assets, label(asset_id)) {
+                choices = choices.child(self.linked(div().id(format!("{owner}ref-{asset_id}")).underline()
+                    .child(label(&a["name"]).to_owned()), crate::creation::links::asset_link(a), cx));
+                "移除"
+            } else { "移除失效素材" };
             let key = owner.to_owned();
             let item = asset_id.clone();
-            choices = choices.child(self.property_action(format!("{owner}remove-asset-{asset_id}"), &format!("移除 · {name}"), window, cx,
-                move |this, _| images::toggle(&mut this.form[&key]["draft"][field], &item)).px_2().text_size(px(15.)));
+            choices = choices.child(self.property_action(format!("{owner}remove-asset-{asset_id}"), name, window, cx,
+                move |this, _| images::toggle(&mut this.form[&key]["draft"][field], &item)).px_2().text_size(type_px(15.)));
         }
         if let Some(asset) = find(assets, &self.video.asset) {
             if !ids.contains(&asset["id"]) && subject["assetId"] != asset["id"] {
@@ -94,10 +98,10 @@ impl CreationPanel {
                 let item = asset["id"].clone();
                 let title = format!("＋ {} · {}", if extra { "另附原件" } else { "参考" }, label(&asset["name"]));
                 choices = choices.child(self.property_action(format!("{owner}add-asset-{item}"), &title, window, cx,
-                    move |this, _| images::toggle(&mut this.form[&key]["draft"][field], &item)).px_2().text_size(px(15.)));
+                    move |this, _| images::toggle(&mut this.form[&key]["draft"][field], &item)).px_2().text_size(type_px(15.)));
             }
         } else if ai(subject) {
-            choices = choices.child(style::settings_hint("先在素材栏选一项，再添加到片段、镜头或关键帧。", self.palette).text_size(px(14.)));
+            choices = choices.child(creation_hint("先在素材栏选一项，再添加到片段、镜头或关键帧。", self.palette).text_size(type_px(14.)));
         }
         choices
     }

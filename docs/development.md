@@ -114,6 +114,8 @@ Node 按工作树复用 `.pion-native-dev-cache`，每次从独立的 `0700` 暂
 
 构建失败或收到 SIGINT/SIGTERM 时停止本次在途构建；暂存区仅在写入方退出且应用未启动或已正常退出时清理。退出未确认则保留暂存区，其他启动的暂存区不动。
 
+「设置 → 通用 → 外部工具」可指定即梦 CLI、FFmpeg、FFprobe、FFplay、Git 和 Python。填写程序的绝对路径，包含空格时也省去引号。点击「检测版本」立即运行本行程序的版本命令；保存后重启生效，留空恢复自动查找。Windows 即梦可选原生 `.exe` 或 npm 生成的 `.cmd`，macOS 同时查找两种 Homebrew 默认目录。Python 设置导出 `PYTHON` 并将所在目录放到 `PATH` 首位，Hindsight 使用独立解释器。
+
 Oneiron 普通启动优先使用 `PION_USER_DATA_DIR`，否则取绝对 `$XDG_CONFIG_HOME/oneiron`，缺省 `~/.config/oneiron`。在「设置 → 通用 → 迁移旧配置」确认后，完全退出所有实例，再启动一次。启动器复制同级 `pion` 全目录，当前 `oneiron` 留在同级 `oneiron.backup-*`，旧目录保留。请预留一份完整副本的磁盘空间。显式覆盖目录时跳过迁移。Pi 根由本工作树的 SDK 路径助手解析，支持 `PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`。切换前端不搬迁或清理用户数据；正常运行沿原 owner 读取和保存。日常启动忽略旧 `.pion-profile-writer.lock`；同时用多个实例编辑同一份设置，较晚的保存可能覆盖较早的修改。显式离线导入是独立维护操作。
 
 工作树只决定构建来源和应用进程的启动目录；普通启动不传 `--read-only-cwd`。初始项目由业务侧从该 profile 的项目登记选择最近可用目录，缺少可用登记时使用主目录。临时 HOME/XDG/Pi 及 fixture 可执行文件回归覆盖启动器参数；普通业务窗口与真实会话未纳入启动收据。

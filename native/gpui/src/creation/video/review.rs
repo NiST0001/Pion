@@ -1,4 +1,4 @@
-//! A local read of the current clip or media node. The confirm button owns the exact project
+//! A local read of the current clip. The confirm button owns the exact project
 //! revision and clip that produced the visible request, never a saved draft.
 use super::*;
 use crate::controls::primary_activation;
@@ -21,11 +21,6 @@ impl Review {
 impl CreationPanel {
     fn review_args(&self) -> Option<Value> {
         let project = &self.data["project"];
-        if self.page == CreationPage::Nodes && !self.jobs_visible() {
-            let node = find(&project["nodes"], &self.selected)?;
-            return matches!(kind(node), "image" | "video").then(|| json!({"projectId":project["id"],
-                "revision":project["revision"], "nodeId":id(node), "provider":node["settings"]["provider"]}));
-        }
         let (lane, clip) = generation(self.sequence()?, &self.video.track)?;
         (self.page == CreationPage::Video && !self.jobs_visible() && kind(clip) == "aiVideo" && lane["locked"] != true)
             .then(|| json!({"projectId":project["id"], "revision":project["revision"],
@@ -41,7 +36,7 @@ impl CreationPanel {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.video.review = Some(Review { args, focus, previous, requested: false, plan: Value::Null });
-        if self.page == CreationPage::Video { self.property_changed(cx); }
+        self.property_changed(cx);
         self.flush_properties(cx);
         cx.notify();
     }
@@ -50,7 +45,7 @@ impl CreationPanel {
         if !self.ready() || self.properties_pending() { return; }
         let Some(review) = &self.video.review else { return };
         let Some(args) = self.review_args() else { self.video.review = None; return };
-        if ["projectId","sequenceId","trackId","nodeId"].iter().any(|&k| args[k] != review.args[k]) {
+        if ["projectId","sequenceId","trackId"].iter().any(|&k| args[k] != review.args[k]) {
             self.video.review = None;
             return;
         }
@@ -101,11 +96,11 @@ impl CreationPanel {
         self.send("generate.confirm", args.clone(), cx);
     }
 
-    pub(in crate::creation) fn preview_button(&self, layer: Option<&studio::Surface>, window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {
+    pub(in crate::creation) fn preview_button(&self, window: &mut Window, cx: &mut Context<Self>) -> style::Projected<Button> {
         let enabled = self.ready() || self.saving_properties();
-        let button = style::action_on(layer, "video-request-preview", "预览", enabled, self.wire.scope().epoch, self.palette, window, cx);
+        let button = style::action_on(None, "video-request-preview", "预览", enabled, self.wire.scope().epoch, self.palette, window, cx);
         studio::accent(button, self.palette, window, cx)
-            .h(px(32.)).px_3().flex_none().text_size(px(16.))
+            .h(px(32.)).px_3().flex_none().text_size(type_px(16.))
             .accessibility_label("预览生成请求")
             .on_click(cx.listener(|this, event, window, cx| {
                 if primary_activation(event) && (this.ready() || this.saving_properties()) {
@@ -142,10 +137,10 @@ impl CreationPanel {
                 }))
         };
         let service = providers::title(label(&args["provider"]));
-        let title = if self.page == CreationPage::Nodes { "节点生成预览" } else { "视频生成预览" };
+        let title = "视频生成预览";
         let head = style::actions().justify_between().flex_none().child(studio::heading(title))
             .child(studio::caption(service, p));
-        let mut content = pane_scroll("generation-preview-body", window, cx, None).gap_3().text_size(px(16.)).line_height(px(23.));
+        let mut content = pane_scroll("generation-preview-body", window, cx, None).gap_3().text_size(type_px(16.)).line_height(px(23.));
         if let Some(issue) = plan["issue"].as_str() {
             content = content.child(div().flex_none().text_color(rgb(p.selection_ink())).child(issue.to_owned()));
         }

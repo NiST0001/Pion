@@ -41,7 +41,7 @@ pub(super) struct Board {
     drafts: BTreeMap<String, String>,
     saving: bool,
     failed: bool,
-    audio: Option<String>,
+    pending_generation: Option<String>,
 }
 
 impl Board {
@@ -54,6 +54,7 @@ impl Board {
 
     pub(super) fn cancel(&mut self) {
         self.wheel.cancel();
+        self.pending_generation = None;
         self.drag = None;
         self.menu = None;
         self.history = None;
@@ -84,7 +85,7 @@ impl Board {
         if !std::mem::take(&mut self.saving) { return false; }
         self.landing.clear();
         self.opening = None;
-        self.audio = None;
+        self.pending_generation = None;
         self.failed = self.has_edits();
         true
     }
@@ -135,6 +136,7 @@ impl CreationPanel {
         self.board.group.clear();
         self.picker.retire();
         if self.selected != key {
+            self.board.pending_generation = None;
             self.board.history = None;
             self.selected = key.to_owned();
             self.board.editor_scroll.set_offset(Default::default());
@@ -238,8 +240,13 @@ impl CreationPanel {
         if self.board.failed || self.board.drag.is_some() { return true; }
         if self.board.has_edits() { self.node_edit(None, cx); }
         if self.board.saving { return true; }
-        if let Some(node) = self.board.audio.take() && self.selected == node {
-            self.send("generate.prepare", json!({"nodeId":node}), cx);
+        if let Some(key) = self.board.pending_generation.take()
+            && let Some(node) = find(&self.data["project"]["nodes"], &key) {
+            if kind(node) == "audio" {
+                self.send("generate.prepare", json!({"nodeId":key}), cx);
+            } else {
+                self.send("generate.confirm", json!({"nodeId":key,"provider":node["settings"]["provider"]}), cx);
+            }
             return true;
         }
         false
@@ -281,16 +288,12 @@ impl CreationPanel {
         }
         let bar = style::actions().justify_between().flex_none().child(tools).child(zoom);
         let path = self.node_path(window, cx);
-        let review = self.review_panel(window, cx);
         let popup = self.node_popup(window, cx).or_else(|| self.history_panel(window, cx));
         // The editor is a sibling: its controls own their hits before the canvas capture handler.
         let desk = div().relative().flex().w_full().min_w_0().flex_grow(1.).flex_shrink_0()
             .h(px(368.)).overflow_hidden().child(self.node_board(window, cx))
-            .when(popup.is_none() && !self.video.browsing(), |d| d.children(self.node_editor(review.is_some(), window, cx)));
+            .when(popup.is_none() && !self.video.browsing(), |d| d.children(self.node_editor(window, cx)));
         div().w_full().min_w_0().flex().flex_col().flex_grow(1.).flex_shrink_0().gap_2().text_color(rgb(p.colors().text))
-            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" && this.dismiss_review_key(window, cx) { cx.stop_propagation(); }
-            }))
-            .child(bar).children(path).child(desk).children(review).children(popup)
+            .child(bar).children(path).child(desk).children(popup)
     }
 }

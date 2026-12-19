@@ -31,10 +31,10 @@ impl CreationPanel {
         let (title, hint) = if input["trackId"].is_string() {
             let Some(track) = track.filter(|t| matches!((label(&input["kind"]), label(&t["kind"])),
                 ("audio", "aiAudio") | ("video", "aiVideo"))) else {
-                return style::settings_hint("原生成片段已移除，请在视频页选择其他片段。", self.palette);
+                return creation_hint("原生成片段已移除，请在视频页选择其他片段。", self.palette);
             };
             if locked {
-                return style::settings_hint("请先解锁片段所在轨道。", self.palette);
+                return creation_hint("请先解锁片段所在轨道。", self.palette);
             }
             if track["kind"] == "aiVideo" {
                 let sequence = label(&input["sequenceId"]).to_owned();
@@ -62,13 +62,13 @@ impl CreationPanel {
             let mut input = redraft_input(job);
             if let Some(provider) = service { input["provider"] = json!(provider); }
             this.send("generate.prepare", json!({"inputs":[input]}), cx);
-        })).child(style::settings_hint(hint, self.palette))
+        })).child(creation_hint(hint, self.palette))
     }
 
     pub(super) fn generation_review(&self, job: &Value, asset: &Value, track: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let version = track.and_then(|t| rows(&t["versions"]).iter().position(|id| id == &asset["id"]));
         let Some(version) = version else {
-            return style::settings_hint("可在视频页从素材栏插入这份结果。", self.palette);
+            return creation_hint("可在视频页从素材栏插入这份结果。", self.palette);
         };
         let sequence = label(&job["input"]["sequenceId"]).to_owned();
         let key = label(&job["input"]["trackId"]).to_owned();
@@ -78,7 +78,7 @@ impl CreationPanel {
                 this.show_jobs(false);
                 if this.page != CreationPage::Video { this.show(CreationPage::Video, cx); }
                 this.locate_generation(&sequence, &key);
-            })).child(style::settings_hint(&hint, self.palette))
+            })).child(creation_hint(&hint, self.palette))
     }
 }
 

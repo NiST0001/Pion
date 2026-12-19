@@ -17,7 +17,7 @@ export interface EntityLook {
 }
 export interface Variant extends Partial<EntityLook> { id: string; name: string }
 export interface CreationEntity extends EntityLook {
-  id: string; name: string; typeId: string; variants: Variant[]; updatedAt: number
+  id: string; name: string; typeId: string; variants: Variant[]; updatedAt: number; links?: string[]
 }
 export interface EntityRef { entityId: string; variantId?: string }
 export type VisualProvider = 'jimeng-novel' | 'evolink'
@@ -113,6 +113,8 @@ export interface CreationProject {
   version: 1; id: string; name: string; revision: number; updatedAt: number
   assets: Asset[]; types: EntityType[]; entities: CreationEntity[]; sequences: Sequence[]; jobs: GenerationJob[]
   libraryFolders?: string[]
+  libraryTags?: string[]
+  tagColors?: Record<string, string>
   deletedAssets?: Pick<Asset, 'id' | 'name' | 'path' | 'jobId'>[]
   nodeCanvases?: NodeCanvas[]; nodes?: CreationNode[]; nodeFolders?: NodeFolder[]
 }

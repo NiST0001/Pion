@@ -21,6 +21,8 @@ pub(super) fn request(owner: &Graphics, app: &AsyncApp) {
 }
 
 fn retire_window(owner: &Graphics, cx: &mut App) -> Result<Option<gpui::Task<()>>, String> {
+    let child = owner.borrow().picker.borrow_mut().child.take();
+    if let Some(child) = child { let _ = child.update(cx, |_, window, _| window.remove_window()); }
     let handle = owner.borrow().window;
     let Some(handle) = handle else { return Ok(None); };
     handle.update(cx, |_, window, cx| {
