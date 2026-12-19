@@ -8,7 +8,7 @@
 
 基于 [Pi Coding Agent](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 的原生桌面工作区 · Linux / Wayland · Rust / GPUI · [MIT](LICENSE)
 
-[快速开始](#快速开始) · [项目与对话](#项目与对话) · [长期智能体](#长期智能体) · [创作工作台](#创作工作台) · [外观](#外观) · [文档](#文档)
+[快速开始](#快速开始) · [项目与对话](#项目与对话) · [智能体](#智能体) · [创作工作台](#创作工作台) · [外观](#外观) · [文档](#文档)
 
 <img src="docs/images/oneiron/harbor.webp" width="100%" alt="Oneiron 首页：废墟圣环背景与最近会话">
 
@@ -20,16 +20,14 @@ Linux 桌面使用 **Wayland**。[Windows（Vulkan）和 macOS（Metal）](docs/
 
 **首次使用**：从应用菜单打开 **Oneiron**，或在终端运行 `oneiron`。在设置中选择模型，添加项目文件夹，确认信任该项目后新建会话。可以先用「计划」讨论方案，再切到「构建」修改代码。
 
-**选择安装包**：Windows 安装时分别勾选「创作工作台」和「智能体运行环境」。macOS 和 Linux 按需下载一个版本：
+**选择版本**：所有版本都支持项目对话。Windows 使用同一个安装包，安装时可按需勾选「创作工作台」和「智能体运行环境」。macOS 和 Linux 按下表选择一个版本下载。
 
-| 版本 | 创作工作台 | 长期智能体及完整依赖 |
-| --- | --- | --- |
+| 版本 | 创作工作台 | 智能体 |
+| --- | :---: | :---: |
 | Lite 基础版 | — | — |
 | Creation 创作版 | ✓ | — |
 | Agent 智能体版 | — | ✓ |
 | Full 完整版 | ✓ | ✓ |
-
-各版均支持普通项目对话。Agent 和 Full 内置数据库和记忆服务，无需另装 Python。可选版本以对应平台提供的安装包为准。
 
 **从源码运行**：先安装 Node.js 22.19 或更高版本（推荐 24）和 Rust 工具链，按[开发说明](docs/development.md)提前下载离线构建所需的 Rust 依赖。然后在仓库根目录运行：
 
@@ -44,7 +42,7 @@ npm ci     # 安装 Node 依赖并应用 Pi SDK 补丁
 | 为当前用户安装 Oneiron，包含创作工作台 | `npm run install:local`                       |
 | 安装基础版，不含创作工作台             | `npm run install:local -- --without-creation` |
 
-> 从源码安装时，创作开关与智能体依赖分开选择。使用长期智能体前请按[运行条件](docs/bots.md#运行条件)准备数据库和记忆服务，本机安装脚本会一并复制。
+> 从源码安装且需要智能体时，请先按[运行条件](docs/bots.md#运行条件)准备数据库和记忆服务。无论是否启用创作工作台，安装脚本都会一并复制这些文件。
 
 <details>
 <summary><strong>从旧版迁移配置与备份数据</strong></summary>
@@ -87,10 +85,10 @@ Pi 会话与认证默认保存在 `~/.pi/agent`，可用 `PI_CODING_AGENT_DIR` �
 
 </details>
 
-## 长期智能体
+## 智能体
 
 > [!WARNING]
-> **长期智能体是实验性功能，建议先用非关键任务试用。**
+> **智能体是实验性功能，建议先用非关键任务试用。**
 >
 > **心智模式通常比普通模式消耗更多 Token，按量计费时费用可能显著增加。**
 
@@ -99,7 +97,7 @@ Pi 会话与认证默认保存在 `~/.pi/agent`，可用 `PI_CODING_AGENT_DIR` �
 - **普通模式**：用提取模型整理对话中的事实，用嵌入模型查找相关记忆。
 - **心智模式**：可为理解、决策和行动分别选择模型与思考等级，直接用 pgvector 检索记忆。
 
-心智模式需要 PostgreSQL 和 pgvector。普通模式还需要自带 Python 的 Hindsight 记忆服务。完整运行包包含两种模式的依赖。模型需自行选择，可使用本地或云端服务。
+Windows 安装时勾选「智能体运行环境」，或在 macOS 和 Linux 上选择 Agent 或 Full 版，即可使用随附的 PostgreSQL、pgvector 和 Hindsight 记忆服务，无需另装 Python。模型需自行选择，可使用本地或云端服务。
 
 ## 创作工作台
 
