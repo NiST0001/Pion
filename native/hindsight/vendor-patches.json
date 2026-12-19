@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "upstream": {
+    "repository": "https://github.com/vectorize-io/hindsight",
+    "revision": "39c65ffe2f140d0c84cee58566cad8900c5b9908",
+    "license": "MIT"
+  },
+  "patches": [
+    {
+      "inputPath": "hindsight-api-slim/hindsight_api/engine/__init__.py",
+      "inputSha256": "e14c134bdb8a73619510f7128668bea57ddb81d400b44eb8144c266263d2413a",
+      "replacementPath": "engine_lazy_init.py",
+      "purpose": "Preserve fixed public exports lazily, so database facade setup cannot eagerly import MemoryEngine/providers before host gates. No memory/retrieval algorithm replacement."
+    },
+    {
+      "inputPath": "hindsight-api-slim/hindsight_api/engine/local_device.py",
+      "inputSha256": "5fd8a40c946e96c990cab20dd9987a22b4d039f004830ecf5bfeafb6c20ce758",
+      "patchPath": "vendor_patches.py",
+      "purpose": "Resolve malloc_trim from the already linked current process rather than ctypes.util.find_library spawning ldconfig/cc during import. Keep allocator behavior and memory algorithms; no external library discovery."
+    },
+    {
+      "inputPath": "hindsight-api-slim/hindsight_api/engine/llm_wrapper.py",
+      "inputSha256": "5e53269f8e39027d22fc198c52b754b1569f717d2e137e02f1de31e2de6f51a1",
+      "patchPath": "vendor_patches.py",
+      "purpose": "Configured non-Gemini calls import the exact shared safety ContextVar without importing an unused Google SDK. Preserve per-call token reset, trace context and actual provider dispatch. No memory algorithm or authorization change."
+    },
+    {
+      "inputPath": "hindsight-api-slim/hindsight_api/engine/providers/gemini_llm.py",
+      "inputSha256": "bc60ecc26214f08c7c1021107f302e2892d2ea16e7e81eabb823cac36273f0c4",
+      "patchPath": "vendor_patches.py",
+      "purpose": "Import the SAME original-name/default ContextVar from the fixed stdlib-only Pion module, so wrapper/provider token semantics remain identical. Does not enable, authenticate or fall back to Gemini."
+    },
+    {
+      "inputPath": "hindsight-api-slim/hindsight_api/engine/providers/__init__.py",
+      "inputSha256": "ba35543c65d3166834eb0b03ce20da749dc384793d7b64c1eaef3ff4458df41a",
+      "replacementPath": "providers_lazy_init.py",
+      "purpose": "Keep the exact public provider exports lazy: the legacy _client type inspection must not import unrelated Google/Anthropic/etc SDKs. Actual provider construction is separately restricted to the owned Pion gateway port; no algorithm substitution."
+    },
+    {
+      "inputPath": "hindsight-api-slim/hindsight_api/extensions/__init__.py",
+      "inputSha256": "60ca6bb95059a18e252e33f868af9d2351b45a622d384e459d6d9970ec0ccd93",
+      "replacementPath": "extensions_lazy_init.py",
+      "purpose": "Keep the exact exported extension interfaces lazy; constructing the private engine's validator/regex defense must not import unexposed MCP/FastMCP/HTTP entrypoints. This does not grant plugin loading or replace algorithms."
+    }
+  ],
+  "dependencyPatches": [
+    {
+      "package": "urllib3",
+      "version": "2.8.0",
+      "license": "MIT",
+      "wheelSha256": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3",
+      "inputPath": "python-packages/urllib3/util/connection.py",
+      "inputSha256": "2633bbdb69731e5ccb5cf4e4afd65605d86c7979cc5633126f50c92d5ad74a74",
+      "patchPath": "vendor_patches.py",
+      "purpose": "IPv4-only private memory runtime: fix HAS_IPV6=false rather than probing ::1 with socket.bind during import. Preserve fixed dependency algorithms and all HTTP authorization gates."
+    }
+  ],
+  "policy": "Build-time new staging tree only; verify pinned input before applying; record input/replacement/output digests and carry upstream licenses. This record/marker is not runtime authorization; production host release trust and all other bootstrap/vendor gates are still required."
+}

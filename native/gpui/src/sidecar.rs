@@ -24,7 +24,12 @@ impl Sidecar {
             return Err("Node and sidecar must be explicit absolute file paths".into());
         }
         // No inherited NODE_OPTIONS, SDK roots, auth or desktop control handles.
-        let child = Command::new(node).arg(entry).env_clear()
+        let mut command = Command::new(node);
+        command.arg(entry).env_clear();
+        // Windows needs the system directory to initialize Node's random source.
+        #[cfg(windows)]
+        command.envs(std::env::var_os("SystemRoot").map(|root| ("SystemRoot", root)));
+        let child = command
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()
             .map_err(|e| format!("sidecar spawn: {e}"))?;
         let mut this = Self { child, input: None, events: mpsc::channel().1, reader: None, finished: false };
