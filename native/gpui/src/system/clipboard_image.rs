@@ -3,7 +3,9 @@
 //! bytes, NOT RenderImage; assets.rs documents RenderImage as BGRA. Decode the
 //! encoded PNG directly to RGBA here: no guessed BGRA swap, asset cache or G1.
 #![expect(dead_code, reason = "P6 clipboard PNG snapshot and no-replace save await glass workspace wiring")]
-use std::{io::{self, Cursor, Write}, path::{Component, Path, PathBuf}, sync::Arc};
+use std::{io::Cursor, path::{Component, Path, PathBuf}, sync::Arc};
+#[cfg(target_os = "linux")]
+use std::io::{self, Write};
 use image::{codecs::png::{PngDecoder, PngEncoder}, DynamicImage, ImageDecoder, ImageEncoder};
 
 pub(crate) struct Snapshot { pub width: u32, pub height: u32, rgba: Vec<u8> }
@@ -73,13 +75,13 @@ pub(crate) fn output_path(path: &Path) -> Result<(), String> {
     let value = path.to_str().ok_or("输出路径须为 UTF-8。")?;
     if !path.is_absolute() || value.chars().any(|c| c.is_control()
         || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-        || path.components().any(|c| !matches!(c, Component::RootDir | Component::Normal(_)))
+        || path.components().any(|c| !matches!(c, Component::Prefix(_) | Component::RootDir | Component::Normal(_)))
         || path.file_name().is_none() || path.extension().and_then(|s| s.to_str())
             .is_none_or(|s| !s.eq_ignore_ascii_case("png")) {
         return Err("请选择绝对 UTF-8 新 PNG 路径；控制字符与路径跳转拒绝。".into());
     }
     // components() normalizes embedded '.', so explicitly reject those too.
-    if value.split('/').any(|p| p == "." || p == "..") { return Err("输出路径含跳转。".into()); }
+    if value.split(std::path::is_separator).any(|p| p == "." || p == "..") { return Err("输出路径含跳转。".into()); }
     Ok(())
 }
 // Compare real FD/path snapshots; a reused pathname never supplies identity.

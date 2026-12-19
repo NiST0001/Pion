@@ -97,6 +97,8 @@ pub struct LocalFilePicker {
     save_places: Option<Box<dyn Fn(PlaceEdit) -> Result<Places, String>>>,
     pictures: pictures::Loader,
     files: oneiron_files::session::Session,
+    #[cfg(any(windows, target_os = "macos"))]
+    copied_files: Option<gpui::ClipboardItem>,
     scan_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     scale: i8,
     reads: Vec<Task<()>>,

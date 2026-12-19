@@ -1,0 +1,135 @@
+name: Desktop installers (manual, unsigned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorize_ci_dependencies:
+        description: Allow CI downloads, native addon loading, builds and unsigned workflow artifacts
+        type: boolean
+        default: false
+      windows_runtime_run_id:
+        description: Optional run ID for oneiron-runtime-win32-x64 (runtime.tar) in this repository
+        type: string
+        default: ''
+      macos_arm64_runtime_run_id:
+        description: Optional run ID for oneiron-runtime-darwin-arm64 (runtime.tar) in this repository
+        type: string
+        default: ''
+      macos_x64_runtime_run_id:
+        description: Optional run ID for oneiron-runtime-darwin-x64 (runtime.tar) in this repository
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  installer:
+    if: inputs.authorize_ci_dependencies
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            platform: win32
+            arch: x64
+            target: x86_64-pc-windows-msvc
+            runtime_input: windows_runtime_run_id
+            installer: Oneiron-*-windows-x64-setup.exe
+          - os: macos-15
+            platform: darwin
+            arch: arm64
+            target: aarch64-apple-darwin
+            runtime_input: macos_arm64_runtime_run_id
+            installer: Oneiron-*-macos-arm64.dmg
+          - os: macos-15-intel
+            platform: darwin
+            arch: x64
+            target: x86_64-apple-darwin
+            runtime_input: macos_x64_runtime_run_id
+            installer: Oneiron-*-macos-x64.dmg
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.24.0'
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      # The locked node-pty tarball carries these three prebuilds. Keep optional
+      # native Rollup/esbuild packages for Vite; skip node-gyp and lifecycle hooks.
+      - run: npm ci --include=dev --include=optional --ignore-scripts --no-audit --no-fund
+      - run: node scripts/apply-sdk-patches.mjs
+      - name: Stage this Node and its license, probe ABI and load the PTY addons without a shell
+        run: node scripts/desktop-package/ci-runtime.mjs --runtime out/desktop-runtime --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+
+      # A tar member preserves macOS executable bits and relative symlinks across artifact storage.
+      - name: Get the selected target's prepared PostgreSQL and optional Hindsight
+        if: inputs[matrix.runtime_input] != ''
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs[matrix.runtime_input] }}
+          name: oneiron-runtime-${{ matrix.platform }}-${{ matrix.arch }}
+          path: out/desktop-assets
+      - name: Collect the supplied runtime without starting it
+        if: inputs[matrix.runtime_input] != ''
+        shell: bash
+        run: |
+          tar -xf out/desktop-assets/runtime.tar -C out/desktop-assets
+          args=(--runtime out/desktop-runtime --postgres out/desktop-assets/postgres)
+          dev4=out/desktop-assets/hindsight-facts-v1-dev4
+          if [[ -d "$dev4" ]]; then args+=(--hindsight "$dev4"); fi
+          node scripts/desktop-runtime/prepare.mjs "${args[@]}"
+
+      - name: Locate Inno Setup 6 or install it on the CI runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --version=6.4.3 --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          (Get-Item $compiler).DirectoryName >> $env:GITHUB_PATH
+      - name: Fetch locked inputs with native/gpui/rust-toolchain.toml for the offline build
+        working-directory: native/gpui
+        run: |
+          rustup toolchain install --no-self-update
+          cargo fetch --locked --target ${{ matrix.target }}
+      - name: Record normal Rust dependencies and their declared licenses for this target
+        working-directory: native/gpui
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo tree --locked --offline --target "${{ matrix.target }}" -e normal --prefix none --format '{p}|{l}' |
+            sed -E 's/ \(.*\)\|/|/;s/ \(\*\)$//' | LC_ALL=C sort -u > ../../out/desktop-runtime/metadata/rust-licenses.txt
+      - name: Build GPUI release and all production Node entries
+        run: npm run build
+      # A separate signing workflow can omit --installer and start from
+      # out/desktop/{pion,Oneiron.iss} or out/desktop/image/Oneiron.app.
+      - name: Generate the unsigned Inno Setup installer or DMG
+        run: node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --installer
+      - name: Probe the assembled Windows diagnostic sidecar without opening a window
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call out\desktop\pion\pion.cmd --probe-only
+      - name: Probe the assembled macOS diagnostic sidecar without opening a window
+        if: runner.os == 'macOS'
+        run: out/desktop/image/Oneiron.app/Contents/MacOS/pion --probe-only
+      - name: Exercise the packaged Git worker on isolated worktree fixtures
+        env:
+          PION_GIT_FS_HELPER: ${{ github.workspace }}/out/desktop/${{ runner.os == 'Windows' && 'pion/bin/pion-native.exe' || 'image/Oneiron.app/Contents/MacOS/Oneiron' }}
+        run: npm run test:backend -- tests/unit/host/native/native-p4-git-source.test.ts tests/unit/host/native/native-p4-discard-transaction.test.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Oneiron-unsigned-${{ matrix.target }}
+          path: out/desktop/${{ matrix.installer }}
+          if-no-files-found: error
+          compression-level: 0

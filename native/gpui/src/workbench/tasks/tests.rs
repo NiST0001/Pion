@@ -335,6 +335,33 @@ fn run_usage_unknown_is_preserved() {
 }
 
 #[test]
+fn run_detail_updates_only_the_matching_selection_and_run() {
+    let scope = BusinessScope {
+        target: Some(ConversationTarget::new_session("/p".into())),
+        epoch: 1, selection: 2, active: true,
+    };
+    let source = json!({"cwd":"/p", "backendId":"b", "revision":1});
+    let mut state = TaskState::default();
+    assert!(state.snapshot(&scope, &json!({
+        "scope":source, "taskState":"unavailable", "runsState":"available",
+        "runs":[{"id":"r", "state":"running", "tools":[]}]
+    })));
+    let detail = json!({"scope":source, "run":{
+        "id":"r", "state":"completed", "usage":{"total":17}, "tools":[{"name":"read", "state":"done"}]
+    }});
+    let other = BusinessScope { selection: 3, ..scope.clone() };
+    assert!(!state.run_detail(&other, &detail));
+    assert_eq!(state.runs[0].state, "running");
+    assert!(state.run_detail(&scope, &detail));
+    assert_eq!(state.runs[0].total, Some(17));
+    assert_eq!(state.runs[0].tools[0].name, "read");
+    let mut unknown = detail;
+    unknown["run"]["id"] = json!("other");
+    assert!(!state.run_detail(&scope, &unknown));
+    assert_eq!(state.runs.len(), 1);
+}
+
+#[test]
 fn only_accepted_live_snapshot_marks_empty_data_unavailable() {
     let scope = BusinessScope {
         target: Some(ConversationTarget::new_session("/p".into())),

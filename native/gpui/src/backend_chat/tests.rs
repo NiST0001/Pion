@@ -328,19 +328,22 @@ fn failed_state_read_does_not_keep_running_flags_from_a_retired_backend() {
 }
 
 #[test]
-fn startup_project_receipt_replaces_placeholder_without_opening_a_runtime() {
-    let mut chat = BackendChat::new(Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1))), "/".into()).unwrap();
-    chat.discover_startup_project();
+fn startup_project_receipt_sets_first_workspace_without_opening_a_runtime() {
+    let owner = Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1)));
+    assert!(BackendChat::new(owner.clone(), "relative".into()).is_err());
+    let mut chat = BackendChat::discovering(owner).unwrap();
+    assert!(chat.cwd().is_empty());
     assert!(!chat.has_workspace());
     assert_eq!(chat.terminal_scope(), None);
     let pending = Pending { method: Method::Status, scope: None, visibility: 0, anchor: None,
         explicit_history: false, history_retired: false, runtime_changed: false };
+    let cwd = if cfg!(windows) { r"\\server\share\real-worktree" } else { "/fixture/real-worktree" };
     let response = Response { connection_epoch: 1, ticket: 1, id: 1, method: Method::Status,
-        result: Ok(json!({"startupCwd": "/fixture/real-worktree"})) };
+        result: Ok(json!({"startupCwd": cwd})) };
     assert!(matches!(chat.receive(pending, response, false), Some(BackendEvent::Changed)));
     assert!(chat.has_workspace());
-    assert_eq!(chat.cwd(), "/fixture/real-worktree");
-    assert_eq!(chat.terminal_scope(), Some((0, "/fixture/real-worktree")));
+    assert_eq!(chat.cwd(), cwd);
+    assert_eq!(chat.terminal_scope(), Some((0, cwd)));
     assert!(!chat.advance_row_open());
     assert!(chat.selection().is_none());
 }

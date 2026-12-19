@@ -96,10 +96,11 @@ describe('CommandRunner close receipts', () => {
 
   it.each(['original-first', 'helper-first'] as const)('joins both Windows closes: %s', async (order) => {
     vi.useFakeTimers()
-    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' }, env: { value: {} } }))
     const original = Object.assign(child(), { pid: 42 })
-    const gentle = child('taskkill', ['/PID', '42', '/T'])
-    const force = child('taskkill', ['/PID', '42', '/T', '/F'])
+    const killer = 'C:\\Windows\\System32\\taskkill.exe'
+    const gentle = child(killer, ['/PID', '42', '/T'])
+    const force = child(killer, ['/PID', '42', '/T', '/F'])
     mocks.spawn.mockReturnValueOnce(original).mockReturnValueOnce(gentle).mockReturnValueOnce(force)
     const runner = new CommandRunner()
     const pending = runner.run('windows', spec, vi.fn())
@@ -112,6 +113,7 @@ describe('CommandRunner close receipts', () => {
     await Promise.resolve()
     await vi.advanceTimersByTimeAsync(2_000)
     expect(mocks.spawn).toHaveBeenCalledTimes(3)
+    expect(mocks.spawn.mock.calls.slice(1).map(([exe]) => exe)).toEqual([killer, killer])
     const closeOriginal = (): void => { original.emit('exit', null, 'SIGTERM'); original.emit('close', null, 'SIGTERM') }
     const closeHelper = (): void => { force.emit('exit', 0, null); force.emit('close', 0, null) }
     if (order === 'original-first') closeOriginal()

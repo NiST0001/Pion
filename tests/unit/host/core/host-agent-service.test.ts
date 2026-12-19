@@ -31,7 +31,7 @@ it('reports cached status without opening SDK or taking a profile-wide lease', a
   try {
     const status = await service.request({ kind: 'request', id: 1, method: 'control.status', params: null })
     expect(status).toMatchObject({ agentEnabled: true, clipboard: 'unavailable',
-      externalUrl: process.platform === 'linux' ? 'available' : 'unavailable', hardware: 'unavailable' })
+      externalUrl: ['linux', 'darwin', 'win32'].includes(process.platform) ? 'available' : 'unavailable', hardware: 'unavailable' })
     await expect(lstat(sdkAgentDir)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await service.request({ kind: 'request', id: 2, method: 'question.settings.get', params: null })).toEqual({ timeoutMinutes: 10 })
     await service.request({ kind: 'request', id: 3, method: 'question.settings.set', params: { timeoutMinutes: null } })

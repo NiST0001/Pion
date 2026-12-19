@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { access, readdir } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { readdir } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import type { CreationGuard, GenerationJob, OpenProject, VisualModelSpec } from '../../../shared/creation'
 import { CommandRunner } from '../../command-runner'
+import { localProgram } from '../programs'
 import { downloadDirectory, mapRequest, reportPercent, type Mapping, type Result, type VisualKind } from './mapping'
 
 const binary = 'jimeng-novel'
@@ -38,20 +37,16 @@ interface Receipt {
 }
 
 async function localRunner(): Promise<Runner> {
-  for (const bin of [...(process.env.PATH ?? '').split(delimiter), join(homedir(), '.local', 'bin')]) {
-    if (!bin) continue
-    const executable = join(bin, binary)
-    try { await access(executable, constants.X_OK) } catch { continue }
-    const runner = new CommandRunner()
-    return async args => {
-      let stdout = ''
-      const result = await runner.run(randomUUID(), { executable, args, cwd: process.cwd() }, chunk => {
-        if (chunk.stream === 'stdout') stdout += chunk.text
-      })
-      return { exitCode: result.exitCode, stdout }
-    }
+  const executable = await localProgram(binary)
+  if (!executable) throw new Error(`未找到 ${binary}，请检查 PATH 或 ~/.local/bin`)
+  const runner = new CommandRunner()
+  return async args => {
+    let stdout = ''
+    const result = await runner.run(randomUUID(), { executable, args, cwd: process.cwd() }, chunk => {
+      if (chunk.stream === 'stdout') stdout += chunk.text
+    })
+    return { exitCode: result.exitCode, stdout }
   }
-  throw new Error(`未找到 ${binary}，请检查 PATH 或 ~/.local/bin`)
 }
 
 async function command(run: Runner, args: string[], guard?: CreationGuard) {

@@ -1,11 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, toNamespacedPath } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { nativeBuildRuntime, nativeCatalogArguments, nativeRuntimeConfig, nativeWorkspaceArguments, nativeWindowEnvironment } from '../../scripts/native-dev-runtime.mjs'
+import { nativeBuildRuntime, nativeCargoReport, nativeCatalogArguments, nativePionDirectories, nativeRuntimeConfig, nativeWorkspaceArguments, nativeWindowEnvironment } from '../../scripts/native-dev-runtime.mjs'
+
+const windows = process.platform === 'win32'
 
 test('confirmed profile migration copies the old tree once and retains the replaced profile', async t => {
   const root = await mkdtemp(join(tmpdir(), 'oneiron-migrate-'))
@@ -78,8 +80,23 @@ test('no business roots or artifacts are inferred; invalid opt-ins fail closed',
   }
 })
 
-test('regular Linux Oneiron and actual Pi SDK paths resolve without initializing state', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'pion-directory-fixture-'))
+test('desktop profiles use the platform config directory and preserve SDK and profile overrides', () => {
+  const env = { APPDATA: 'D:\\Roaming Data', XDG_CONFIG_HOME: '/custom config' }
+  for (const [platform, home, expected] of [
+    ['win32', 'C:\\Users\\开发者', 'D:\\Roaming Data\\oneiron'],
+    ['darwin', '/Users/开发者', '/Users/开发者/Library/Application Support/oneiron'],
+    ['linux', '/home/开发者', '/custom config/oneiron']
+  ]) {
+    const sdkAgentDir = `${home}/my sdk`
+    const directories = env => nativePionDirectories(() => sdkAgentDir, { platform, home, env })
+    assert.deepEqual(directories(env), { userData: expected, sdkAgentDir })
+    assert.deepEqual(directories({ ...env, PION_USER_DATA_DIR: expected + '-custom' }), { userData: expected + '-custom', sdkAgentDir })
+    if (platform === 'win32') assert.equal(directories({ APPDATA: 'relative' }).userData, home + '\\AppData\\Roaming\\oneiron')
+  }
+})
+
+test('regular Oneiron and actual Pi SDK paths resolve without initializing state', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'pion-directory-fixture-')))
   try {
     const runtime = new URL('../../scripts/native-dev-runtime.mjs', import.meta.url).href
     const sdk = new URL('../../node_modules/@earendil-works/pi-coding-agent/dist/config.js', import.meta.url).href
@@ -87,20 +104,23 @@ test('regular Linux Oneiron and actual Pi SDK paths resolve without initializing
 import { getAgentDir } from ${JSON.stringify(sdk)}
 console.log(JSON.stringify(nativePionDirectories(getAgentDir)))`
     const directories = (env = {}) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', command], {
-      cwd: home, env: { HOME: home, ...env }, encoding: 'utf8'
+      cwd: home, env: { HOME: home, ...(windows && { USERPROFILE: home, SystemRoot: process.env.SystemRoot }), ...env }, encoding: 'utf8'
     }))
-    const defaults = { userData: join(home, '.config/oneiron'), sdkAgentDir: join(home, '.pi/agent') }
+    const config = windows ? 'AppData/Roaming' : process.platform === 'darwin' ? 'Library/Application Support' : '.config'
+    const defaults = { userData: join(home, config, 'oneiron'), sdkAgentDir: join(home, '.pi/agent') }
     assert.deepEqual(directories(), defaults)
     assert.deepEqual(directories({ XDG_DATA_HOME: '/installer-only', XDG_CONFIG_HOME: 'relative', PION_USER_DATA_DIR: '  ' }), defaults)
-    assert.deepEqual(directories({ XDG_CONFIG_HOME: join(home, 'custom config'), PI_CODING_AGENT_DIR: '~/.pion/agent' }), {
-      userData: join(home, 'custom config/oneiron'), sdkAgentDir: join(home, '.pion/agent')
+    assert.deepEqual(directories({ XDG_CONFIG_HOME: join(home, 'custom config'), APPDATA: join(home, 'custom config'), PI_CODING_AGENT_DIR: '~/.pion/agent' }), {
+      userData: process.platform === 'darwin' ? defaults.userData : join(home, 'custom config/oneiron'), sdkAgentDir: join(home, '.pion/agent')
     })
     assert.deepEqual(directories({ XDG_CONFIG_HOME: '/unused', PION_USER_DATA_DIR: ' override ', PI_CODING_AGENT_DIR: pathToFileURL(join(home, 'my agent')).href }), {
       userData: join(home, 'override'), sdkAgentDir: join(home, 'my agent')
     })
     assert.deepEqual(await readdir(home), [])
     await mkdir(defaults.userData, { recursive: true })
-    await symlink(join(home, 'does not exist'), join(defaults.userData, '.pion-profile-writer.lock'))
+    const marker = join(defaults.userData, '.pion-profile-writer.lock')
+    if (windows) await writeFile(marker, 'fixture')
+    else await symlink(join(home, 'does not exist'), marker)
     assert.deepEqual(directories(), defaults)
     assert.deepEqual(await readdir(defaults.userData), ['.pion-profile-writer.lock'])
   } finally { await rm(home, { recursive: true, force: true }) }
@@ -199,8 +219,18 @@ test('explicit public metadata configuration requires both roots without stat or
     await writeFile(path, JSON.stringify({ catalogCodingRoot: '/coding' }))
     assert.throws(() => nativeRuntimeConfig(root), /must be paired/)
     await writeFile(path, JSON.stringify({ ...config, sdkAgentDir: '/auth' }))
-    assert.throws(() => nativeRuntimeConfig(root), /Invalid native/)
+    assert.deepEqual(nativeRuntimeConfig(root), config)
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('Cargo reports the current platform executable even with a namespaced Windows manifest', () => {
+  const manifest = join(process.cwd(), 'native', 'gpui', 'Cargo.toml')
+  const report = nativeCargoReport(manifest)
+  const artifact = { reason: 'compiler-artifact', target: { name: 'pion-native-dev', kind: ['bin'] }, executable: process.execPath }
+  report.onLine(JSON.stringify({ ...artifact, manifest_path: join(process.cwd(), 'other', 'Cargo.toml') }))
+  report.onLine(JSON.stringify({ ...artifact, manifest_path: windows ? toNamespacedPath(manifest.toLowerCase()) : manifest }))
+  report.onLine(JSON.stringify({ reason: 'build-finished', success: true }))
+  assert.equal(report.result().executable, process.execPath)
 })
 
 test('loads explicit local caches, preserves environment overrides and disables downloads', async () => {
@@ -213,20 +243,26 @@ test('loads explicit local caches, preserves environment overrides and disables 
     await mkdir(join(cargo, 'bin'), { recursive: true })
     await mkdir(rustup)
     await mkdir(override)
-    await writeFile(join(cargo, 'bin/cargo'), 'fixture')
+    const executable = join(cargo, windows ? 'bin/cargo.exe' : 'bin/cargo')
+    await writeFile(executable, 'fixture')
     const config = join(root, 'native/gpui/dev-runtime.local.json')
     await writeFile(config, JSON.stringify({ CARGO_HOME: cargo, RUSTUP_HOME: rustup, CARGO_TARGET_DIR: join(root, 'target') }))
     const build = nativeBuildRuntime(root, {})
-    assert.equal(build.cargo, join(cargo, 'bin/cargo'))
+    assert.equal(build.cargo, executable)
     assert.equal(build.target, join(root, 'target'))
     assert.equal(build.env.RUSTUP_AUTO_INSTALL, '0')
     assert.equal(build.env.CARGO_NET_OFFLINE, 'true')
-    assert.equal(nativeBuildRuntime(root, { CARGO_HOME: override }).env.CARGO_HOME, override)
+    const inherited = windows ? { Cargo_Home: override, Cargo_Net_Offline: 'false' } : { CARGO_HOME: override }
+    const overridden = nativeBuildRuntime(root, inherited)
+    assert.equal(overridden.env.CARGO_HOME, override)
+    assert.equal(overridden.env.CARGO_NET_OFFLINE, 'true')
+    assert.equal(overridden.env.Cargo_Net_Offline, undefined)
     await writeFile(config, '{broken')
     assert.throws(() => nativeBuildRuntime(root, {}), /Invalid native/)
     await writeFile(config, JSON.stringify({ CARGO_HOME: 'relative' }))
     assert.throws(() => nativeBuildRuntime(root, {}), /absolute path/)
     await writeFile(config, JSON.stringify({ NODE_OPTIONS: '--import anything' }))
-    assert.throws(() => nativeBuildRuntime(root, {}), /Invalid native/)
+    assert.deepEqual(nativeRuntimeConfig(root), {})
+    assert.equal(nativeBuildRuntime(root, {}).env.NODE_OPTIONS, undefined)
   } finally { await rm(root, { recursive: true, force: true }) }
 })

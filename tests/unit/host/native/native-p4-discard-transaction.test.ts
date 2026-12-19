@@ -7,7 +7,10 @@ import type { CommandChunk, CommandSpec } from '../../../../src/main/command-run
 import { createNativeP4GitSource } from '../../../../src/host/native/business/git-source'
 
 const dirs: string[] = []
-afterEach(async () => { await Promise.all(dirs.splice(0).map(d => rm(d, { recursive: true, force: true }))) })
+afterEach(async () => {
+  vi.unstubAllGlobals(); vi.unstubAllEnvs()
+  await Promise.all(dirs.splice(0).map(d => rm(d, { recursive: true, force: true })))
+})
 async function fixture(path = 'file') {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'pion-native-discard-')))
   dirs.push(cwd)
@@ -32,12 +35,14 @@ async function fixture(path = 'file') {
     return { exitCode: 0, durationMs: 0, cancelled: false, timedOut: false,
       closeReceipt: { version: 1 as const, boundary: 'child-and-stdio-closed' as const } }
   }) }
-  const source = createNativeP4GitSource({ git, runner, assertCurrent() {}, assertTrusted() {}, assertMutationReady() {} })
+  const source = createNativeP4GitSource({ git, runner, gitFsHelper: process.env.PION_GIT_FS_HELPER,
+    assertCurrent() {}, assertTrusted() {}, assertMutationReady() {} })
   return { cwd, git, source, path, async args() { return { ...await source.captureSource(cwd), snapshotId: 's', paths: [path],
     message: null, confirmed: true as const, sideEffectsConfirmed: true as const } } }
 }
-describe.skipIf(process.platform !== 'linux')('native untracked discard actual FS transaction, mock Git runner', () => {
-  it('awaits unlink and preserves completed effect after follow-up rejection', async () => {
+describe('native untracked discard actual FS transaction, mock Git runner', () => {
+  it.runIf(process.platform === 'linux' || process.env.PION_GIT_FS_HELPER)('awaits unlink and preserves completed effect after follow-up rejection', async () => {
+    if (process.platform === 'linux' && process.env.PION_GIT_FS_HELPER) vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
     const f = await fixture(); await writeFile(join(f.cwd, f.path), 'contents')
     const args = await f.args()
     await expect(f.source.mutate!('discard', args, () => {})).resolves.toMatchObject({ operation: 'discard',
@@ -45,11 +50,21 @@ describe.skipIf(process.platform !== 'linux')('native untracked discard actual F
     await expect(readFile(join(f.cwd, f.path))).rejects.toMatchObject({ code: 'ENOENT' })
     await f.source.shutdown()
   })
+  it('keeps untracked files when handle-relative unlink is unavailable', async () => {
+    vi.stubEnv('PION_GIT_FS_HELPER', undefined)
+    const f = await fixture()
+    await writeFile(join(f.cwd, f.path), 'contents')
+    const args = await f.args()
+    if (process.platform === 'linux') vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+    await expect(f.source.mutate!('discard', args, () => {})).rejects.toThrow('handle-relative filesystem helper unavailable')
+    expect(await readFile(join(f.cwd, f.path), 'utf8')).toBe('contents')
+    await f.source.shutdown()
+  })
   it('refuses symlink ancestors without reading or deleting the outside target', async () => {
     const f = await fixture('linked/file')
     const outside = await realpath(await mkdtemp(join(tmpdir(), 'pion-native-discard-outside-'))); dirs.push(outside)
-    await writeFile(join(outside, 'file'), 'outside'); await symlink(outside, join(f.cwd, 'linked'))
-    await expect(f.source.captureSource(f.cwd)).rejects.toBeDefined()
+    await writeFile(join(outside, 'file'), 'outside'); await symlink(outside, join(f.cwd, 'linked'), 'junction')
+    await expect(f.source.mutate!('discard', await f.args(), () => {})).rejects.toThrow('symlink ancestor')
     expect(await readFile(join(outside, 'file'), 'utf8')).toBe('outside')
     expect(f.git.discardPaths).not.toHaveBeenCalled(); await f.source.shutdown()
   })

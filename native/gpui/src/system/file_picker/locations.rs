@@ -84,7 +84,7 @@ impl Browser {
                         Ok(volumes) => for v in volumes {
                             if let Some(mount) = v.mount {
                                 sheet.add(format!("{}　{}", v.label, mount.display()), Cmd::Visit(mount.clone()));
-                                if mount != Path::new("/") { sheet.add(format!("卸载 {}", v.device), Cmd::Device("unmount".into(), v.device)); }
+                                if mount.parent().is_some() { sheet.add(format!("卸载 {}", v.device), Cmd::Device("unmount".into(), v.device)); }
                             } else {
                                 sheet.add(format!("挂载 {}", v.label), Cmd::Device("mount".into(), v.device));
                             }

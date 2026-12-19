@@ -12,16 +12,17 @@ const stat = path => lstatSync(path, { bigint: true, throwIfNoEntry: false })
 const id = info => info && `${info.dev}:${info.ino}`
 const stamp = info => `${id(info)}:${info.mode}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
 const digest = value => createHash('sha256').update(value).digest('hex')
+const windows = process.platform === 'win32'
 const euid = () => BigInt(process.geteuid())
 const cacheFile = '.pion-native-dev-bundle-v1'
 const magic = 'pion-native-dev-bundle-v1\n'
 const receipt = '.pion-build-outputs.json'
 const maxBundleBytes = 32 * 1024 * 1024
 
-// Read an exact regular file snapshot without following the final component or blocking on a FIFO.
+// POSIX opens also reject a final symlink and avoid blocking on a FIFO.
 function readRegular(path, before, length) {
   if (!before?.isFile()) throw new Error('Expected a regular native Node file')
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const fd = openSync(path, windows ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     let bytes
     if (length === undefined) bytes = readFileSync(fd)
@@ -45,6 +46,8 @@ const files = ['package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.n
   ...['@earendil-works/pi-ai', 'node-pty', 'typebox'].map(name => `node_modules/${name}/package.json`)]
 
 export function nativeDevInputs(root) {
+  // The persistent bundle requires a POSIX owner and mode. Windows runs from a fresh stage.
+  if (windows) return { skipReason: 'Windows uses a per-launch Node stage' }
   const hash = createHash('sha256')
   const add = (...parts) => hash.update(JSON.stringify(parts)).update('\n')
   let skipReason
@@ -153,7 +156,7 @@ function makeStage(root, parent, fallback) {
     let linked
     try {
       if (fallback) {
-        symlinkSync(modules, link, 'dir')
+        symlinkSync(modules, link, windows ? 'junction' : 'dir')
         linked = stat(link)
       }
       const check = () => checkStage(path)
@@ -165,7 +168,7 @@ function makeStage(root, parent, fallback) {
       } }
     } catch (error) {
       // Clean only the newly created empty stage and its own dependency link.
-      if (info?.isDirectory() && info.uid === euid() && info.dev === parent.info.dev && id(stat(created)) === id(info)) {
+      if (info?.isDirectory() && (windows || info.uid === euid()) && info.dev === parent.info.dev && id(stat(created)) === id(info)) {
         try {
           if (linked?.isSymbolicLink() && id(linked) === id(stat(link)) && readlinkSync(link) === modules) unlinkSync(link)
           rmdirSync(created)
@@ -183,12 +186,15 @@ export function ownNativeDevStage(worktree) {
 
   const modules = nativeWorktreeRealpath(root, join(root, 'node_modules'))
   if (!stat(modules)?.isDirectory()) throw new Error(`Expected this worktree's node_modules directory: ${modules}`)
-  const name = `.pion-native-dev-${euid()}-${digest(root)}`
+  const name = `.pion-native-dev-${windows ? 'win32' : euid()}-${digest(root)}`
   // statfs free space is filesystem-wide: a shared /tmp may have almost no per-user quota.
   // Keep a caller's non-default temp location first; otherwise use the user's cache before /tmp.
   const temp = tmpdir()
-  const cacheBases = [process.env.XDG_CACHE_HOME, join(homedir(), '.cache')].filter(base => base && base !== '/tmp' && isAbsolute(base))
-  for (const base of new Set([...(temp === '/tmp' ? [] : [temp]), ...cacheBases, '/tmp'])) {
+  const hostCaches = windows ? [process.env.LOCALAPPDATA] : process.platform === 'darwin'
+    ? [join(homedir(), 'Library', 'Caches')] : [process.env.XDG_CACHE_HOME, join(homedir(), '.cache')]
+  const cacheBases = hostCaches.filter(base => base && base !== '/tmp' && isAbsolute(base))
+  const bases = windows ? [temp, ...cacheBases] : [...(temp === '/tmp' ? [] : [temp]), ...cacheBases, '/tmp']
+  for (const base of new Set(bases)) {
     try {
       if (!isAbsolute(base) || resolve(base) !== base) throw new Error(`Expected an absolute canonical staging base: ${base}`)
       if (cacheBases.includes(base) && !stat(base)) {
@@ -197,10 +203,10 @@ export function ownNativeDevStage(worktree) {
       return makeStage(root, stageParent(base, name, 0o700), true)
     } catch (error) { failures.push(stageWriteError(error, base).message) }
   }
-  throw new Error(`No safe private native Node stage/cache location. Set TMPDIR to an existing private POSIX directory. ${failures.join('; ')}`)
+  throw new Error(`No private native Node stage/cache location. Set ${windows ? 'TEMP' : 'TMPDIR'} to an existing private directory. ${failures.join('; ')}`)
 }
 
-const ownedFile = info => info?.isFile() && info.uid === euid() && (info.mode & 0o777n) === 0o400n && info.nlink === 1n
+const ownedFile = info => !windows && info?.isFile() && info.uid === euid() && (info.mode & 0o777n) === 0o400n && info.nlink === 1n
 function withCacheFile(stage, use) {
   stage.check()
   const dir = stageParent(stage.out, '.pion-native-dev-cache', 0o700)

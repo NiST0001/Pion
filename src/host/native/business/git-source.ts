@@ -13,6 +13,7 @@ import { type NativeGitConflictArgs, type NativeGitSnapshot, type NativeGitMutat
 import { GIT_COMMIT_TREE_PAGE_SIZE } from '../../../shared/git-commit-tree'
 import { invokeNativeWorktreeLifecycle, type NativeWorktreeLifecyclePort, type WorktreeTarget } from './worktrees'
 import { takeNativeWorktreeClosedFailure } from './worktree-helper'
+import { changeGitFile, gitDirectoryHash } from './git-fs'
 
 const ENV = Object.freeze({ GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', GIT_LITERAL_PATHSPECS: '1' })
 const CONFIG = ['--no-lazy-fetch', '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'diff.external=', '-c', 'core.hooksPath=/dev/null']
@@ -52,6 +53,12 @@ const inode = (s: BigIntStats): string => `${s.dev}:${s.ino}`
 const fileVersion = (s: BigIntStats): string => `${inode(s)}:${s.mode}:${s.size}:${s.mtimeNs}`
 const entryStamp = (s?: BigIntStats): string => s ? `${fileVersion(s)}:${s.ctimeNs}` : 'missing'
 const entry = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false })
+// Git for Windows prints C:/... and //server/share/... . Only translate separators
+// in filesystem fields; keep Git pathspecs, refs, patches and selected cwd literal.
+const nativePath = (path: string): string => sep === '\\' ? path.replaceAll('/', sep) : path
+const gitPathLine = (line: string): string => nativePath(line.replace(sep === '\\' ? /\r?\n$/ : /\n$/, ''))
+// Darwin's <fcntl.h> O_NOFOLLOW_ANY also covers every ancestor of an open(2).
+const DARWIN_NOFOLLOW_ANY = 0x20000000
 const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
 type ConflictSourceFacts = { recheckAdmin(): Promise<void>; files: ReadonlyMap<string, string> }
 const exact = (cwd: string): void => {
@@ -71,6 +78,8 @@ export function createNativeP4GitSource(options: {
   assertTrusted?(cwd: string): void
   assertMutationReady?(cwd: string): void
   worktreeLifecycle?: NativeWorktreeLifecyclePort
+  /** The interactive desktop binary implements --git-fs-worker, alongside JPEG preview. */
+  gitFsHelper?: string
   runner: Pick<CommandRunner, 'run'>
   assertCurrent(): void
 }): NativeP4GitPorts & {
@@ -78,6 +87,7 @@ export function createNativeP4GitSource(options: {
   retire(): void; shutdown(): Promise<void>
 } {
   let retired = false
+  const { gitFsHelper } = options
   const pending = new Set<Promise<unknown>>()
   const heldHandles = new Set<Awaited<ReturnType<typeof open>>>()
   const live = (): void => {
@@ -103,7 +113,10 @@ export function createNativeP4GitSource(options: {
     }
     const filters = args[0] === 'status' || args[0] === 'diff' ? await disabledFilters(cwd) : []
     const argv = [...CONFIG, ...filters, args[0], ...(args[0] === 'diff' ? ['--no-ext-diff', '--no-textconv', '--ignore-submodules=all'] : args[0] === 'status' ? ['--ignore-submodules=all'] : []), ...args.slice(1)]
-    return executeCommand(cwd, argv, processOptions)
+    const output = await executeCommand(cwd, argv, processOptions)
+    // History parses Git's LF-terminated metadata exactly. Never rewrite -z log records.
+    if (history && sep === '\\' && args[0] !== 'log') return Buffer.from(output.toString('utf8').replace(/\r\n/g, '\n'))
+    return output
   }
   async function disabledFilters(cwd: string): Promise<string[]> {
     const keys = (await command(cwd, FILTER_QUERY, { allowExitCodes: [0, 1] })).toString('utf8').split('\0').filter(Boolean)
@@ -152,28 +165,41 @@ export function createNativeP4GitSource(options: {
     return command(actual, args, processOptions)
   }
   const text = async (cwd: string, args: string[]): Promise<string> => (await command(cwd, args, {})).toString('utf8')
-  const line = (value: string): string => value.replace(/\r?\n$/, '')
   async function registry(cwd: string) {
     const raw = await text(cwd, ['worktree', 'list', '--porcelain', '-z'])
     if (!raw.endsWith('\0\0')) throw new Error('Malformed Git worktree registry')
+    let expectedHead: string | undefined
     for (const block of raw.slice(0, -2).split('\0\0')) {
       const fields = block.split('\0')
       if (!fields[0].startsWith('worktree ') || fields.filter(f => f.startsWith('worktree ')).length !== 1
         || fields.filter(f => f.startsWith('HEAD ')).length !== 1
         || fields.filter(f => f.startsWith('branch ') || f === 'detached').length !== 1
         || fields.some(f => !/^(worktree .+|HEAD (?:[0-9a-f]{40}|[0-9a-f]{64})|branch refs\/heads\/.+|detached|locked(?: .*)?|prunable(?: .*)?)$/s.test(f))) throw new Error('Malformed Git worktree record')
+      if (nativePath(fields[0].slice('worktree '.length)) === cwd) expectedHead = fields.find(f => f.startsWith('HEAD '))?.slice(5)
     }
     const records = parseGitWorktrees(raw)
     const seen = new Set<string>()
-    for (const record of records) { exact(record.path); if (seen.has(record.path)) throw new Error('Duplicate Git worktree'); seen.add(record.path) }
+    for (const record of records) {
+      record.path = nativePath(record.path)
+      exact(record.path)
+      if (seen.has(record.path)) throw new Error('Duplicate Git worktree')
+      seen.add(record.path)
+    }
     if (!records.length || !seen.has(cwd)) throw new Error('Git worktree registration missing')
-    return { raw, records }
+    return { expectedHead, records }
   }
   async function readOrdinary<T>(path: string, before: BigIntStats, read: (fd: Awaited<ReturnType<typeof open>>) => Promise<T>): Promise<T> {
-    const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const flags = process.platform === 'win32' ? 0 : constants.O_NONBLOCK
+      | (process.platform === 'darwin' ? DARWIN_NOFOLLOW_ANY : constants.O_NOFOLLOW)
+    const fd = await open(path, constants.O_RDONLY | flags)
     heldHandles.add(fd)
     try {
       if (!before.isFile() || entryStamp(await fd.stat({ bigint: true })) !== entryStamp(before)) throw new Error('Git file identity changed')
+      // Node on Windows lacks O_NOFOLLOW. Verify the name still denotes this
+      // ordinary FD, without a symlink or junction, before consuming any bytes.
+      if (process.platform === 'win32' && (entryStamp(entry(path)) !== entryStamp(before) || realpathSync.native(path) !== path)) {
+        throw new Error('Git file identity changed')
+      }
       const value = await read(fd)
       if (entryStamp(await fd.stat({ bigint: true })) !== entryStamp(before)) throw new Error('Git file changed')
       return value
@@ -189,8 +215,12 @@ export function createNativeP4GitSource(options: {
         for await (const chunk of fd.createReadStream({ autoClose: false })) hash.update(chunk)
         return hash.digest('hex')
       })
+    } else if (before.isDirectory() && (process.platform === 'win32' || process.platform === 'darwin')) {
+      live()
+      content = `directory:${await gitDirectoryHash(gitFsHelper, path, inode(before))}`
+      live()
     } else if (before.isDirectory()) {
-      if (process.platform !== 'linux') throw new Error('Native directory source requires Linux no-follow directory handles')
+      if (process.platform !== 'linux') throw new Error('Git directory snapshots require handle-relative enumeration on this platform')
       const fd = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
       heldHandles.add(fd)
       try {
@@ -215,7 +245,8 @@ export function createNativeP4GitSource(options: {
     finally { heldHandles.delete(fd) }
   }
   async function anchoredPath<T>(cwd: string, path: string, action: (anchored: string, rootIdentity: string) => Promise<T>): Promise<T> {
-    if (process.platform !== 'linux' || !path.startsWith(cwd + sep)) throw new Error('Linux root-scoped no-follow filesystem required')
+    if (process.platform !== 'linux') throw new Error('Git filesystem writes require handle-relative rename or unlink on this platform')
+    if (!path.startsWith(cwd + sep)) throw new Error('Git path outside root')
     const components = path.slice(cwd.length + 1).split(sep)
     if (components.some(p => !p || p === '.' || p === '..')) throw new Error('Unsafe filesystem selection')
     const handles: Awaited<ReturnType<typeof open>>[] = []
@@ -233,7 +264,26 @@ export function createNativeP4GitSource(options: {
       if (failed) throw failed.reason
     }
   }
-  const workingStamp = (cwd: string, path: string, allowSpecial = false): Promise<string> => anchoredPath(cwd, path, anchored => fileStamp(anchored, allowSpecial))
+  // Only Linux supplies a directly writable /proc/self/fd path. Other hosts
+  // carry the identity of the directory the helper must open and retain.
+  async function workingTarget<T>(cwd: string, path: string, action: (path: string, rootIdentity: string,
+    native?: { root: string; rootId: string; parentId: string; path: string }) => Promise<T>): Promise<T> {
+    if (process.platform === 'linux') return anchoredPath(cwd, path, action)
+    if (process.platform !== 'darwin' && process.platform !== 'win32') throw new Error('Git working file read unavailable')
+    const root = await lstat(cwd, { bigint: true })
+    if (!root.isDirectory() || await realpath(cwd) !== cwd) throw new Error('Git root identity unavailable')
+    await noFollowParents(cwd, path)
+    const parent = dirname(path), rootId = inode(root)
+    const parentId = parent === cwd ? rootId : inode(await lstat(parent, { bigint: true }))
+    const value = await action(path, digest(`${cwd}\0${rootId}`), {
+      root: cwd, rootId, parentId, path: path.slice(cwd.length + 1).split(sep).join('/')
+    })
+    assertWorkingParent(cwd, rootId)
+    if (parent !== cwd) assertWorkingParent(parent, parentId)
+    await noFollowParents(cwd, path)
+    return value
+  }
+  const workingStamp = (cwd: string, path: string, allowSpecial = false): Promise<string> => workingTarget(cwd, path, anchored => fileStamp(anchored, allowSpecial))
   function assertWorkingParent(parent: string, identity: string): void {
     const current = entry(parent)
     if (!current?.isDirectory() || inode(current) !== identity || realpathSync(parent) !== parent) {
@@ -245,14 +295,14 @@ export function createNativeP4GitSource(options: {
     assertWorkingParent(dirname(target), identity)
     return identity
   }
-  // Read or inspect only relative to held directory handles. Recheck the
-  // ordinary path after closing them, and again just before add if applicable.
+  // Recheck the original parent and leaf after inspection, and again just
+  // before add if applicable.
   async function inspectConflictWorking<T>(cwd: string, target: string, stamp: string,
     inspect: (before: BigIntStats | undefined, anchored?: string) => Promise<T>) {
     let entered = false, observed: BigIntStats | undefined, parentIdentity: string | undefined
     let value: T
     try {
-      value = await anchoredPath(cwd, target, async (anchored, identity) => {
+      value = await workingTarget(cwd, target, async (anchored, identity) => {
         entered = true
         if (identity !== stamp) throw new Error('Conflict root identity changed')
         parentIdentity = assertAnchoredParent(anchored, target)
@@ -286,7 +336,7 @@ export function createNativeP4GitSource(options: {
   }
   async function capture(cwd: string, retainFacts?: (facts: ConflictSourceFacts) => void) {
     exact(cwd)
-    if (await realpath(cwd) !== cwd || line(await text(cwd, ['rev-parse', '--show-toplevel'])) !== cwd) throw new Error('Canonical Git root required')
+    if (await realpath(cwd) !== cwd || gitPathLine(await text(cwd, ['rev-parse', '--show-toplevel'])) !== cwd) throw new Error('Canonical Git root required')
     const root = await lstat(cwd, { bigint: true })
     if (!root.isDirectory() || root.isSymbolicLink()) throw new Error('Git root identity unavailable')
     async function metadata() {
@@ -310,9 +360,9 @@ export function createNativeP4GitSource(options: {
       fileReceipts.set(path, value)
       hash.update('\0').update(name).update('\0').update(value)
     }
-    const indexPath = line(await text(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'index']))
+    const indexPath = gitPathLine(await text(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'index']))
     exact(indexPath)
-    const gitDir = line(await text(cwd, ['rev-parse', '--absolute-git-dir']))
+    const gitDir = gitPathLine(await text(cwd, ['rev-parse', '--absolute-git-dir']))
     exact(gitDir)
     if (await realpath(gitDir) !== gitDir) throw new Error('Canonical Git metadata directory required')
     async function adminReceipt(): Promise<string> {
@@ -348,7 +398,7 @@ export function createNativeP4GitSource(options: {
   }
   const conflictPathGuard = (cwd: string, path: string, ordinaryWorkingFile: boolean): void => {
     const selected = resolve(cwd, path)
-    if (!selected.startsWith(cwd + sep) || selected !== `${cwd}${sep}${path}`) throw new Error('Conflict path outside selected root')
+    if (!selected.startsWith(cwd + sep) || selected !== `${cwd}${sep}${nativePath(path)}`) throw new Error('Conflict path outside selected root')
     try {
       let parent = cwd
       for (const part of path.split('/').slice(0, -1)) {
@@ -467,16 +517,34 @@ export function createNativeP4GitSource(options: {
           if (!entry(dirname(target))) { effect = { kind: 'missing' }; return }
         }
       }
-      await anchoredPath(cwd, target, async (anchored, identity) => {
+      await workingTarget(cwd, target, async (anchored, identity, native) => {
         if (identity !== args.stamp) throw new Error('Conflict root identity changed')
-        const assertParent = () => assertAnchoredParent(anchored, target)
+        const assertParent = () => native ? assertWorkingParent(dirname(target), native.parentId) : assertAnchoredParent(anchored, target)
         const leaf = entry(anchored)
         const assertLeaf = () => {
           if (entryStamp(entry(anchored)) !== entryStamp(leaf)) throw new Error('Conflict working file changed')
         }
         await verifyBeforeWorktree()
         guard(); assertParent(); assertLeaf()
-        if (content === undefined) {
+        if (native) {
+          if (!leaf && content === undefined) { effect = { kind: 'missing' }; return }
+          if (!leaf?.isFile()) throw new Error('Conflict working file no longer ordinary')
+          const temporary = `.pion-merge-${randomUUID()}`
+          const selected = { ...native, leafId: inode(leaf) }
+          let staged: BigIntStats | undefined
+          await changeGitFile(gitFsHelper, content === undefined ? { ...selected, operation: 'unlink' }
+            : { ...selected, operation: 'replace', temporary, content }, {
+            recheck: recheckAdmin,
+            admit(stagedId) {
+              guard(); assertParent(); assertLeaf()
+              if (content === undefined) return
+              staged = entry(resolve(dirname(anchored), temporary))
+              if (!staged?.isFile() || inode(staged) !== stagedId) throw new Error('Conflict temporary file changed')
+            },
+            cleanupUnconfirmed() { cleanupUnconfirmed = true }
+          })
+          effect = content === undefined ? { kind: 'missing' } : { kind: 'content', version: fileVersion(staged!), bytes: Buffer.from(content) }
+        } else if (content === undefined) {
           // As with discard, unlink the entry itself through the retained parent.
           await unlink(anchored).catch((error: unknown) => { if (!missing(error)) throw error })
           effect = { kind: 'missing' }
@@ -617,15 +685,26 @@ export function createNativeP4GitSource(options: {
             guard,
             unlinkUntracked: async (root, path) => {
               if (root !== cwd || path !== args.paths[0] || fsInvoked || invoked) throw new Error('Untracked discard selection changed')
-              await anchoredPath(cwd, selectedPath!, async (anchored, rootIdentity) => {
+              await workingTarget(cwd, selectedPath!, async (anchored, rootIdentity, native) => {
                 if (rootIdentity !== args.stamp) throw new Error('Discard root identity changed')
-                const stat = await lstat(anchored)
+                const stat = await lstat(anchored, { bigint: true })
                 if (!stat.isFile() || stat.isSymbolicLink() || await fileStamp(anchored) !== selectedStamp) throw new Error('Untracked ordinary file changed')
-                await guard()
-                // Unlink is relative to held no-follow parent handles. A raced-in
-                // symlink is unlinked itself, never followed outside the root.
-                mutationReady(cwd); assertCaptured(); fsInvoked = true
-                await unlink(anchored)
+                if (native) {
+                  await changeGitFile(gitFsHelper, { ...native, operation: 'unlink', leafId: inode(stat) }, {
+                    recheck: guard,
+                    admit() {
+                      mutationReady(cwd); assertCaptured()
+                      assertWorkingParent(cwd, native.rootId); assertWorkingParent(dirname(anchored), native.parentId)
+                      if (entryStamp(entry(anchored)) !== entryStamp(stat)) throw new Error('Discard file identity changed')
+                      fsInvoked = true
+                    }
+                  })
+                } else {
+                  await guard()
+                  // The Linux path is relative to held no-follow parent handles.
+                  mutationReady(cwd); assertCaptured(); fsInvoked = true
+                  await unlink(anchored)
+                }
                 fsCompleted = true
               })
             }
@@ -708,8 +787,7 @@ export function createNativeP4GitSource(options: {
     worktreeReady(args.root); assertCaptured()
     const registered = await registry(args.root)
     const mainRoot = registered.records[0].path
-    const block = registered.raw.split('\0\0').find(b => b.split('\0')[0] === `worktree ${args.root}`)
-    const expectedHead = block?.split('\0').find(f => f.startsWith('HEAD '))?.slice(5)
+    const { expectedHead } = registered
     if (!expectedHead || !new RegExp(`^${HASH}$`).test(expectedHead)) throw new Error('Selected worktree HEAD unavailable')
     if (operation === 'deleteWorktree' && (!args.cwd || args.cwd === args.root || args.cwd === mainRoot
       || !registered.records.some(r => r.path === args.cwd && r.branch === args.branch))) throw new Error('Deletion target must match registered non-current worktree')

@@ -1,6 +1,6 @@
 import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, realpathSync, statSync, type BigIntStats } from 'node:fs'
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, statSync, type BigIntStats } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { dirname, resolve } from 'node:path'
 import { CURRENT_SESSION_VERSION, SessionManager } from '@earendil-works/pi-coding-agent'
@@ -249,18 +249,22 @@ export interface NativeMessageRevertProof {
   prepared: NativePreparedMessageRevert
   beforeAppend(): void
 }
-const stamp = (s: BigIntStats) => [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs].join(':')
+const stamp = (s: BigIntStats) => [s.dev, s.ino, s.nlink, s.size, s.ctimeNs, s.mtimeNs].join(':')
 const sourceDigest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 function readExactNativeBytes(path: string, sync = false) {
-  if (!constants.O_NOFOLLOW || !constants.O_NONBLOCK || realpathSync(path) !== path) throw new Error('Rewind source path changed')
-  const fd = openSync(path, (sync ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const windows = process.platform === 'win32'
+  const canonical = windows ? realpathSync.native : realpathSync
+  if ((!windows && (!constants.O_NOFOLLOW || !constants.O_NONBLOCK)) || canonical(path) !== path) throw new Error('Rewind source path changed')
+  // On Win32 compare the named entry itself with the FD in place of Unix open flags.
+  const flags = windows ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK
+  const fd = openSync(path, (sync ? constants.O_RDWR : constants.O_RDONLY) | flags)
   try {
     const before = fstatSync(fd, { bigint: true })
-    if (!before.isFile() || before.nlink !== 1n || stamp(before) !== stamp(statSync(path, { bigint: true }))) throw new Error('Rewind source identity changed')
+    if (!before.isFile() || before.nlink !== 1n || stamp(before) !== stamp(lstatSync(path, { bigint: true }))) throw new Error('Rewind source identity changed')
     if (sync) fsyncSync(fd)
     const bytes = readFileSync(fd)
     if (BigInt(bytes.length) !== before.size || stamp(fstatSync(fd, { bigint: true })) !== stamp(before)
-      || realpathSync(path) !== path || stamp(statSync(path, { bigint: true })) !== stamp(before)) throw new Error('Rewind source changed during read')
+      || canonical(path) !== path || stamp(lstatSync(path, { bigint: true })) !== stamp(before)) throw new Error('Rewind source changed during read')
     return bytes
   } finally { closeSync(fd) }
 }

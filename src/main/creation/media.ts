@@ -3,7 +3,7 @@ import { mkdir, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, resolve } from 'node:path'
 import type { Asset, Clip, MediaKind, OpenProject, Sequence } from '../../shared/creation'
 import { writeAtomicJson } from '../atomic-json-file'
-import { CommandRunner } from '../command-runner'
+import { runMedia } from './programs'
 import { activeLutId, mediaBatch, type ItemProgress } from './assets'
 import { previewFile, projectView, readPreviews } from './library'
 import { localFrames } from './lanes'
@@ -14,7 +14,6 @@ import { animationClock, clockPins, retimeRange } from './retime'
 import { colorProbeFields, decoderArgs, sourceColorFilters, videoColor, videoDecoder, type ColorStream } from './color'
 import { framesToSeconds, secondsToFrames } from './timeline'
 
-const runner = new CommandRunner()
 const WAVE_BINS = 256
 const extensions: Record<MediaKind, string[]> = {
   image: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'ico', 'svg', 'avif', 'heic', 'heif', 'exr'],
@@ -31,17 +30,14 @@ interface Stream extends ColorStream {
 interface Probe { streams: Stream[]; format: { format_name: string; duration?: string } }
 
 async function run(tool: 'ffprobe' | 'ffmpeg', source: string, args: string[], seconds?: number, decoder?: Asset['videoDecoder']) {
-  const executable = tool === 'ffprobe' ? process.env.PION_CREATION_FFPROBE || '/usr/bin/ffprobe'
-    : process.env.PION_CREATION_FFMPEG || '/usr/bin/ffmpeg'
   const input = ['-v', 'error', '-protocol_whitelist', 'file,pipe']
   if (tool === 'ffmpeg') input.push('-nostdin', ...decoderArgs(decoder))
   if (seconds !== undefined) input.push('-ss', seconds.toFixed(6))
   let output = ''
-  const result = await runner.run(randomUUID(), {
-    executable, cwd: dirname(source), inheritEnv: false, env: { LC_ALL: 'C' },
-    args: [...input, '-i', `file:${source}`, ...args]
-  }, chunk => { if (chunk.stream === 'stdout') output += chunk.text })
-  if (result.spawnNotExecuted) return undefined
+  const result = await runMedia(tool, dirname(source), [...input, '-i', `file:${source}`, ...args], chunk => {
+    if (chunk.stream === 'stdout') output += chunk.text
+  })
+  if (!result || result.spawnNotExecuted) return undefined
   if (result.spawnError || result.exitCode !== 0) throw new Error(`${tool} 处理失败：${basename(source)}`)
   return output
 }

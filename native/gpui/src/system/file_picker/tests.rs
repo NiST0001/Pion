@@ -1,6 +1,8 @@
 use super::directory::{Directory, Mode, Visit, scan};
 use std::{fs, path::PathBuf};
 
+const MOVIE: &str = if cfg!(windows) { "海 浪 01.mov" } else { "海 浪\n01.mov" };
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -9,7 +11,7 @@ impl Fixture {
         fs::create_dir(&path).unwrap();
         let fixture = Self(path);
         fs::create_dir(fixture.0.join("资料")).unwrap();
-        for file in ["A.png", "b.PnG", "c.txt", ".note", "海 浪\n01.mov"] {
+        for file in ["A.png", "b.PnG", "c.txt", ".note", MOVIE] {
             fs::write(fixture.0.join(file), []).unwrap();
         }
         fixture
@@ -18,6 +20,38 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
+}
+
+#[test]
+fn root_shortcut_follows_the_current_volume_before_and_after_navigation() {
+    use super::browser::root_path;
+    use std::path::Path;
+    let home = std::env::temp_dir();
+    assert_eq!(root_path(Path::new(""), &home), home.ancestors().last().unwrap());
+    #[cfg(unix)]
+    assert_eq!(root_path(Path::new("/项目/目录"), &home), Path::new("/"));
+    #[cfg(windows)]
+    for (path, root) in [(r"D:\项目\目录", r"D:\"), (r"\\server\shared\目录", r"\\server\shared\")] {
+        let root = Path::new(root);
+        assert_eq!(root_path(Path::new(path), &home), root);
+        assert_eq!(root_path(root, &home), root);
+    }
+}
+
+#[test]
+fn file_clipboard_keeps_typed_paths_separate_from_plain_text() {
+    let mut picker = super::LocalFilePicker::default();
+    let paths = vec![std::env::temp_dir().join(MOVIE), std::env::temp_dir().join("路径 空格.txt")];
+    for cut in [false, true] {
+        let mut item = picker.copy_files(paths.clone(), cut);
+        item.entries.reverse(); // macOS reads the file list before the string.
+        assert_eq!(picker.paste_paths(&item), Some((paths.as_slice(), cut)));
+        item.entries.remove(0);
+        #[cfg(any(windows, target_os = "macos"))]
+        assert_eq!(picker.paste_paths(&item), Some((paths.as_slice(), cut)));
+        let text = gpui::ClipboardItem::new_string(item.text().unwrap());
+        assert!(picker.paste_paths(&text).is_none());
+    }
 }
 
 #[test]
@@ -68,7 +102,7 @@ fn file_modes_filter_range_and_preserve_exact_paths() {
     files.pick(2, false, false);
     files.pick(4, false, true);
     files.pick(3, true, false);
-    assert_eq!(files.paths(), [root.join("b.PnG"), root.join("海 浪\n01.mov")]);
+    assert_eq!(files.paths(), [root.join("b.PnG"), root.join(MOVIE)]);
     files.filter("PNG");
     assert!(files.paths().is_empty());
     files.select_all();
@@ -127,7 +161,7 @@ fn path_candidates_keep_spelling_and_only_extend_a_shared_prefix() {
     for (address, expected) in [
         ("~/照", Some("~/照片 ")), ("../a", Some("../A.png")), ("./.n", Some("./.note")),
         ("/资", Some("/资料/")), ("~", Some("~/")), ("..", Some("../")),
-        ("海", None), ("不存在", None),
+        ("海", cfg!(windows).then_some(MOVIE)), ("不存在", None),
     ] {
         preview.address = address.into();
         preview.filter(false);
@@ -321,7 +355,7 @@ fn browser_clicks_keys_and_close_return_to_the_request_owner() {
             draw!();
             assert_eq!(cx.update(|cx| view.read(cx).dir.len()), 1);
             key!("enter");
-            assert_eq!(wait_for_selection(&picker, single).await, Some(PickerOutcome::Selected(vec![root.join("海 浪\n01.mov")])));
+            assert_eq!(wait_for_selection(&picker, single).await, Some(PickerOutcome::Selected(vec![root.join(MOVIE)])));
 
             let child = root.join("资料");
             let (shortcuts, view) = start!(Mode::Files);

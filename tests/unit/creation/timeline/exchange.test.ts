@@ -177,6 +177,14 @@ const cut = { OTIO_SCHEMA: 'Clip.1', media_reference: reference, source_range: s
 const timeline = (children: unknown[]) => ({ OTIO_SCHEMA: 'Timeline.1', name: '外部', global_start_time: at(172800),
   tracks: { OTIO_SCHEMA: 'Stack.1', children: [{ OTIO_SCHEMA: 'Track.1', name: 'V1', kind: 'Video', children }] } })
 
+it('按唯一文件名重连来自不同桌面的 OTIO 原件，保留盘符和 URL 转义的文件名', async () => {
+  const clips = ['C:\\镜头\\镜头 #1.mov', 'file:///D:/剪辑/镜头%20%231.mov', 'file:///Users/editor/镜头%20%231.mov']
+    .map(target_url => ({ ...cut, media_reference: { ...reference, target_url } }))
+  await writeFile(file, JSON.stringify(timeline(clips)))
+  expect(await exchange(open, 'exchange.import', { sequenceId: 's', file })).toContain('按名称重连')
+  expect(open.project.sequences[1].tracks[0].clips.map(clip => clip.assetId)).toEqual(['a', 'a', 'a'])
+})
+
 it('conforms absolute boundaries once, preserving timeline and camera clocks across independent OTIO reads', async () => {
   seq.fps = 30; seq.fpsDen = 1
   const alternate = { OTIO_SCHEMA: 'Clip.2', source_range: cut.source_range, active_media_reference_key: 'master',

@@ -1,6 +1,13 @@
 //! Settings ownership and sparse inheritance; GPU resources remain with Renderer.
-use super::*;
-use crate::{appearance::{self, SettingsSnapshot, UiOverrides, UI_TARGETS}, control_spec, panel::{Control, PanelEdit, PanelValues}, ui_material::UiLight};
+use super::{RenderOptions, Renderer, record_error};
+use crate::{
+    antialias::AntiAliasing,
+    appearance::{self, SettingsSnapshot, UiOverrides, UI_TARGETS},
+    control_spec,
+    panel::{Control, PanelEdit, PanelValues},
+    scene::SceneParameters,
+    ui_material::{UiLight, UiLightSpans},
+};
 use std::borrow::Cow;
 
 fn admitted_ui_lights(enabled: bool, lights: &[UiLight]) -> &[UiLight] {
@@ -88,7 +95,7 @@ fn is_render_option(control: Control) -> bool {
     matches!(control, Control::UiLights | Control::GlassReflections)
 }
 
-pub(super) fn apply_render_switch(options: &mut RenderOptions, edit: PanelEdit) -> Result<bool, String> {
+fn apply_render_switch(options: &mut RenderOptions, edit: PanelEdit) -> Result<bool, String> {
     let flag = match edit.control {
         Control::UiLights => &mut options.ui_lights,
         Control::GlassReflections => &mut options.glass_reflections,
@@ -171,7 +178,194 @@ fn apply_override_edit(overrides: &mut UiOverrides, id: u64, edit: PanelEdit) ->
     else if edit.inherit { Ok(overrides.clear(id, c)) }
     else { overrides.set(id, c, edit.value) }
 }
+
 impl Renderer {
+    fn global_panel_values(&self, paused: bool) -> PanelValues {
+        PanelValues { ramps: crate::ramps::RampSet { scene: self.scene.ramps }, paused, glass: self.glass,
+            ui_lights: self.options.ui_lights, glass_reflections: self.options.glass_reflections,
+            glass_edge_width: self.glass_edge_width, glass_color: self.glass_color,
+            glass_opacity: self.glass_opacity, sharpen: self.sharpen, reflection_strength: self.reflection_strength,
+            reflection_roughness: self.glass_roughness, background_blur: self.background_blur, glass_dispersion: self.glass_dispersion,
+            blur_quality: self.blur_quality,
+            exposure: self.exposure_ev,
+            light_exposure: self.light_exposure, light_attenuation: self.light_attenuation,
+            reflection_exposure: self.reflection_exposure, reflection_attenuation: self.reflection_attenuation,
+            ui_brightness: self.ui_brightness, ui_color:self.ui_color, glass_brightness: self.glass_brightness, target_index: 0, override_mask: self.global_appearance_mask,
+            curve_brightness: self.scene.parameters.curve_brightness, curve_width: self.scene.parameters.curve_width,
+            curve_saturation: self.scene.parameters.curve_saturation, particle_brightness: self.scene.parameters.particle_brightness,
+            particle_size: self.scene.parameters.particle_size, particle_saturation: self.scene.parameters.particle_saturation,
+            motion_speed: self.scene.parameters.motion_speed, anti_alias: self.aa.enabled,
+            aa_strength: self.aa.strength, aa_threshold: self.aa.threshold, aa_radius: self.aa.radius }
+    }
+    pub fn apply_panel_edit(&mut self, edit: PanelEdit) -> Result<(), String> {
+        if self.apply_instance_edit(edit)? { return Ok(()); }
+        let mut options = self.options;
+        if apply_render_switch(&mut options, edit)? {
+            self.set_live_options(options)?;
+            self.global_appearance_mask |= edit.control.bit();
+            return Ok(());
+        }
+        if let Some(target) = edit.control.ramp_target() {
+            let ramp=edit.ramp.filter(pion_ui::ScalarRamp::validate).ok_or("invalid Ramp payload")?;
+            let mut ramps=self.scene.ramps;
+            // Legacy scene values survive as data; they have no optical consumer.
+            if ramps.set(target,ramp) { self.scene.set_ramps(ramps); }
+            return self.check_error();
+        }
+        if edit.ramp.is_some() { return Err("Ramp payload requires its typed target".into()); }
+        let value = edit.value;
+        if !value.is_finite() { return Err("panel value must be finite".into()); }
+        let boolean = || match value { 0.0 => Ok(false), 1.0 => Ok(true), _ => Err("panel boolean must be 0 or 1".to_string()) };
+        match edit.control {
+            Control::Target | Control::UiBrightness | Control::UiRed | Control::UiGreen | Control::UiBlue
+            | Control::GlassBrightness | Control::LightExposure | Control::LightAttenuation
+            | Control::ReflectionExposure | Control::ReflectionAttenuation => unreachable!("appearance edit dispatched above"),
+            Control::CurveBrightnessRamp | Control::CurveWidthRamp | Control::CurveSaturationRamp | Control::ParticleBrightnessRamp | Control::ParticleSizeRamp | Control::ParticleSaturationRamp => return Err("Ramp payload requires its typed target".into()),
+            Control::Paused => {
+                boolean()?;
+                self.ui_dirty = true;
+                self.sync_appearances()
+            }
+            Control::CurveBrightness | Control::CurveWidth | Control::CurveSaturation | Control::ParticleBrightness | Control::ParticleSize | Control::ParticleSaturation | Control::MotionSpeed => {
+                let mut parameters = self.scene.parameters;
+                match edit.control {
+                    Control::CurveBrightness => parameters.curve_brightness = value,
+                    Control::CurveWidth => parameters.curve_width = value,
+                    Control::CurveSaturation => parameters.curve_saturation = value,
+                    Control::ParticleBrightness => parameters.particle_brightness = value,
+                    Control::ParticleSize => parameters.particle_size = value,
+                    Control::ParticleSaturation => parameters.particle_saturation = value,
+                    Control::MotionSpeed => parameters.motion_speed = value,
+                    _ => unreachable!(),
+                }
+                self.scene.set_parameters(parameters);
+                return self.check_error();
+            }
+            Control::AntiAlias => {
+                self.display_dirty |= self.aa.set_enabled(boolean()?);
+                return self.check_error();
+            }
+            Control::AaStrength => {
+                self.display_dirty |= self.aa.set_strength(value.clamp(0.0, 1.0));
+                return self.check_error();
+            }
+            Control::AaThreshold => {
+                self.display_dirty |= self.aa.set_threshold(value.clamp(0.01, 0.25));
+                return self.check_error();
+            }
+            Control::AaRadius => {
+                self.display_dirty |= self.aa.set_radius(value.clamp(0.5, 2.0));
+                return self.check_error();
+            }
+            Control::Sharpen | Control::Exposure => {
+                let (setting, value) = if edit.control == Control::Sharpen {
+                    (&mut self.sharpen, value.clamp(0.0, 10.0))
+                } else {
+                    (&mut self.exposure_ev, value.clamp(-6.0, 6.0))
+                };
+                self.display_dirty |= *setting != value;
+                *setting = value;
+                return self.check_error();
+            }
+            Control::Glass | Control::EdgeWidth | Control::GlassRed | Control::GlassGreen | Control::GlassBlue
+            | Control::Opacity | Control::ReflectionStrength | Control::ReflectionRoughness | Control::BackgroundBlur
+            | Control::GlassDispersion =>
+                unreachable!("appearance edit dispatched above"),
+            Control::Defaults => {
+                self.set_live_options(self.startup_options)?;
+                self.reset_global_appearance()
+            }
+            Control::UiLights | Control::GlassReflections | Control::BlurQuality => unreachable!("global controls dispatched above"),
+        }
+    }
+    fn reset_global_appearance(&mut self) -> Result<(), String> {
+        let defaults = PanelValues::default();
+        self.set_global_appearance(&defaults);
+        self.ui_light_gains = None;
+        self.sharpen = defaults.sharpen;
+        self.exposure_ev = defaults.exposure;
+        self.aa = AntiAliasing::default();
+        self.scene.set_ramps(Default::default());
+        self.scene.set_parameters(SceneParameters::default());
+        self.ui_dirty = true;
+        self.sync_appearances()
+    }
+
+    pub(super) fn set_live_options(&mut self, next: RenderOptions) -> Result<(), String> {
+        self.check_error()?;
+        next.validate()?;
+        let current = self.options;
+        let reflection_changed = current.glass_reflections != next.glass_reflections;
+        let lighting_changed = reflection_changed || current.ui_lights != next.ui_lights;
+        if !lighting_changed { return Ok(()); }
+
+        let spans = if !next.ui_lights {
+            UiLightSpans::from_gpu(&[])
+        } else if let Some(gpu) = &self.ui_lights_upload {
+            UiLightSpans::from_gpu(&gpu[..self.ui_lights.len()])
+        } else {
+            let gpu = self.ui_lights.iter().map(|light| light.gpu()).collect::<Result<Vec<_>, _>>()?;
+            UiLightSpans::from_gpu(&gpu)
+        };
+        if let Some(optics) = &self.optics {
+            let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let new_lens = (reflection_changed && optics.pipelines.alternate_lens.is_none()).then(||
+                optics.pipelines.lens.with_reflection_mode(&self.device, next));
+            let lens = new_lens.as_ref().unwrap_or_else(|| if reflection_changed {
+                optics.pipelines.alternate_lens.as_ref().expect("opposite lens recipe")
+            } else { &optics.pipelines.lens });
+            let frame = &optics.frame;
+            let media = self.image_background.as_ref().map(|image| image.view());
+            let optical = frame.optical_group(&self.device, lens, &optics.uniform, &optics.lens_input_uniform,
+                &optics.ui_material_buffer, &optics.ui_lights_buffer, &optics.ui_style_buffer, &optics.buffers, media);
+            let resolve = frame.resolve_group(&self.device, lens, &optics.uniform, &optics.lens_input_uniform,
+                &optics.buffers, &optics.ui_material_buffer, &optics.ui_lights_buffer, &optics.ui_style_buffer);
+            let validation = pollster::block_on(scope.pop());
+            let internal = pollster::block_on(internal.pop());
+            let oom = pollster::block_on(oom.pop());
+            self.check_error()?;
+            // A failed creation can also cause validation errors in dependent bindings.
+            let error = oom.or(internal).map(|error| format!("F12 optics creation: {error}"))
+                .or_else(|| validation.map(|error| format!("F12 optics validation: {error}")));
+            if let Some(error) = error {
+                // Restore callers may report bad preferences nonfatally. GPU
+                // creation faults still belong to the original renderer owner.
+                record_error(&self.errors, error.clone());
+                return Err(error);
+            }
+            let optics = self.optics.as_mut().expect("active optics");
+            let frame = &mut optics.frame;
+            if reflection_changed {
+                let alternate = optics.pipelines.alternate_lens.take().or(new_lens).expect("validated opposite lens recipe");
+                optics.pipelines.alternate_lens = Some(std::mem::replace(&mut optics.pipelines.lens, alternate));
+            }
+            (frame.lens_optics, frame.lens_resolve) = (optical, resolve);
+            if let Some(layer) = &mut frame.layered { layer.invalidate_optics(); }
+            if let Some(source) = &mut frame.transcript {
+                source.invalidate_optics();
+            }
+            // The backdrop Frost seed/reduce inputs and bindings are unchanged.
+            frame.lens_valid = false;
+        }
+        if !next.ui_lights {
+            // Keep attachment geometry, but retire both emitter snapshots
+            // and their upload. Enabling waits for a fresh layout snapshot.
+            self.ui_material_input.emission = None;
+            self.ui_material_snapshot.emission = None;
+            self.ui_lights_input.clear();
+            self.ui_lights.clear();
+            self.ui_light_attenuations.clear();
+            self.ui_lights_upload = Some(Vec::new());
+        }
+        self.ui_light_spans = spans;
+        self.options.ui_lights = next.ui_lights;
+        self.options.glass_reflections = next.glass_reflections;
+        self.display_dirty = true; // Also retires the host's resolved underlay via needs_frame.
+        Ok(())
+    }
+
     /// Geometry and sparse appearance visibility only. The material stays entirely on the GPU.
     pub fn oneiron_composer_active(&self) -> bool {
         self.oneiron_ui && self.composer_visible && self.glass_surface.is_some() && self.element_values(3000).glass
@@ -229,7 +423,7 @@ impl Renderer {
         restored?;
         self.sync_appearances()
     }
-    pub(super) fn apply_instance_edit(&mut self, edit: PanelEdit) -> Result<bool,String> {
+    fn apply_instance_edit(&mut self, edit: PanelEdit) -> Result<bool,String> {
         let c = edit.control;
         if c == Control::Target {
             if edit.ramp.is_some() || edit.inherit || !edit.value.is_finite() || edit.value.fract()!=0.0 || edit.value<0.0 || edit.value as usize>=UI_TARGETS.len() { return Err("invalid settings target".into()); }
@@ -270,7 +464,7 @@ impl Renderer {
         if visible_change { self.invalidate_appearance(0, [c].into_iter())?; }
         Ok(true)
     }
-    pub(super) fn set_global_appearance(&mut self, v: &PanelValues) {
+    fn set_global_appearance(&mut self, v: &PanelValues) {
         self.global_appearance_mask = v.override_mask;
         self.glass = v.glass;
         self.glass_edge_width = v.glass_edge_width;
@@ -384,7 +578,7 @@ fn is_coating_control(control: Control) -> bool {
     matches!(control, Control::GlassRed | Control::GlassGreen | Control::GlassBlue | Control::Opacity)
 }
 
-pub(super) fn validate_global(edit: PanelEdit) -> Result<(),String> {
+fn validate_global(edit: PanelEdit) -> Result<(),String> {
     use Control::*;
     if edit.control.ramp_target().is_some() { return if edit.ramp.is_some_and(|r|r.validate()) {Ok(())} else {Err("invalid saved ramp".into())}; }
     if edit.inherit || edit.ramp.is_some() || !edit.value.is_finite() { return Err("invalid scalar setting".into()); }
@@ -401,427 +595,4 @@ pub(super) fn validate_global(edit: PanelEdit) -> Result<(),String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reflection_controls_inherit_defaults_and_leave_source_gains_unchanged() {
-        let mut global = PanelValues::default();
-        let mut overrides = UiOverrides::default();
-        let gain = LightGain::from_values(&global);
-        for c in [Control::ReflectionExposure, Control::ReflectionAttenuation] {
-            assert!(!global_settings_edits(&global).iter().any(|e| e.control == c));
-            apply_global_appearance_edit(&mut global, PanelEdit::scalar(c, -50.0)).unwrap();
-            apply_override_edit(&mut overrides, 3000, PanelEdit::scalar(c, 0.0)).unwrap();
-            for id in 3000..=3003 {
-                assert_eq!(resolve_element_values(true, id, &global, &overrides).get(c),
-                    if id == 3000 { 0.0 } else { -50.0 });
-            }
-            assert_eq!(resolve_element_values(true, 0, &global, &overrides).get(c), -50.0);
-            apply_override_edit(&mut overrides, 3000, PanelEdit::inherit(c)).unwrap();
-            assert_eq!(resolve_element_values(true, 3000, &global, &overrides).get(c), -50.0);
-            apply_global_appearance_edit(&mut global, PanelEdit::scalar(c, 0.0)).unwrap();
-            assert!(global_settings_edits(&global).contains(&PanelEdit::scalar(c, 0.0)));
-            apply_global_appearance_edit(&mut global, PanelEdit::inherit(c)).unwrap();
-            assert!(!global_settings_edits(&global).iter().any(|e| e.control == c));
-            assert_eq!(LightGain::from_values(&global) == gain, true);
-        }
-        assert!(global == PanelValues::default());
-    }
-
-    #[test]
-    fn blur_quality_preserves_sparse_explicit_default_and_rejects_fractions() {
-        let c = Control::BlurQuality;
-        let mut values = PanelValues::default();
-        assert!(!global_settings_edits(&values).iter().any(|e| e.control == c));
-        for invalid in [0.0, 4.0, 1.5, 2.0001, f32::NAN, f32::INFINITY] {
-            let before = values;
-            assert!(apply_blur_quality(&mut values.blur_quality, &mut values.override_mask, PanelEdit::scalar(c, invalid)).is_err());
-            assert_eq!(values, before);
-        }
-        for quality in [3.0, 1.0, 2.0] {
-            apply_blur_quality(&mut values.blur_quality, &mut values.override_mask, PanelEdit::scalar(c, quality)).unwrap();
-            assert!(global_settings_edits(&values).contains(&PanelEdit::scalar(c, quality)));
-        }
-        assert!(apply_blur_quality(&mut values.blur_quality, &mut values.override_mask, PanelEdit::inherit(c)).unwrap());
-        assert_eq!(values.blur_quality, 3);
-        assert!(!global_settings_edits(&values).iter().any(|e| e.control == c));
-        assert_eq!(values, PanelValues::default());
-    }
-
-    #[test]
-    fn dispersion_keeps_zero_override_and_independent_defaults() {
-        let c = Control::GlassDispersion;
-        let mut global = PanelValues::default();
-        let mut overrides = UiOverrides::default();
-        for invalid in [f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
-            assert!(apply_global_appearance_edit(&mut global, PanelEdit::scalar(c, invalid)).is_err());
-            assert!(apply_override_edit(&mut overrides, 3000, PanelEdit::scalar(c, invalid)).is_err());
-        }
-        apply_global_appearance_edit(&mut global, PanelEdit::scalar(c, 0.75)).unwrap();
-        apply_override_edit(&mut overrides, 3000, PanelEdit::scalar(c, 0.0)).unwrap();
-        assert_eq!(overrides.entries(), [(3000, vec![PanelEdit::scalar(c, 0.0)])]);
-        let resolve = |id, g: &PanelValues, o: &UiOverrides| resolve_element_values(true, id, g, o).get(c);
-        assert_eq!(resolve(3000, &global, &overrides), 0.0);
-        assert_eq!(resolve(3002, &global, &overrides), 0.75);
-        // Global Defaults retains the local zero, and deletes the authored global key.
-        global = PanelValues::default();
-        assert!(global_settings_edits(&global).iter().all(|e| e.control != c));
-        assert_eq!(resolve(3000, &global, &overrides), 0.0);
-        apply_override_edit(&mut overrides, 3000, PanelEdit::inherit(c)).unwrap();
-        assert_eq!(resolve(3000, &global, &overrides), PanelValues::GLASS_DISPERSION_DEFAULT);
-    }
-
-    #[test]
-    fn composer_glass_visibility_respects_sparse_override() {
-        let mut global = PanelValues::default();
-        global.glass = true;
-        let mut overrides = UiOverrides::default();
-        overrides.set(3000, Control::Glass, 0.0).unwrap();
-        assert!(!resolve_element_values(true, 3000, &global, &overrides).glass);
-        assert!(resolve_element_values(true, 3001, &global, &overrides).glass);
-    }
-
-    #[test]
-    fn oneiron_materials_are_ephemeral_targeted_and_sparse() {
-        let mut global = PanelValues::default();
-        global.glass = false;
-        global.glass_color = [0.7, 0.6, 0.5];
-        let mut overrides = UiOverrides::default();
-        let resolve = |id, overrides: &UiOverrides| resolve_element_values(true, id, &global, overrides);
-        let preset = resolve(3000, &overrides);
-        assert!(!preset.glass);
-        assert_eq!(preset.override_mask, 0);
-        assert_eq!(preset.glass_color, [0.18, 0.17, 0.155]);
-        assert_eq!(preset.glass_opacity, global.glass_opacity);
-        assert_eq!(preset.background_blur, 0.40);
-        assert_eq!(preset.reflection_strength, global.reflection_strength);
-        assert_eq!(preset.reflection_roughness, global.reflection_roughness);
-        assert_eq!(preset.glass_brightness, global.glass_brightness);
-        assert_eq!(preset.glass_edge_width, global.glass_edge_width);
-        assert!(overrides.entries().is_empty());
-        for &(id, _) in UI_TARGETS {
-            for &control in appearance::persistent_controls() {
-                let inherited = overrides.resolve(id, &global).get(control);
-                assert_eq!(resolve_element_values(false, id, &global, &overrides).get(control), inherited);
-                let expected = if matches!(id, 0 | 3000) || (id == 3003 && control == Control::BackgroundBlur) {
-                    preset.get(control)
-                } else { inherited };
-                assert_eq!(resolve(id, &overrides).get(control), expected);
-            }
-        }
-        overrides.set(3000, Control::GlassRed, 0.8).unwrap();
-        overrides.set(3000, Control::BackgroundBlur, 0.0).unwrap();
-        overrides.set(3000, Control::Glass, 1.0).unwrap();
-        let explicit = resolve(3000, &overrides);
-        assert_eq!(explicit.glass_color, [0.8, 0.17, 0.155]);
-        assert_eq!(explicit.background_blur, 0.0);
-        assert!(explicit.glass);
-        assert_ne!(explicit.override_mask & (1u64 << Control::GlassRed as u32), 0);
-        assert!(overrides.clear(3000, Control::GlassRed));
-        assert_eq!(resolve(3000, &overrides).glass_color, preset.glass_color);
-        assert!(overrides.clear_target(3000));
-        for &control in appearance::persistent_controls() {
-            assert_eq!(resolve(3000, &overrides).get(control), preset.get(control));
-        }
-        overrides.set(3002, Control::GlassGreen, 0.4).unwrap();
-        overrides.set(3002, Control::Opacity, 0.1).unwrap();
-        overrides.set(3002, Control::BackgroundBlur, 0.0).unwrap();
-        overrides.set(3002, Control::Glass, 1.0).unwrap();
-        let explicit_sidebar = resolve(3002, &overrides);
-        assert_eq!(explicit_sidebar.glass_color, [0.7, 0.4, 0.5]);
-        assert_eq!(explicit_sidebar.glass_opacity, 0.1);
-        assert_eq!(explicit_sidebar.background_blur, 0.0);
-        assert!(explicit_sidebar.glass);
-        assert_ne!(explicit_sidebar.override_mask & (1u64 << Control::GlassGreen as u32), 0);
-        // Explicit edits retain their priority when leaving Oneiron too.
-        let ordinary_sidebar = resolve_element_values(false, 3002, &global, &overrides);
-        assert_eq!(ordinary_sidebar.glass_color, [0.7, 0.4, 0.5]);
-        assert_eq!(ordinary_sidebar.background_blur, 0.0);
-        assert!(overrides.clear(3002, Control::BackgroundBlur));
-        assert_eq!(resolve(3002, &overrides).background_blur, global.background_blur);
-        assert!(overrides.clear_target(3002));
-        for &control in appearance::persistent_controls() {
-            assert_eq!(resolve(3002, &overrides).get(control), global.get(control));
-        }
-        assert_eq!(global.glass_color, [0.7, 0.6, 0.5]);
-        assert!(overrides.entries().is_empty());
-    }
-
-    #[test]
-    fn oneiron_topbar_blur_preserves_explicit_zero_and_inheritance() {
-        let blur = Control::BackgroundBlur;
-        let mut global = PanelValues::default();
-        let mut overrides = UiOverrides::default();
-        let resolve = |global: &PanelValues, overrides: &UiOverrides| {
-            resolve_element_values(true, 3003, global, overrides).background_blur
-        };
-        assert_eq!(resolve(&global, &overrides), 0.40);
-        apply_global_appearance_edit(&mut global, PanelEdit::scalar(blur, 0.0)).unwrap();
-        assert_eq!(resolve(&global, &overrides), 0.0);
-        overrides.set(3003, blur, 0.23).unwrap();
-        assert_eq!(resolve(&global, &overrides), 0.23);
-        apply_global_appearance_edit(&mut global, PanelEdit::inherit(blur)).unwrap();
-        overrides.set(3003, blur, 0.0).unwrap();
-        assert_eq!(resolve(&global, &overrides), 0.0);
-        assert!(overrides.clear(3003, blur));
-        assert_eq!(resolve(&global, &overrides), 0.40);
-    }
-
-    #[test]
-    fn panel_restore_inheritance_follows_all_composer_globals() {
-        use Control::*;
-        let mut global = PanelValues::default();
-        let mut overrides = UiOverrides::default();
-        let fields = appearance::persistent_controls().iter().copied().filter(|&c| appearance::supported(3000, c));
-        for c in fields.clone() {
-            let local = if c == EdgeWidth { 0.02 } else { 0.0 };
-            apply_override_edit(&mut overrides, 3000, PanelEdit::scalar(c, local)).unwrap();
-        }
-        apply_global_appearance_edit(&mut global, PanelEdit::scalar(Opacity, 0.75)).unwrap();
-        let resolve = |id, global: &PanelValues, overrides: &UiOverrides| resolve_element_values(true, id, global, overrides);
-        assert_eq!(resolve(3000, &global, &overrides).glass_opacity, 0.0);
-        apply_override_edit(&mut overrides, 3000, PanelEdit::inherit(Opacity)).unwrap();
-        let local = resolve(3000, &global, &overrides);
-        assert_eq!(local.glass_opacity, 0.75);
-        assert!(fields.clone().all(|c| local.has_override(c) == (c != Opacity)));
-
-        apply_override_edit(&mut overrides, 3000, PanelEdit::scalar(Defaults, 0.)).unwrap();
-        assert!(overrides.entries().is_empty());
-        for c in fields {
-            assert_eq!(resolve(3000, &global, &overrides).get(c), resolve(0, &global, &overrides).get(c));
-            let value = match c { Glass => 0.0, EdgeWidth => 0.03, _ => 0.25 };
-            apply_global_appearance_edit(&mut global, PanelEdit::scalar(c, value)).unwrap();
-            assert_eq!(resolve(3000, &global, &overrides).get(c), value, "{c:?}");
-        }
-    }
-
-    #[test]
-    fn typed_snapshot_keeps_legacy_defaults_and_authored_values() {
-        use Control::*;
-        let mut values = PanelValues::default();
-        let legacy_edits = |v: &PanelValues| global_settings_edits(v).into_iter()
-            .filter(|e| e.control.is_legacy_background()).collect::<Vec<_>>();
-        let defaults = legacy_edits(&values);
-        assert_eq!(defaults.len(), 12);
-        assert!(defaults.contains(&PanelEdit::scalar(CurveWidth, 1.0)));
-        assert!(defaults.contains(&PanelEdit::ramp(ParticleSizeRamp, pion_ui::ScalarRamp::linear())));
-        let ramp = pion_ui::ScalarRamp::flat(0.27);
-        values.ramps.set(CurveBrightnessRamp.ramp_target().unwrap(), ramp);
-        values.particle_brightness = 2.4;
-        let authored = legacy_edits(&values);
-        assert!(authored.contains(&PanelEdit::ramp(CurveBrightnessRamp, ramp)));
-        assert!(authored.contains(&PanelEdit::scalar(ParticleBrightness, 2.4)));
-        for edit in &authored { assert!(validate_global(*edit).is_ok()); }
-        apply_global_appearance_edit(&mut values, PanelEdit::scalar(Opacity, 0.42)).unwrap();
-        assert_eq!(legacy_edits(&values), authored);
-    }
-
-    #[test]
-    fn sparse_global_snapshot_preserves_missing_zero_and_equal_values() {
-        let overrides = UiOverrides::default();
-        let unrelated = PanelValues { exposure: -1.0, ..PanelValues::default() };
-        let preset = resolve_element_values(true, 0, &unrelated, &overrides);
-        let saved = global_settings_edits(&unrelated);
-        assert!(saved.contains(&PanelEdit::scalar(Control::Exposure, -1.0)));
-        assert!(saved.iter().all(|e| !e.control.has_sparse_default()));
-        for &c in appearance::persistent_controls().iter().filter(|c| c.has_sparse_default()) {
-            for value in [0.0, 0.25, unrelated.get(c), preset.get(c)] {
-                let mut global = unrelated;
-                let edit = PanelEdit::scalar(c, value);
-                apply_global_appearance_edit(&mut global, edit).unwrap();
-                let saved = global_settings_edits(&global);
-                assert_eq!(saved.iter().copied().filter(|e| e.control.has_sparse_default()).collect::<Vec<_>>(), [edit]);
-                let mut restored = PanelValues::default();
-                for e in saved.into_iter().filter(|e| appearance::supported(3001, e.control)) {
-                    apply_global_appearance_edit(&mut restored, e).unwrap();
-                }
-                for id in [0, 3000, 3001] {
-                    let readout = resolve_element_values(true, id, &restored, &overrides);
-                    assert_eq!(readout.get(c), value);
-                    assert_eq!(readout.override_mask, if id == 0 { c.bit() } else { 0 });
-                }
-                apply_global_appearance_edit(&mut global, PanelEdit::inherit(c)).unwrap();
-                assert_eq!(global, unrelated);
-            }
-        }
-    }
-
-    #[test]
-    fn render_switches_restore_independently_and_preserve_explicit_zero() {
-        use Control::*;
-        let defaults = RenderOptions::default();
-        let gpui = RenderOptions { render_scale: 0.75, ui_lights: false, glass_reflections: false };
-        for startup in [defaults, gpui] {
-            let exposure = PanelEdit::scalar(Exposure, 1.0);
-            let (options, authored) = restore_global_options(startup, &[exposure]).unwrap();
-            assert_eq!((options.ui_lights, options.glass_reflections, authored),
-                (startup.ui_lights, startup.glass_reflections, 0));
-            let edit = PanelEdit::scalar(UiLights, 0.0);
-            let (options, authored) = restore_global_options(startup, &[exposure, edit]).unwrap();
-            assert!(!options.ui_lights);
-            assert_eq!(options.glass_reflections, startup.glass_reflections);
-            assert_eq!(options.render_scale, startup.render_scale);
-            let values = PanelValues { ui_lights: options.ui_lights, glass_reflections: options.glass_reflections,
-                override_mask: authored, ..PanelValues::default() };
-            let saved = global_settings_edits(&values);
-            assert_eq!(saved.into_iter().filter(|e| is_render_option(e.control)).collect::<Vec<_>>(), [edit]);
-        }
-        let (mut options, _) = restore_global_options(gpui, &[PanelEdit::scalar(GlassReflections, 1.0)]).unwrap();
-        assert!(options.glass_reflections && !options.ui_lights);
-        for invalid in [PanelEdit::scalar(GlassReflections, 0.5), PanelEdit::inherit(GlassReflections)] {
-            assert!(apply_render_switch(&mut options, invalid).is_err());
-            assert!(options.glass_reflections && !options.ui_lights);
-        }
-        for control in [UiLights, GlassReflections] {
-            assert!(apply_override_edit(&mut UiOverrides::default(), 3001, PanelEdit::scalar(control, 1.0)).is_err());
-        }
-    }
-
-    #[test]
-    fn ui_light_gate_discards_all_lamps_or_borrows_the_original_slice() {
-        let tab = UiLight::topbar_tab(80.0, [10.0, 20.0], [160.0, 120.0], 40.0).unwrap();
-        let ordered = [UiLight { id: 9_123, ..tab }, tab];
-        let defaults = RenderOptions::default();
-        assert!(std::ptr::eq(admitted_ui_lights(defaults.ui_lights, &ordered), &ordered[..]));
-        assert!(admitted_ui_lights(false, &ordered).is_empty());
-    }
-
-    #[test]
-    fn lamp_global_fields_keep_missing_and_zero_distinct_and_allow_rollback() {
-        for c in [Control::LightExposure, Control::LightAttenuation] {
-            let mut global = PanelValues::default();
-            assert!(!global_settings_edits(&global).iter().any(|e| e.control == c));
-            for value in [0.0, 1.0] {
-                let edit = PanelEdit::scalar(c, value);
-                apply_global_appearance_edit(&mut global, edit).unwrap();
-                assert!(global.has_override(c));
-                assert!(global_settings_edits(&global).contains(&edit));
-                apply_global_appearance_edit(&mut global, PanelEdit::inherit(c)).unwrap();
-                assert_eq!(global, PanelValues::default());
-                assert!(!global_settings_edits(&global).iter().any(|e| e.control == c));
-            }
-        }
-    }
-
-    #[test]
-    fn lamp_ev_and_attenuation_share_sparse_gain_resolution_and_upload_identity() {
-        let mut global = PanelValues::default();
-        global.ui_brightness = 0.5;
-        global.light_exposure = 2.0;
-        assert_eq!(LightGain::from_values(&global).power, 2.0);
-        global.light_exposure = -2.0;
-        assert_eq!(LightGain::from_values(&global).power, 0.125);
-        let lamp = UiLight::topbar_tab(80.0, [10.0, 20.0], [160.0, 120.0], 40.0).unwrap();
-        let lights = [UiLight { id: 9_123, ..lamp }, lamp];
-        let mut overrides = UiOverrides::default();
-        global.light_attenuation = 3.0;
-        overrides.set(lamp.id, Control::LightAttenuation, 0.0).unwrap();
-        let old = LightGains::new(&global, &overrides);
-        let old_lights = old.effective(&lights).unwrap();
-        let attenuation_only = LightGains::new(&PanelValues { ui_brightness: 1.0, light_attenuation: 3.0, ..Default::default() }, &overrides);
-        assert!(matches!(attenuation_only.effective(&lights).unwrap(), Cow::Borrowed(_)));
-        let old_attenuation = old.attenuations(&lights);
-        assert_eq!(old_attenuation, [3.0, 0.0]);
-        global.light_attenuation = 4.0;
-        let next = LightGains::new(&global, &overrides);
-        let next_lights = next.effective(&lights).unwrap();
-        let next_attenuation = next.attenuations(&lights);
-        assert_eq!(&*old_lights, &*next_lights);
-        assert!(!light_snapshot_matches(&next_lights, &next_attenuation, &old_lights, &old_attenuation));
-        assert!(light_snapshot_matches(&next_lights, &next_attenuation, &next_lights, &next_attenuation));
-    }
-
-    #[test]
-    fn message_strips_share_only_their_role_and_allow_complete_recolouring() {
-        use appearance::{ASSISTANT_STRIP, USER_STRIP};
-        use Control::*;
-        let global = PanelValues::default();
-        let mut presets = UiOverrides::default();
-        let face = crate::glass_surface::GlassSurface { x: 10., y: 10., width: 140., height: 80., corner_radius: 14.,
-            viewport_width: 160., viewport_height: 120. };
-        let lamps = [false, true, false].into_iter().enumerate()
-            .map(|(i, user)| UiLight::message_strip(face, i, user)).collect::<Vec<_>>();
-        let original = LightGains::new(&global, &presets).effective(&lamps).unwrap();
-        assert_eq!(original[0].power, 0.8);
-        assert_eq!(original[0].color, [1., 104. / 255., 31. / 255.].map(pion_ui::color::srgb_to_linear));
-        assert_eq!(original[1].color, [149. / 255., 231. / 255., 1.].map(pion_ui::color::srgb_to_linear));
-        for (c, x) in [(UiRed, 0.), (UiGreen, 0.), (UiBlue, 1.), (UiBrightness, 3.), (LightAttenuation, 2.)] {
-            presets.set(ASSISTANT_STRIP, c, x).unwrap();
-        }
-        presets.set(USER_STRIP, UiBrightness, 0.).unwrap();
-        let gains = LightGains::new(&global, &presets);
-        let edited = gains.effective(&lamps).unwrap();
-        assert_eq!(gains.attenuations(&lamps), [2., 0., 2.]);
-        assert_ne!(edited[0].id, edited[2].id);
-        for i in [0, 2] {
-            assert_eq!(edited[i].color, [0., 0., 1.]);
-            assert_eq!(edited[i].power, 1.2);
-        }
-        assert_eq!(edited[1].power, 0.);
-        assert_eq!(edited[1].color, original[1].color);
-        presets.clear_target(ASSISTANT_STRIP);
-        assert_eq!(LightGains::new(&global, &presets).effective(&lamps).unwrap()[0], original[0]);
-    }
-
-    #[test]
-    fn lamp_gains_preserve_order_inheritance_and_raw_validation() {
-        let mut global = PanelValues { ui_brightness: 1.0, ..PanelValues::default() };
-        let mut overrides = UiOverrides::default();
-        let tab = UiLight::topbar_tab(80.0, [10.0, 20.0], [160.0, 120.0], 40.0).unwrap();
-        let other = UiLight { id: 9_123, ..tab };
-        let ordered = [other, tab];
-        assert!(matches!(LightGains::new(&global, &overrides).effective(&ordered).unwrap(), Cow::Borrowed(_)));
-
-        global.ui_brightness = 2.0;
-        global.ui_color = [1.0, 0.5, 1.0];
-        overrides.set(tab.id, Control::UiBrightness, 0.0).unwrap();
-        let gains = LightGains::new(&global, &overrides);
-        let effective = gains.effective(&ordered).unwrap();
-        let green = tab.color[1] * pion_ui::color::srgb_to_linear(0.5);
-        assert_eq!(&*effective, &[
-            UiLight { power: other.power * 2.0, color: [other.color[0], green, other.color[2]], ..other },
-            UiLight { power: 0.0, color: [tab.color[0], green, tab.color[2]], ..tab },
-        ]);
-        assert!(gains.effective(&[UiLight { power: 1e21, ..tab }]).is_err());
-
-        assert!(overrides.clear_target(tab.id));
-        let gains = LightGains::new(&global, &overrides);
-        assert_eq!(gains.effective(&ordered).unwrap()[1].power, tab.power * 2.0);
-    }
-
-    #[test]
-    fn saved_controls_preserve_finite_values_beyond_slider_bounds() {
-        use Control::*;
-        assert!(validate_global(PanelEdit::scalar(AntiAlias, 0.5)).is_err());
-        let mut overrides = UiOverrides::default();
-        let global = PanelValues::default();
-        for (control, min, max, off_step, target) in [
-            (AaStrength, 0.0, 1.0, 0.723, None),
-            (AaThreshold, 0.01, 0.25, 0.0625, None),
-            (AaRadius, 0.5, 2.0, 0.53, None),
-            (Sharpen, 0.0, 10.0, 0.373, None),
-            (EdgeWidth, 0.004, 0.070, 0.0203, Some(3000)),
-            (ReflectionRoughness, 0.0, 0.35, 0.123, Some(3000)),
-            (GlassDispersion, 0.0, 1.0, 0.123, Some(3000)),
-            (UiBlue, 0.0, 1.0, 0.345, Some(100)),
-        ] {
-            let range = control_spec::slider_range(control).unwrap();
-            assert_eq!((range.min, range.max), (min, max), "{control:?}");
-            assert_ne!(range.constrain(off_step), Some(off_step), "{control:?}");
-            for value in [min, max, off_step, max + 0.01] {
-                assert!(validate_global(PanelEdit::scalar(control, value)).is_ok(), "{control:?}: {value}");
-                if let Some(id) = target {
-                    overrides.set(id, control, value).unwrap();
-                    assert_eq!(overrides.resolve(id, &global).get(control).to_bits(), value.to_bits());
-                }
-            }
-            for value in [f32::NAN, f32::INFINITY] {
-                assert!(validate_global(PanelEdit::scalar(control, value)).is_err(), "{control:?}: {value}");
-                if let Some(id) = target {
-                    assert!(overrides.set(id, control, value).is_err(), "{control:?}: {value}");
-                }
-            }
-        }
-    }
-}
+mod tests;

@@ -5,6 +5,7 @@ import {
 
 import type { NativeConversationTarget } from './native-conversation'
 import type { ImageContent } from '../types'
+import { isNativeAbsolutePath } from './native-workspace'
 import type { NativeDraftWriteReceipt } from './native-drafts'
 
 /** HOST-only publication evidence, retained with the original operation/source.
@@ -166,7 +167,7 @@ export function parseNativeP4SessionsArgs(operation: string, args: unknown): Nat
     const value = object(args, keys)
     if (![value.selectionEpoch, value.selectionIntent].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n > 0)
       || value.confirmed !== true
-      || (operation === 'migrate' && (!id(value.destinationCwd) || !value.destinationCwd.startsWith('/')))
+      || (operation === 'migrate' && (!id(value.destinationCwd) || !isNativeAbsolutePath(value.destinationCwd)))
       || (operation === 'fork' && !id(value.entryId))
       || (optionalLeaf && value.expectedLeafId !== null && !id(value.expectedLeafId))
       || (operation === 'rename' && (!id(value.name) || !value.name.trim() || /[\r\n]/.test(value.name)))) throw new Error('Invalid explicit session mutation intent')

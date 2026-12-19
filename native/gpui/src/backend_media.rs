@@ -15,6 +15,7 @@ use pion_native_dev::{
     agent_wire::{AgentMethod as Method, AgentMode},
     conversation_state::DraftReceipt,
     draft_persistence::uuid_v4,
+    native_paths::valid_cwd,
     read_only_owner::{OwnerEvent, ReadOnlyOwner},
 };
 use serde_json::{Value, json};
@@ -88,8 +89,8 @@ struct Picked {
 // Mirror the metadata allowlist in native-text-references.ts so an unsupported
 // reference never reaches parseAgentRequest and retires the whole connection.
 // The host still has final authority over filesystem scope and content.
-fn supported_reference(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+fn supported_reference(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
     let suffix = name.rsplit('.').next().unwrap_or_default();
     ".editorconfig .env .gitattributes .gitignore .gitmodules .npmrc dockerfile gemfile license makefile procfile rakefile readme"
         .split_whitespace().any(|v| v == name.as_str())
@@ -97,28 +98,22 @@ fn supported_reference(path: &str) -> bool {
             .split_whitespace().any(|v| v == suffix)
 }
 
-fn clean_absolute(path: &str) -> bool {
-    path.strip_prefix('/').is_some_and(|tail| tail.is_empty()
-        || tail.split('/').all(|p| !p.is_empty() && p != "." && p != ".."))
-}
-
 fn classify(path: &Path, cwd: &str) -> Result<Picked, MediaError> {
     let failed = MediaError::InvalidPath;
-    let absolute = path.to_str().filter(|s| clean_absolute(s) && *s != "/"
-        && !s.chars().any(char::is_control)).ok_or(failed)?;
-    let image = pion_native_dev::image_attachment::image_attachment_mime(absolute);
-    if let Some(mime) = image {
-        return Ok(Picked { kind: MediaKind::Attachment, path: absolute.to_owned(), mime, clipboard: None });
+    let absolute = path.to_str().ok_or(failed)?;
+    // Check the lexical spelling before strip_prefix normalizes dots and separators.
+    let absolute = if cfg!(windows) { absolute.replace('/', "\\") } else { absolute.to_owned() };
+    if !valid_cwd(&absolute) || absolute.chars().any(char::is_control) { return Err(failed); }
+    let name = path.file_name().and_then(|name| name.to_str()).ok_or(failed)?;
+    // Node opens an absolute native image path. Only text references use slash-separated G1 paths.
+    if let Some(mime) = pion_native_dev::image_attachment::image_attachment_mime(name) {
+        return Ok(Picked { kind: MediaKind::Attachment, path: absolute, mime, clipboard: None });
     }
-    // Compare the exact lexical cwd on a slash boundary. Path::components and
-    // strip_prefix on Path normalize dots/repeated separators on Unix.
-    if !clean_absolute(cwd) { return Err(failed); }
-    let relative = absolute.strip_prefix(cwd).and_then(|rest| {
-        if cwd == "/" { Some(rest) } else { rest.strip_prefix('/') }
-    }).filter(|p| reference_path(p)).ok_or(failed)?;
-    // Node still applies its extension/filename allowlist and verifies the
-    // actual filesystem scope, identity and text content.
-    Ok(Picked { kind: MediaKind::Reference, path: relative.to_owned(), mime: "text/plain", clipboard: None })
+    if !valid_cwd(cwd) || !supported_reference(name) { return Err(failed); }
+    let relative = path.strip_prefix(cwd).ok().and_then(Path::to_str).ok_or(failed)?;
+    let path = if cfg!(windows) { relative.replace('\\', "/") } else { relative.to_owned() };
+    if !reference_path(&path) { return Err(failed); }
+    Ok(Picked { kind: MediaKind::Reference, path, mime: "text/plain", clipboard: None })
 }
 
 struct Batch {
@@ -138,7 +133,7 @@ impl Batch {
         let key = picked.kind.receipt_key();
         if !exact(value, &["target", key]) || &value["target"] != target { return Err(invalid); }
         let item = &value[key];
-        let name = picked.path.rsplit('/').next().ok_or(invalid)?;
+        let name = Path::new(&picked.path).file_name().and_then(|name| name.to_str()).ok_or(invalid)?;
         let id = item["id"].as_str().ok_or(invalid)?;
         if item["name"].as_str() != Some(name) || item["mimeType"].as_str() != Some(picked.mime)
             || byte_len.is_some_and(|n| item["byteLength"].as_u64() != Some(n as u64))
@@ -213,7 +208,7 @@ impl BackendMedia {
         if self.stopped { return Err("media owner retired"); }
         if self.is_busy() { return Err("media lane busy"); }
         if s.route.is_empty() || !s.target.valid() || !(1..=SAFE).contains(&s.revision)
-            || !clean_absolute(&s.target.cwd)
+            || !valid_cwd(&s.target.cwd)
         { return Err("invalid media context"); }
         Ok(())
     }
@@ -233,9 +228,7 @@ impl BackendMedia {
         let mut seen = HashSet::new();
         for path in paths {
             let pick = classify(&path, &context.selection.target.cwd);
-            if paste && !pick.as_ref().is_ok_and(|p| {
-                (p.kind == MediaKind::Attachment || supported_reference(&p.path)) && seen.insert(p.path.clone())
-            }) {
+            if paste && !pick.as_ref().is_ok_and(|p| seen.insert(p.path.clone())) {
                 continue;
             }
             let failed = pick.is_err();
@@ -560,9 +553,13 @@ mod tests {
 
     const ID: &str = "attachment-00000000-0000-4000-8000-000000000001";
 
+    fn local(path: &str) -> String {
+        if cfg!(windows) { format!("C:{}", path.replace('/', "\\")) } else { path.to_owned() }
+    }
+
     fn context() -> MediaContext {
         MediaContext {
-            selection: Selection { route: "draft".into(), target: ConversationTarget::new_session("/work".into()), revision: 1 },
+            selection: Selection { route: "draft".into(), target: ConversationTarget::new_session(local("/work")), revision: 1 },
             draft: DraftReceipt { revision: 0, text: String::new(), attachment_ids: vec![], reference_ids: vec![] },
         }
     }
@@ -583,19 +580,37 @@ mod tests {
 
     #[test]
     fn picker_paths_are_literal_and_reference_paths_require_exact_cwd() {
-        assert_eq!(classify(Path::new("/else/photo.JpEg"), "/work").unwrap().kind, MediaKind::Attachment);
-        assert_eq!(classify(Path::new("/work/docs/readme.md"), "/work").unwrap().path, "docs/readme.md");
-        for path in ["/worktree/test.txt", "/work/./test.txt", "/work/dir/../test.txt", "/work//test.txt", "/work/.git/config", "test.txt"] {
-            assert!(classify(Path::new(path), "/work").is_err(), "{path}");
+        let cwd = local("/work");
+        assert_eq!(classify(Path::new(&local("/else/photo.JpEg")), &cwd).unwrap().kind, MediaKind::Attachment);
+        assert_eq!(classify(Path::new(&local("/work/docs/readme.md")), &cwd).unwrap().path, "docs/readme.md");
+        assert_eq!(classify(Path::new(&local("/work/readme.md")), &local("/")).unwrap().path, "work/readme.md");
+        for path in ["/worktree/test.txt", "/work/./test.txt", "/work/dir/../test.txt", "/work//test.txt", "/work/.git/config.txt", "/work/unsupported.zip"] {
+            assert!(classify(Path::new(&local(path)), &cwd).is_err(), "{path}");
+        }
+        assert!(classify(Path::new("test.txt"), &cwd).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_images_keep_native_paths_and_references_use_wire_separators() {
+        let cwd = r"C:\项目";
+        let image = classify(Path::new(r"D:/相册\我的 图片.PNG"), cwd).unwrap();
+        assert_eq!(image.path, r"D:\相册\我的 图片.PNG");
+        let text = classify(Path::new(r"C:\项目/文档\说明.md"), cwd).unwrap();
+        assert_eq!(text.path, "文档/说明.md");
+        let unc = classify(Path::new(r"\\host\share\work\docs\README"), r"\\host\share\work").unwrap();
+        assert_eq!(unc.path, "docs/README");
+        for path in [r"D:\项目\a.txt", r"C:项目\a.png", r"\项目\a.png", r"C:\项目\..\a.png"] {
+            assert!(classify(Path::new(path), cwd).is_err(), "{path}");
         }
     }
 
     #[test]
     fn picker_and_copied_files_share_all_desktop_image_formats() {
         let paths: Vec<PathBuf> = pion_native_dev::image_attachment::IMAGE_ATTACHMENT_TYPES.iter()
-            .map(|(ext, _)| PathBuf::from(format!("/outside/image.{}", ext.to_uppercase()))).collect();
+            .map(|(ext, _)| PathBuf::from(local(&format!("/outside/image.{}", ext.to_uppercase())))).collect();
         for (path, (_, mime)) in paths.iter().zip(pion_native_dev::image_attachment::IMAGE_ATTACHMENT_TYPES) {
-            let picked = classify(path, "/work").unwrap();
+            let picked = classify(path, &local("/work")).unwrap();
             assert_eq!(picked.kind, MediaKind::Attachment);
             assert_eq!(picked.mime, *mime);
         }
@@ -610,7 +625,7 @@ mod tests {
     fn picked_and_release_batches_accept_more_than_32_items() {
         let c = context();
         let mut media = BackendMedia::new(7);
-        let paths = (0..40).map(|index| PathBuf::from(format!("/work/{index}.png"))).collect();
+        let paths = (0..40).map(|index| PathBuf::from(local(&format!("/work/{index}.png")))).collect();
         media.prepare(c.clone(), DraftMedia::default(), paths).unwrap();
         let Some(Intent { op: Operation::Prepare(batch), .. }) = media.intent.as_ref() else { panic!() };
         assert_eq!((batch.selected, batch.picks.len()), (40, 40));
@@ -625,7 +640,7 @@ mod tests {
     fn first_failure_reports_only_current_successful_prefix() {
         let mut media = BackendMedia::new(7);
         let c = context();
-        media.prepare(c.clone(), DraftMedia::default(), vec!["/work/a.png".into(), "/outside/b.txt".into(), "/work/c.png".into()]).unwrap();
+        media.prepare(c.clone(), DraftMedia::default(), vec![local("/work/a.png").into(), local("/outside/b.txt").into(), local("/work/c.png").into()]).unwrap();
         // Model the first already-admitted request without starting an owner.
         let Some(Intent { op: Operation::Prepare(batch), .. }) = media.intent.as_mut() else { panic!() };
         let picked = batch.picks.pop_front().unwrap().unwrap();
@@ -647,14 +662,12 @@ mod tests {
     #[test]
     fn pasted_files_keep_supported_paths_in_order_around_omissions() {
         let mut media = BackendMedia::new(7);
-        media.prepare_pasted_files(context(), DraftMedia::default(), vec![
-            "/work/a.png".into(), "/work/unsupported.zip".into(), "/work/README".into(),
-            "/else/outside.txt".into(), "/work/b.jpg".into(),
-        ]).unwrap();
+        let paths = ["/work/a.png", "/work/unsupported.zip", "/work/README", "/else/outside.txt", "/work/b.jpg"];
+        media.prepare_pasted_files(context(), DraftMedia::default(), paths.map(|p| PathBuf::from(local(p))).into()).unwrap();
         let Some(Intent { op: Operation::Prepare(batch), .. }) = media.intent else { panic!() };
         assert_eq!(batch.selected, 5);
         let paths: Vec<_> = batch.picks.into_iter().map(|pick| pick.unwrap().path).collect();
-        assert_eq!(paths, ["/work/a.png", "README", "/work/b.jpg"].map(str::to_owned));
+        assert_eq!(paths, [local("/work/a.png"), "README".to_owned(), local("/work/b.jpg")]);
     }
 
     #[test]
@@ -682,14 +695,14 @@ mod tests {
     fn source_switch_parks_original_rpc_and_late_reply_keeps_new_batch() {
         let mut media = BackendMedia::new(7);
         let old = context();
-        media.prepare(old.clone(), DraftMedia::default(), vec!["/work/a.png".into()]).unwrap();
+        media.prepare(old.clone(), DraftMedia::default(), vec![local("/work/a.png").into()]).unwrap();
         let Some(Intent { op: Operation::Prepare(batch), .. }) = media.intent.as_mut() else { panic!() };
         let picked = batch.picks.pop_front().unwrap().unwrap();
         media.flight = Some(Flight { ticket: 2, method: Method::AttachmentsPrepare, picked: Some(picked), byte_len: None });
         let mut new = old.clone();
         new.selection.route = "other".into();
         new.selection.revision += 1;
-        media.prepare(new.clone(), DraftMedia::default(), vec!["/work/b.png".into()]).unwrap();
+        media.prepare(new.clone(), DraftMedia::default(), vec![local("/work/b.png").into()]).unwrap();
         assert!(media.is_pending() && media.is_busy());
         let event = OwnerEvent::Response(Response { connection_epoch: 7, ticket: 2, id: 2, method: Method::AttachmentsPrepare,
             result: Ok(json!({"target":old.selection.target.wire(1), "attachment":{"id":ID,
@@ -704,7 +717,7 @@ mod tests {
     fn input_history_late_recall_retires_its_own_ids_and_leaves_the_new_request() {
         let mut c = context();
         c.selection.target.session_id = Some("session".into());
-        c.selection.target.session_path = Some("/work/history.jsonl".into());
+        c.selection.target.session_path = Some(local("/work/history.jsonl"));
         let mut media = BackendMedia::new(7);
         media.recall(c.clone(), 10, "first".into()).unwrap();
         media.flight = Some(Flight { ticket: 2, method: Method::AttachmentsRecall, picked: None, byte_len: None });

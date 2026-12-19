@@ -49,10 +49,6 @@ impl Workspace {
         let Some(url) = intent.url() else { return; };
         if !content.read(cx).markdown_click_current(intent) || !self.markdown_source_current(intent)
             || self.queue_input_unavailable(content, window, cx) { return; }
-        if !cfg!(target_os = "linux") && self.paths.as_ref().is_none_or(|p| p.external_opener.is_none()) {
-            self.markdown_link_notice(intent, "系统外链不可用");
-            return;
-        }
         if self.markdown_flight.is_some() {
             self.markdown_link_notice(intent, "上一条外链仍在处理");
             return;

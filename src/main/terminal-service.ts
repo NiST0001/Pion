@@ -48,20 +48,35 @@ const shellSettings = new Set([
   'NO_COLOR', 'FORCE_COLOR', 'CLICOLOR', 'CLICOLOR_FORCE', 'GREP_COLORS', 'GREP_COLOR'
 ])
 
+const windowsOverrides = new Set(['TERM', 'COLORTERM', 'TERM_PROGRAM', 'PROMPT'])
+const zshPromptAliases = new Set(['PROMPT', 'PROMPT2', 'RPROMPT', 'RPROMPT2', 'RPS1', 'RPS2'])
+
 function oneironShell() {
+  const windows = process.platform === 'win32'
+  const mac = process.platform === 'darwin'
   const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([key, value]) =>
-      value !== undefined && !shellSettings.has(key) && !key.startsWith('BASH_FUNC_'))),
+    ...Object.fromEntries(Object.entries(process.env).filter(([name, value]) => {
+      // node-pty serializes each key verbatim, including differently cased Windows duplicates.
+      const key = windows ? name.toUpperCase() : name
+      return value !== undefined && !shellSettings.has(key) && !key.startsWith('BASH_FUNC_')
+        && !(windows && windowsOverrides.has(key)) && !(mac && zshPromptAliases.has(key))
+    })),
     TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'Oneiron'
   }
-  if (process.platform === 'win32') {
-    return { shell: process.env.ComSpec || 'cmd.exe', args: ['/d'], env: { ...env, PROMPT: 'Oneiron $P $G ' } }
+  if (windows) {
+    const shell = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe'
+    return { shell, args: ['/d'], useConpty: true, env: { ...env, PROMPT: 'Oneiron $P $G ' } }
   }
-  const shell = '/bin/bash'
+  const shell = mac ? '/bin/zsh' : '/bin/bash'
+  Object.assign(env, { SHELL: shell, HISTFILE: '/dev/null', HISTSIZE: '1000' })
+  if (mac) {
+    return { shell, args: ['-f', '-i'], env: { ...env, SAVEHIST: '0',
+      PS1: '%B%F{11}Oneiron%f%b %3~ %F{11}❯%f ', PS2: '%F{11}…%f ' } }
+  }
   // SGR 93 uses the terminal's signal orange. Readline excludes the colour
   // escapes from prompt width and Bash expands the path after each cd.
   Object.assign(env, {
-    SHELL: shell, INPUTRC: '/dev/null', HISTFILE: '/dev/null', HISTSIZE: '1000', HISTCONTROL: 'ignoredups',
+    INPUTRC: '/dev/null', HISTCONTROL: 'ignoredups',
     PROMPT_DIRTRIM: '3',
     PS1: String.raw`\[\e[1;93m\]Oneiron\[\e[0m\] \w \[\e[93m\]❯\[\e[0m\] `,
     PS2: String.raw`\[\e[93m\]…\[\e[0m\] `,
@@ -192,10 +207,10 @@ export class TerminalService {
     const { spawn } = await this.loadPty()
     guard?.assertCurrent()
     this.assertOwner(owner)
-    const { shell, args, env } = oneironShell()
+    const { shell, args, ...options } = oneironShell()
     this.mutationGuard?.()
     const pty = spawn(shell, args, { cwd, cols: this.size(cols, 80), rows: this.size(rows, 24),
-      name: env.TERM, env })
+      name: options.env.TERM, ...options })
     let confirmClosed!: () => void
     const closed = new Promise<void>((done) => { confirmClosed = done })
     const entry: RecordEntry = {

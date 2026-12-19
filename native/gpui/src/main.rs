@@ -1,100 +1,65 @@
+#[path = "bin/oneiron-git-fs.rs"]
+mod git_fs;
 mod sidecar;
 mod background_image;
-#[cfg(target_os = "linux")]
 mod dot_background;
-#[cfg(target_os = "linux")]
 mod background_video;
-#[cfg(target_os = "linux")]
 mod video_clock;
-#[cfg(target_os = "linux")]
 mod controls;
-#[cfg(target_os = "linux")]
 mod system;
-#[cfg(target_os = "linux")]
 mod composer_view;
 mod slash_catalog;
-#[cfg(target_os = "linux")]
 mod chat_view;
-#[cfg(target_os = "linux")]
 mod sidebar;
-#[cfg(target_os = "linux")]
 mod backend_chat;
 mod child_sessions;
-#[cfg(target_os = "linux")]
 mod backend_commands;
-#[cfg(target_os = "linux")]
 mod backend_models;
-#[cfg(target_os = "linux")]
 mod backend_auth;
-#[cfg(target_os = "linux")]
 mod backend_drafts;
-#[cfg(target_os = "linux")]
 mod draft_catalog;
-#[cfg(target_os = "linux")]
 mod project_catalog;
-#[cfg(target_os = "linux")]
 mod draft_media;
-#[cfg(target_os = "linux")]
 mod backend_media;
-#[cfg(target_os = "linux")]
 mod backend_references;
-#[cfg(target_os = "linux")]
 mod inline_trigger;
-#[cfg(target_os = "linux")]
 mod media_dialog;
-#[cfg(target_os = "linux")]
 mod backend_interactions;
-#[cfg(target_os = "linux")]
 mod backend_reading;
-#[cfg(target_os = "linux")]
 mod reading_session;
-#[cfg(target_os = "linux")]
 mod backend_workspace;
-#[cfg(target_os = "linux")]
 mod backend_terminal;
-#[cfg(target_os = "linux")]
 #[path = "terminal/state.rs"]
 mod p6_terminal_state;
-#[cfg(target_os = "linux")]
 mod terminal_pane;
-#[cfg(target_os = "linux")]
 mod terminal_grid;
-#[cfg(target_os = "linux")]
 mod business_workbench;
-#[cfg(target_os = "linux")]
 mod creation;
-#[cfg(target_os = "linux")]
 #[path = "workbench/bots.rs"]
 mod bots;
-#[cfg(target_os = "linux")]
 #[path = "settings/plugins.rs"]
 mod p5_plugins;
-#[cfg(target_os = "linux")]
 #[path = "workbench/sessions.rs"]
 mod p4_sessions;
-#[cfg(target_os = "linux")]
 #[path = "settings/panel_controls.rs"]
 mod workbench_controls;
-#[cfg(target_os = "linux")]
 use pion_native_dev::{agent_wire, business_wire, p4_capabilities, p4_git, p4_models, p4_tasks, p4_usage, theme};
-#[cfg(target_os = "linux")]
 mod backend_favorites;
-#[cfg(target_os = "linux")]
 mod topbar;
-#[cfg(target_os = "linux")]
 mod workspace_dock;
-#[cfg(target_os = "linux")]
 mod dock_host;
-#[cfg(target_os = "linux")]
 mod dock_view;
 mod run_metrics;
-#[cfg(target_os = "linux")]
 mod opening;
-#[cfg(target_os = "linux")]
 mod glass_window;
 use pion_native_dev::{agent_client::ReadOnlyPaths, read_only_owner::ReadOnlyOwner};
 use pion_raytrace_lab::preferences::Preferences;
 #[cfg(target_os = "linux")]
+use gpui_linux as desktop;
+#[cfg(target_os = "windows")]
+use gpui_windows as desktop;
+#[cfg(target_os = "macos")]
+use gpui_macos as desktop;
 use pion_raytrace_lab::renderer::RenderOptions;
 use std::{cell::RefCell, rc::Rc};
 use std::path::PathBuf;
@@ -234,7 +199,6 @@ fn launch_render_options(probe: bool, read: impl Fn(&str) -> Option<std::ffi::Os
 fn run() -> Result<(), String> {
     let DevArguments { node, entry, probe, background_image, background_video, background_mode, ui_preferences, read_only_paths, read_only_cwd, interactive } = arguments()?;
     let preferences = if probe { Preferences::default() } else { Preferences::from_env()? };
-    if !cfg!(target_os = "linux") { return Err("This initial development launcher currently supports Linux Wayland only".into()); }
     let render_options = launch_render_options(probe, |name| std::env::var_os(name));
     if !probe {
         #[cfg(target_os = "linux")]
@@ -245,7 +209,6 @@ fn run() -> Result<(), String> {
     } else { None };
     // Hold the owner until its actual blocking shutdown completes.
     let business_owner = Rc::new(RefCell::new(if interactive { ReadOnlyOwner::new_interactive(1) } else { ReadOnlyOwner::new(1) }));
-    #[cfg(target_os = "linux")]
     let backend = read_only_paths.map(|paths|
         backend_workspace::Startup::new(Rc::clone(&business_owner), paths, read_only_cwd)).transpose()?;
     let mut sidecar = sidecar::Sidecar::start(&node, &entry)?;
@@ -254,14 +217,11 @@ fn run() -> Result<(), String> {
         Ok(())
     } else {
         let close_owner = Rc::clone(&business_owner);
-        #[cfg(target_os = "linux")]
         { glass_window::run_with_preferences(render_options, preferences, background, background_video.map(|video| background_video::VideoConfig {
             path: video.path, ffmpeg_path: video.ffmpeg_path, ffprobe_path: video.ffprobe_path,
         }), ui_preferences, backend, move || {
             close_owner.borrow_mut().request_shutdown();
         }) }
-        #[cfg(not(target_os = "linux"))]
-        { let _ = (close_owner, render_options, preferences, background, background_video, background_mode, ui_preferences); Err("Linux Wayland required".into()) }
     };
     // Also request shutdown when startup fails before the close callback.
     business_owner.borrow_mut().request_shutdown();
@@ -414,6 +374,9 @@ fn main() {
     // Dispatch before diagnostics, graphics, Node, profile or authentication setup.
     // Any occurrence reserves this private mode; malformed combinations fail silently.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "--git-fs-worker" {
+        git_fs::main();
+    }
     if args.iter().any(|arg| arg == "--jpeg-preview-worker") {
         let success = args.len() == 1 && pion_native_dev::jpeg_preview_worker::run_stdio().is_ok();
         std::process::exit(if success { 0 } else { 1 });

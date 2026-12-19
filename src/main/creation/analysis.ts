@@ -2,11 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { OpenProject } from '../../shared/creation'
-import { CommandRunner } from '../command-runner'
+import { runMedia } from './programs'
 import { reportItem, type ItemProgress } from './assets'
 import { renderPreview, renderSequence } from './render'
 
-const runner = new CommandRunner()
 type Region = { x: number; y: number; width: number; height: number }
 type Motion = { frame: number; x: number; y: number; error: number }
 
@@ -14,11 +13,10 @@ type Motion = { frame: number; x: number; y: number; error: number }
 async function decode(file: string, width: number, height: number, count: number, sample: (rgb: Buffer, index: number) => void) {
   const pixels = Buffer.allocUnsafe(width * height * 3)
   let used = 0, frames = 0
-  const result = await runner.run(randomUUID(), {
-    executable: process.env.PION_CREATION_FFMPEG || '/usr/bin/ffmpeg', cwd: dirname(file), inheritEnv: false, env: { LC_ALL: 'C' },
-    args: ['-nostdin', '-v', 'error', '-protocol_whitelist', 'file', '-i', `file:${file}`, '-map', '0:V:0',
-      '-vf', `scale=${width}:${height}:flags=area`, '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']
-  }, () => {}, chunk => {
+  const result = await runMedia('ffmpeg', dirname(file), [
+    '-nostdin', '-v', 'error', '-protocol_whitelist', 'file', '-i', `file:${file}`, '-map', '0:V:0',
+    '-vf', `scale=${width}:${height}:flags=area`, '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'
+  ], undefined, chunk => {
     let at = 0
     while (at < chunk.length) {
       const length = chunk.copy(pixels, used, at)
@@ -30,7 +28,7 @@ async function decode(file: string, width: number, height: number, count: number
       }
     }
   })
-  if (result.spawnNotExecuted) throw new Error('画面分析需要本机 FFmpeg')
+  if (!result || result.spawnNotExecuted) throw new Error('画面分析需要本机 FFmpeg')
   if (result.spawnError || result.exitCode !== 0 || used || frames !== count) throw new Error('画面分析未能读完整个选区')
 }
 

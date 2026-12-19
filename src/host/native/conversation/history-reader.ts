@@ -2,7 +2,7 @@ import { objectRecord as record } from './object-record'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import type { FileEntry, SessionEntry } from '@earendil-works/pi-coding-agent'
 import { sessionDiscoveryDirectory } from '../../../main/agent/session-discovery'
 import { branchTasks } from '../../../main/agent/wire'
@@ -41,7 +41,11 @@ const fail = (): never => { throw new NativeHistoryReadError() }
 class HistorySourceChanged extends NativeHistoryReadError {}
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
 const clock = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Number.isFinite(new Date(v).getTime())
-const stamp = (s: BigIntStats): string => [s.dev, s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(':')
+// New sessions change directory timestamps. Only source bytes need a full stamp.
+const sourceStamp = (s: BigIntStats): string => s.isDirectory()
+  ? `${s.dev}:${s.ino}:${s.mode}` : [s.dev, s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(':')
+// Darwin <fcntl.h>: reject symlinks in every component, including the leaf.
+const DARWIN_NOFOLLOW_ANY = 0x20000000
 
 function verifiedEntries(bytes: Buffer, target: NativeHistoryTarget,
   parse: typeof import('@earendil-works/pi-coding-agent').parseSessionEntries): FileEntry[] {
@@ -173,7 +177,7 @@ function userSnippet(message: { content: unknown }): string {
   } else return fail()
   return snippet
 }
-interface Opened { path: string; handle: FileHandle; stamp: string; directory: boolean }
+interface HistoryPath { path: string; handle?: FileHandle; stamp: string; directory: boolean }
 interface Snapshot {
   entries: readonly FileEntry[]; branch: readonly SessionEntry[]; leafId: string | null; sourceRevision: string
   contextEntries?: readonly SessionEntry[]
@@ -252,18 +256,13 @@ interface CachedSnapshot {
 
 /** Injected ordinary interactive history uses the original AgentBridge manager.
  * Without injection, retain explicit-root read-only v2/v3 history below.
- * No SDK client, filesystem repair, auth,
- * model, profile writer or environment-derived root. Linux procfs anchors each
- * child open to an already-held parent descriptor, starting at / and rejecting
- * symlinks below the resolved SDK root. Configured root aliases are resolved
- * like ordinary SDK service paths. The first opened root's dev/ino is pinned
- * across requests; a root replacement retires this reader. Concurrent source
- * changes retry a bounded number of read-only attempts without owner retirement.
- * Caller selection checks cancel only that read;
- * connection-owner retirement is explicit. All handles
- * close per request and shutdown waits for that actual work. Unsupported
- * hosts/flags/procfs fail closed, without fallback. This is a software boundary:
- * stamps/dev/ino do not provide OS isolation or defeat inode reuse/mount attacks.
+ * Resolve configured SDK root aliases and pin the first root's
+ * dev/ino across requests. Linux anchors child opens via procfs; macOS uses
+ * O_NOFOLLOW_ANY. On Windows, Node lacks O_NOFOLLOW: verify each name,
+ * the canonical path and the actual source FD before and after reading.
+ * These software checks do not isolate concurrent filesystem mutations.
+ * Only a root replacement retires the reader; selection changes cancel one read.
+ * Shutdown waits for each request's actual closes.
  */
 export class NativeHistoryReader {
   private readonly root: string
@@ -285,6 +284,8 @@ export class NativeHistoryReader {
   private transferRequest?: { key: string }
 
   constructor(sdkAgentDir: string, private readonly source?: NativeHistorySource) {
+    // A Windows CLI root can use forward slashes; discovery emits native paths.
+    if (!source && sep === '\\' && text(sdkAgentDir)) sdkAgentDir = sdkAgentDir.replaceAll('/', sep)
     if (!source && (!text(sdkAgentDir) || !isAbsolute(sdkAgentDir) || resolve(sdkAgentDir) !== sdkAgentDir)) throw new TypeError('Explicit SDK root required')
     this.root = sdkAgentDir
   }
@@ -836,21 +837,23 @@ export class NativeHistoryReader {
   }
 
   private async readSnapshot(target: NativeHistoryTarget, check: () => void): Promise<Snapshot> {
-    if (process.platform !== 'linux' || !constants.O_NOFOLLOW || !constants.O_DIRECTORY) return fail()
+    const platform = process.platform
+    const windows = platform === 'win32'
+    if (!windows && ((platform !== 'linux' && platform !== 'darwin') || !constants.O_NOFOLLOW || !constants.O_DIRECTORY)) return fail()
+    const flags = windows ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NONBLOCK
+      | (platform === 'darwin' ? DARWIN_NOFOLLOW_ANY : constants.O_NOFOLLOW)
     if (!isAbsolute(target.cwd) || resolve(target.cwd) !== target.cwd || !isAbsolute(target.sessionPath)
       || resolve(target.sessionPath) !== target.sessionPath) return fail()
     const bucket = sessionDiscoveryDirectory(target.cwd, this.root)
-    if (dirname(target.sessionPath) !== bucket || !basename(target.sessionPath).endsWith('.jsonl')) return fail()
+    const name = basename(target.sessionPath)
+    if (dirname(target.sessionPath) !== bucket || !name.endsWith('.jsonl') || (windows && name.includes(':'))) return fail()
     const root = await realpath(this.root)
     check()
     const resolvedBucket = sessionDiscoveryDirectory(target.cwd, root)
-    const ancestors = ['/']
-    for (const segment of root.split('/').filter(Boolean)) ancestors.push(join(ancestors.at(-1)!, segment))
-    const paths = [...ancestors, join(root, 'sessions'), resolvedBucket, join(resolvedBucket, basename(target.sessionPath))]
-    // Creating sessions or runtime metadata changes directory timestamps during
-    // normal reads. Pin directory identity/type; only source bytes need a stamp.
-    const sourceStamp = (_path: string, stat: BigIntStats): string => stat.isDirectory()
-      ? `${stat.dev}:${stat.ino}:${stat.mode}` : stamp(stat)
+    const volume = parse(root).root // /, drive root or UNC share
+    const paths = [volume]
+    for (const segment of root.slice(volume.length).split(sep)) if (segment) paths.push(join(paths.at(-1)!, segment))
+    paths.push(join(root, 'sessions'), resolvedBucket, join(resolvedBucket, name))
     const verifyRoot = (path: string, stat: BigIntStats): void => {
       if (path === root && this.rootIdentity !== undefined
         && (this.rootIdentity !== `${stat.dev}:${stat.ino}` || !stat.isDirectory())) {
@@ -858,36 +861,58 @@ export class NativeHistoryReader {
         return fail()
       }
     }
-    const opened: Opened[] = []
+    const opened: HistoryPath[] = []
+    const verify = (source: HistoryPath, stat: BigIntStats): void => {
+      verifyRoot(source.path, stat)
+      if (source.directory ? !stat.isDirectory() : !stat.isFile()) return fail()
+      if (sourceStamp(stat) !== source.stamp) {
+        if (!source.directory) throw new HistorySourceChanged()
+        return fail()
+      }
+    }
+    const recheck = async () => {
+      for (const source of opened) {
+        check()
+        if (source.handle) verify(source, await source.handle.stat({ bigint: true }))
+        check()
+        verify(source, await lstat(source.path, { bigint: true }))
+      }
+      check()
+      const file = opened.at(-1)!.path
+      if (windows && await realpath(file) !== file) return fail()
+      check()
+      if (await realpath(this.root) !== root) { this.retire(); return fail() }
+      check()
+    }
     let bytes: Buffer | undefined
     let cached: CachedSnapshot | undefined
     let verifiedStamp: string | undefined
     try {
       for (const [index, path] of paths.entries()) {
         check()
-        const parent = opened.at(-1)
-        const anchored = parent ? `/proc/self/fd/${parent.handle.fd}/${basename(path)}` : '/'
+        const parent = opened.at(-1)?.handle
+        const anchored = platform === 'linux' && parent ? `/proc/self/fd/${parent.fd}/${basename(path)}` : path
         const named = await lstat(anchored, { bigint: true })
         check()
         verifyRoot(path, named)
         const directory = index < paths.length - 1
         if (directory ? !named.isDirectory() : !named.isFile()) return fail()
-        const handle = await open(anchored, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (directory ? constants.O_DIRECTORY : 0))
-        const source: Opened = { path, handle, stamp: sourceStamp(path, named), directory }
-        opened.push(source) // retain before any owner/stat failure
-        check()
-        const actual = await handle.stat({ bigint: true })
-        verifyRoot(path, actual)
-        if (path === root && actual.isDirectory()) this.rootIdentity ??= `${actual.dev}:${actual.ino}`
-        check()
-        if (directory ? !actual.isDirectory() : !actual.isFile()) return fail()
-        if (sourceStamp(path, actual) !== source.stamp) {
-          if (!directory) throw new HistorySourceChanged()
-          return fail()
+        const source: HistoryPath = { path, stamp: sourceStamp(named), directory }
+        opened.push(source)
+        // Win32 has no O_DIRECTORY. Keep directory lstat identities and use a
+        // read-only file handle for the actual bytes, including on cache hits.
+        if (!windows || !directory) {
+          source.handle = await open(anchored, flags | (directory ? constants.O_DIRECTORY : 0))
+          check()
+          verify(source, await source.handle.stat({ bigint: true }))
         }
+        if (path === root) this.rootIdentity ??= `${named.dev}:${named.ino}`
+        check()
       }
       const source = opened.at(-1)!
-      const size = (await source.handle.stat({ bigint: true })).size
+      const handle = source.handle!
+      if (windows) await recheck()
+      const size = (await handle.stat({ bigint: true })).size
       check()
       if (size <= 0n) return fail()
       verifiedStamp = source.stamp
@@ -904,7 +929,7 @@ export class NativeHistoryReader {
         while (true) {
           check()
           const chunk = Buffer.alloc(64 * 1024)
-          const { bytesRead } = await source.handle.read(chunk, 0, chunk.length, null)
+          const { bytesRead } = await handle.read(chunk, 0, chunk.length, null)
           check()
           if (!bytesRead) break
           count += BigInt(bytesRead)
@@ -917,26 +942,12 @@ export class NativeHistoryReader {
       }
       // Recheck before publishing; source activity and a cancelled selection
       // discard only this attempt. Root identity changes retire explicitly.
-      for (const source of opened) {
-        check()
-        const actual = await source.handle.stat({ bigint: true })
-        check()
-        const named = await lstat(source.path, { bigint: true })
-        verifyRoot(source.path, actual)
-        verifyRoot(source.path, named)
-        check()
-        if (!source.directory && (sourceStamp(source.path, actual) !== source.stamp || sourceStamp(source.path, named) !== source.stamp)) {
-          throw new HistorySourceChanged()
-        }
-        if (sourceStamp(source.path, actual) !== source.stamp || sourceStamp(source.path, named) !== source.stamp
-          || (source.directory ? !actual.isDirectory() || !named.isDirectory() : !actual.isFile() || !named.isFile())) return fail()
-      }
-      if (await realpath(this.root) !== root) { this.retire(); return fail() }
-      check()
+      await recheck()
     } finally {
       // Close all admitted handles even if an earlier close fails. Never retry an
       // unknown close or discard that handle, and never report clean shutdown.
       for (const source of opened.reverse()) {
+        if (!source.handle) continue
         try { await source.handle.close() } catch { this.unknownCloses.add(source.handle); this.life.closeUnknown = true }
       }
       if (this.unknownCloses.size) {

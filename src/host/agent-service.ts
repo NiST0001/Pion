@@ -1,4 +1,4 @@
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve, sep } from 'node:path'
 import { NativeTextTransport, needsTextDownload } from './native/conversation/text-transport'
 import { APP_VERSION } from '../shared/app-metadata'
 import { RELEASE_NOTES } from '../shared/release-notes'
@@ -8,20 +8,24 @@ import type { NativeDraftKey } from '../shared/desktop-protocol/native-drafts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { NativeClipboardBroker } from './native/system/clipboard'
+import { createAgentClipboard } from './agent-service/clipboard'
+import { createGitWorkspace } from './agent-service/git-workspace'
+import { createAgentOperations } from './agent-service/operations'
+import { createRuntimeDomains } from './agent-service/runtime-domains'
+import { createAgentSurface, type AgentEventSink } from './agent-service/surface'
 import { AgentBridge } from '../main/agent/agent-bridge'
 import { SqliteToolReceiptArchive } from '../main/agent/tool-receipt-archive'
 import { PluginManager } from '../main/plugin-manager'
 import { TerminalService } from '../main/terminal-service'
 import { createNativePtyLoader } from './native/system/node-pty'
 import { createNativeP6TerminalDomain } from './native/business/terminal'
+import { desktopHelperPaths } from './native/system/helper-runner'
 import { NativeNotificationService } from './native/system/notifications'
 import { createNativeNotificationSettingsDomain } from './native/system/notification-settings'
 import { createNativeP5PluginsDomain } from './native/business/plugins'
 import { AppSettings } from '../main/app-settings'
 import { ThemeSettingsStore } from '../main/theme-settings'
 import { CapabilitySettingsStore } from '../main/capability-settings'
-import type { CapabilitySettingsUpdate } from '../shared/capability-settings'
 import { ProviderVisibilityStore } from '../main/provider-visibility'
 import { SubagentSettingsStore, subagentSettingsFilePath } from '../main/subagent-settings'
 import { SessionOrganizationStore, sessionOrganizationFilePath } from '../main/session-organization'
@@ -32,26 +36,17 @@ import { createNativeP4CommandSource } from './native/business/command-source'
 import { createNativeP4CommandsDomain, executeNativeP4ComposerCommand } from './native/business/commands'
 import { createNativeP4SessionEffects, publishNativeSessionEffectResponse, SESSION_EFFECT_OPERATIONS } from './native/business/session-effects'
 import { createNativeP4Destinations } from './native/business/destinations'
-import { createNativeWorktreeHelperScope } from './native/business/worktree-helper'
-import { createNativeP4WorktreeSource } from './native/business/worktree-source'
-import { createNativeP4ModelsDomain, modelPairUnion } from './native/business/models'
-import { createNativeModelCatalog, describeNativeCatalogSdkPaths, type NativeCatalogFixedPaths, type NativeModelCatalogMetadata } from './native/business/model-catalog'
+import { modelPairUnion } from './native/business/models'
+import { createNativeModelCatalog, describeNativeCatalogSdkPaths, type NativeCatalogFixedPaths } from './native/business/model-catalog'
 import { createNativeP4AuthController, type NativeP4AuthController } from './native/business/auth'
 import { createNativeP4AuthSourcePorts } from './native/business/auth-source'
 import { createNativeP4SessionSource, type NativeP4SessionSelectionReceipt } from './native/business/session-source'
-import { createNativeP4CapabilitiesDomain } from './native/business/capabilities'
-import { createNativeP4TasksDomain } from './native/business/tasks'
-import { createNativeP4GitDomain } from './native/business/git'
-import { createNativeP4GitSource } from './native/business/git-source'
-import { isNativeGitConflictMutation } from '../shared/desktop-protocol/native-p4-git'
-import { CommandRunner } from '../main/command-runner'
 import { createNativeP4VerificationDomain } from './native/business/verification'
 import { createNativeP4SessionsDomain } from './native/business/sessions'
 import { createNativeSessionRewind } from './native/business/session-rewind'
 import { createNativeP4UsageDomain } from './native/business/usage'
 import { ProjectStore } from '../main/projects'
 import { BotCollection } from '../main/bots/collection'
-import { localProvider } from '../main/bots/local-models'
 import { readCapabilityResources } from '../main/capability-catalogue'
 import { createBotsDomain } from './native/business/bots'
 import { createCreationDomain } from './native/business/creation'
@@ -62,14 +57,11 @@ import { RunStore } from '../main/run-store'
 import { UsageLedger } from '../main/usage-ledger'
 import { GitService } from '../main/git-service'
 import { VerificationService } from '../main/verification'
-import type { AgentHostWindow } from './agent-host'
-import type { HostEventSink } from './event-sink'
 import { IPC_EVENTS } from '../shared/ipc'
 import { AGENT_METHODS, validateAgentRequest, type AgentDomainParameters, type AgentRequest, type CreationProjectChange, type ParsedAgentRequest } from '../shared/desktop-protocol/agent'
 import { ConnectionOwner } from './connection-owner'
 import { NativeHistoryReader } from './native/conversation/history-reader'
 import { createHistoryRequests } from './native/conversation/history-requests'
-import { createLiveToolSummaries } from './native/conversation/tool-summary'
 import { createNativeWorkspaceService, readCatalogWorktrees } from './native/conversation/workspace'
 import { createNativeProjectCatalog, type CatalogPublication } from './native/conversation/project-catalog'
 import { renameProject } from './native/conversation/project-rename'
@@ -91,21 +83,15 @@ import { createNativeGeneratedImageService } from './native/media/generated-imag
 import { createNativeDraftService } from './native/conversation/draft-service'
 import { NativeSystemUrlOpener } from './native/system/system-url'
 import { createNativeQueueService, queueBridgeRequest } from './native/conversation/queue'
-import { sameTarget, type NativeConversationTarget, type NativeSendAccepted } from '../shared/desktop-protocol/native-conversation'
-import type { ImageContent, QueuedMessageEditResult } from '../shared/types'
+import { sameTarget, type NativeConversationTarget } from '../shared/desktop-protocol/native-conversation'
+import type { QueuedMessageEditResult } from '../shared/types'
 import { describeAgentSdkPaths } from './agent-sdk-paths'
 import { createNodeAgentRuntime } from './agent-runtime'
 import { AGENT_READ_ONLY_METHODS, agentReadOnlyMode, createReadOnlyAgentRuntime, isAgentReadOnlyMethod } from './agent-read-only'
 
 export interface AgentServicePaths { userData: string; sdkAgentDir: string; nodeExecutable: string; runtimeEntry: string; readOnly?: boolean; previewExecutable?: string; externalOpener?: string; nodePtyRoot?: string; notificationExecutable?: string; catalogSdkPaths?: NativeCatalogFixedPaths; clipboardWindow?: string }
-export type AgentEventSink = (channel: string, value: unknown) => void
-// Native views read run/checkpoint records from their existing Store owners;
-// Run telemetry is projected by Bridge before it reaches the native surface.
-const eventChannels = new Set<string>([IPC_EVENTS.AgentEvent, IPC_EVENTS.AgentStatus,
-  IPC_EVENTS.AgentState, IPC_EVENTS.AgentSessions, IPC_EVENTS.AgentRunningSessions,
-  IPC_EVENTS.AgentUnreadSessions, IPC_EVENTS.ToolPermissionRequests, IPC_EVENTS.ExtensionUiRequests,
-  IPC_EVENTS.GitSnapshot, IPC_EVENTS.VerificationRuns, IPC_EVENTS.VerificationLog,
-  IPC_EVENTS.ModelProviderAuthState])
+export type { AgentEventSink }
+
 function absolute(path: string): void {
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) throw new Error('Explicit absolute host path required')
 }
@@ -140,7 +126,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     if (path !== undefined) { absolute(path); if (readOnly) throw new Error('Read-only system helper forbidden') }
   }
   const clipboardWindow = paths.clipboardWindow
-  if (clipboardWindow !== undefined && (readOnly || process.platform !== 'linux' || !isNativeClipboardNonce(clipboardWindow))) throw new Error('Invalid clipboard window capability')
+  if (clipboardWindow !== undefined && (readOnly || !isNativeClipboardNonce(clipboardWindow))) throw new Error('Invalid clipboard window capability')
   // A user may point Pi at a symlinked config root. Anchor the existing
   // directory once so the SDK, discovery and no-follow history reader agree.
   // Leave a new root absent until ordinary SDK use; never chmod an old root.
@@ -158,7 +144,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   const owner = new ConnectionOwner()
   const assertCurrent = () => owner.assertCurrent()
   const verifyConnection = async () => assertCurrent()
-  const hasSystemOpener = !readOnly && (paths.externalOpener !== undefined || process.platform === 'linux')
+  const hasSystemOpener = !readOnly && (paths.externalOpener !== undefined || desktopHelperPaths() !== undefined)
   const externalOpener = hasSystemOpener ? new NativeSystemUrlOpener(paths.externalOpener, assertCurrent) : undefined
   const terminal = readOnly ? undefined : new TerminalService(paths.nodePtyRoot
     ? createNativePtyLoader({ addonRoot: paths.nodePtyRoot, nodeExecutable: paths.nodeExecutable })
@@ -172,21 +158,11 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   let nativeSelectionReceipt: NativeP4SessionSelectionReceipt | null = null
   let nativeViewEpoch: number | undefined
   let modelView = {}
-  const nativeDocument = Object.freeze({})
   let nativeDocumentClosed = false
   const documentClosed = () => nativeDocumentClosed
-  let clipboard: NativeClipboardBroker | undefined
-  let clipboardDocumentId: string | undefined
-  let clipboardEpoch: number | undefined
-  let clipboardRequestHighWater = 0
-  const clipboardRequests = new WeakSet<object>()
-  const originalRequest = new AsyncLocalStorage<AgentRequest>()
-  const privateCopyInvocation = new AsyncLocalStorage<{ request: AgentRequest; requestId: number; assertCurrent(): void }>()
-  const publishNativeAuth = () => {
-    if (readOnly || !owner.isCurrent || !nativeAuth) return
-    try { publish(IPC_EVENTS.ModelProviderAuthState, nativeAuth.read()) }
-    catch { /* only current, complete source projections can enter G1 */ }
-  }
+  const currentAuth = () => nativeAuth
+  const currentSelection = () => nativeSelectionReceipt
+  const clipboard = createAgentClipboard({ readOnly, owner, publish, documentClosed, currentSelection, viewEpoch: () => nativeViewEpoch })
   // Fixed connection root; no reader or SDK session is opened by status/initialization.
   let historyReader: NativeHistoryReader | undefined
   const getHistoryReader = (): NativeHistoryReader => {
@@ -246,15 +222,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   const bridge: AgentBridge = new AgentBridge(runStore, settings, undefined, undefined, visibility, {
     userDataPath: () => userData, sdkAgentDirPath: () => sdk.agentDir,
     nativeScopedEvents: !readOnly, nativeProviderAuth: !readOnly, bots, creation,
-    ...(!readOnly ? { writeClipboardText: (text: string, source?: { lastReplySource: object; context: object; assertCurrent(): void }) => {
-      const invocation = privateCopyInvocation.getStore()
-      if (!invocation || !source || !clipboard || nativeDocumentClosed) throw new Error('Clipboard source unavailable')
-      invocation.assertCurrent(); source.assertCurrent()
-      return clipboard.requestCopy({ command: '/copy', owner, document: nativeDocument,
-        request: invocation.request, requestId: invocation.requestId,
-        lastReplySource: source.lastReplySource, context: source.context,
-        assertCurrent: () => { invocation.assertCurrent(); source.assertCurrent() } }, text)
-    } } : { writeClipboardText: () => { throw new Error('Clipboard unavailable') } }),
+    writeClipboardText: clipboard.writeClipboardText,
     openExternal: async () => { throw new Error('External URL unavailable') }
   }, runtimeFactory)
   const git = new GitService()
@@ -307,68 +275,13 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   bridge.configureUsageLedger(ledger)
   const toolReceiptArchive = readOnly ? undefined : new SqliteToolReceiptArchive()
   if (toolReceiptArchive) bridge.configureToolReceiptArchive(toolReceiptArchive)
-  const toolSummaries = createLiveToolSummaries()
-  const frame = { get detached() { return !owner.isCurrent } }
-  const surface: AgentHostWindow = {
-    isDestroyed: () => !owner.isCurrent,
-    webContents: { id: 1, mainFrame: frame, isDestroyed: () => !owner.isCurrent,
-      send(channel: string, ...args: unknown[]) {
-        // Native telemetry is a batched wakeup. Sample the current backend now.
-        if (channel === IPC_EVENTS.AgentRunTelemetry && owner.isCurrent && !readOnly && !nativeDocumentClosed) {
-          const sample = bridge.activeNativeMetrics()
-          if (sample) publish(channel, sample)
-          return
-        }
-        // Coalesce child activity on the native side. Read only the open child's text.
-        if (channel === IPC_EVENTS.SubagentSessions) {
-          if (owner.isCurrent && !readOnly && !nativeDocumentClosed) publish(channel, null)
-          return
-        }
-        // Native auth exclusively publishes controller-whitelisted global state.
-        // The legacy facade contains raw URLs and never crosses this G1 path.
-        if (channel === IPC_EVENTS.ModelProviderAuthState) { publishNativeAuth(); return }
-        if (channel === IPC_EVENTS.ExtensionUiRequests && Array.isArray(args[0])) {
-          args[0] = args[0].filter(request => request?.source !== 'provider-auth')
-        }
-        if (owner.isCurrent && eventChannels.has(channel)) {
-          if (!readOnly && !nativeDocumentClosed && channel === IPC_EVENTS.AgentEvent && args.length === 1) {
-            toolSummaries.observe(args[0], nativeSelectionReceipt)
-          }
-          publish(channel, args.length === 1 ? args[0] : args)
-        }
-      } }
-  }
-  const events: HostEventSink = {
-    isAlive: () => owner.isCurrent && !surface.isDestroyed() && !surface.webContents.isDestroyed()
-      && surface.webContents.mainFrame === frame && !frame.detached,
-    send: (channel, payload) => {
-      if (channel === IPC_EVENTS.GitSnapshot && nativeConflictReadback.getStore()) return
-      if (events.isAlive() && eventChannels.has(channel)) publish(channel, payload)
-    }
-  }
-  // The surface is private to this connection. Requests carry no sender or
-  // frame identity; the same connection owner guards admission and publication.
-  const invokeOwned = <T>(operation: () => T | Promise<T>): T | Promise<T> => {
-    assertCurrent()
-    const value = operation()
-    return value instanceof Promise ? value.then(result => { assertCurrent(); return result }) : value
-  }
-  const invokeSessionOperation = <T>(operation: () => T | Promise<T>) =>
-    invokeOwned(() => bridge.withSessionOperation(() => { assertCurrent(); return operation() }))
-  const agentOperations = {
-    start: (cwd: string) => invokeSessionOperation(async () => {
-      const result = await bridge.start(cwd)
-      assertCurrent()
-      if (!bots?.sessionDirectory(cwd)) await projects.touchCanonical(cwd)
-      assertCurrent()
-      return result
-    }),
-    switchSession: (path: string) => invokeSessionOperation(() => bridge.switchSession(path)),
-    newSession: () => invokeSessionOperation(() => bridge.newSession()),
-    setMode: (mode: 'build' | 'plan') => invokeSessionOperation(() => bridge.setMode(mode)),
-    setYolo: (enabled: boolean) => invokeSessionOperation(() => bridge.setYoloMode(enabled)),
-    getProjectTrust: (cwd: string) => invokeOwned(() => bridge.getProjectTrust(cwd))
-  }
+  const { surface, events, toolSummaries, publishNativeAuth } = createAgentSurface({
+    readOnly, owner, bridge, publish, documentClosed, currentAuth, currentSelection,
+    conflictReadback: () => nativeConflictReadback.getStore() === true
+  })
+  const { invokeAgent, invokeConversation, invokeSessionOperation } = createAgentOperations({
+    bridge, bots, projects, questionSettings, git, verification, assertCurrent
+  })
   const attachments = new NativeAttachmentStore(owner)
   const references = new NativeReferenceService(owner)
   const textReferences = new NativeTextReferenceStore(owner)
@@ -410,42 +323,6 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   let nativeConversationUsed = false
   const legacyMutations = new Set(['agent.start', 'agent.stop', 'agent.send', 'agent.queue', 'agent.abort',
     'agent.mode.set', 'agent.yolo.set', 'session.switch', 'session.new'])
-  const invokeConversation = async (method: string, params: unknown, onAccepted?: NativeSendAccepted, onInvoked?: () => void): Promise<unknown> => {
-    owner.assertCurrent()
-    const p = params as Record<string, unknown>
-    // Preserve the actual RPC acceptance receipt inside the conversation ledger.
-    // Service/pipe publication remains owner-fenced after this operation resolves.
-    if (method === 'agent.send' || method === 'agent.queue' || method === 'agent.abort') {
-      return bridge.withSessionOperation(() => {
-        owner.assertCurrent()
-        if (method === 'agent.abort') return bridge.abortNativeConversation(p.target as NativeConversationTarget, p.expectedBackendId as string | undefined)
-        if (typeof p.expectedBackendId === 'string') return bridge.dispatchNativePrepared(
-          p.target as NativeConversationTarget, p.expectedBackendId, method === 'agent.send' ? 'send' : 'queue',
-          p.message as string, p.images as ImageContent[] | undefined, onAccepted, onInvoked)
-        return method === 'agent.send' ? bridge.send(p.message as string, p.images as ImageContent[] | undefined, undefined, onAccepted, onInvoked)
-          : bridge.queue(p.message as string, p.images as ImageContent[] | undefined, undefined, onAccepted, onInvoked)
-      })
-    }
-    if (method === 'session.state') {
-      const value = await bridge.getNativeConversationState(p.target as NativeConversationTarget)
-      owner.assertCurrent()
-      return value
-    }
-    let operation: unknown
-    switch (method) {
-      case 'agent.start': operation = agentOperations.start(p.cwd as string); break
-      case 'session.switch': operation = agentOperations.switchSession(p.sessionPath as string); break
-      case 'session.new': operation = agentOperations.newSession(); break
-      case 'agent.mode.set': operation = agentOperations.setMode(p.mode as 'build' | 'plan'); break
-      // The conversation fallback may turn YOLO off, but never enables it.
-      case 'agent.yolo.set': operation = agentOperations.setYolo(false); break
-      case 'project.trust.get': operation = agentOperations.getProjectTrust(p.cwd as string); break
-      default: throw new Error('Native conversation operation unavailable')
-    }
-    const value = await operation
-    owner.assertCurrent()
-    return value
-  }
   const assertConversationInput = (guard: () => void) => {
     guard()
     if (readOnly || nativeDocumentClosed) throw new Error('Conversation input retired')
@@ -484,27 +361,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
       const context: NativeBusinessContext = { target, ownerId: 1, intentRevision: target.selectionRevision,
         assertCurrent: () => { owner.assertCurrent(); guard() } }
       const execute = () => executeNativeP4ComposerCommand(commandSource, commandDomain, raw, context)
-      if (raw.trim() !== '/copy') return execute()
-      const request = originalRequest.getStore()
-      const receipt = nativeSelectionReceipt
-      if (readOnly || nativeDocumentClosed || !intent || !request || request.method !== 'conversation.send'
-        || nativeViewEpoch !== intent.ownerEpoch
-        || !receipt || receipt.selectionEpoch !== nativeViewEpoch
-        || clipboardRequests.has(request) || intent.requestId <= clipboardRequestHighWater) throw new Error('Original clipboard request required')
-      const check = () => {
-        context.assertCurrent(); receipt.assertCurrent()
-        if (nativeDocumentClosed || nativeSelectionReceipt !== receipt || nativeViewEpoch !== intent.ownerEpoch
-          || clipboardDocumentId !== intent.documentId || clipboardEpoch !== intent.ownerEpoch) throw new Error('Clipboard document retired')
-      }
-      if (!clipboard) {
-        receipt.assertCurrent()
-        clipboardDocumentId = intent.documentId; clipboardEpoch = nativeViewEpoch
-        clipboard = new NativeClipboardBroker(owner, { ownerEpoch: receipt.selectionEpoch, documentId: intent.documentId,
-          document: nativeDocument, publish: (channel, value) => publish(channel, value) })
-      }
-      check()
-      clipboardRequests.add(request); clipboardRequestHighWater = intent.requestId
-      return privateCopyInvocation.run(Object.freeze({ request, requestId: intent.requestId, assertCurrent: check }), execute)
+      return raw.trim() === '/copy' ? clipboard.executeCopy(intent, context, execute) : execute()
     },
     resolveReferences: (ids, logical, actual, guard, message, checkOnly) =>
       textReferences.resolve(owner, ids, [logical, actual], guard, message, checkOnly),
@@ -553,54 +410,19 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     }
   })
   // Composition owns every store and adapter. Domain modules receive existing ports only.
-  const readNativeProviders = async (metadata: NativeModelCatalogMetadata | null, models: readonly { provider: string }[] | null) => {
-    if (!metadata && !models) return null
-    await visibility.load(); owner.assertCurrent()
-    const hidden = new Set(visibility.disabledProviderIds)
-    const names = new Map(metadata?.providers.map(provider => [provider.id, provider.name]))
-    for (const model of models ?? []) if (!names.has(model.provider)) names.set(model.provider, model.provider)
-    if (bots) names.set(localProvider, 'LM Studio · 智能体本机模型')
-    return [...names].map(([id, name]) => ({
-      id, name, visible: !hidden.has(id), configured: 'unknown' as const
-    }))
-  }
-  const legacyRoleRoot = join(userData, 'workflow-worktrees')
-  const assertExternalGitIdle = (cwd: string) => {
-    owner.assertCurrent()
-    // Keep native Git writes out of retired role directories without loading old
-    // workflow records. Branch deletion also checks the shared Git-side guard.
-    const path = resolve(cwd)
-    const fromLegacyRoot = relative(legacyRoleRoot, path)
-    if (path.split(sep).some(part => part.toLowerCase() === '.pion-workflow-worktrees')
-      || (!isAbsolute(fromLegacyRoot) && fromLegacyRoot !== '..' && !fromLegacyRoot.startsWith(`..${sep}`))) {
-      throw new Error('Historical workflow worktree is protected')
+  const { nativeGitSource, gitDomain, worktreeRunner, worktreeHelper, assertExternalGitIdle } = createGitWorkspace({
+    userData, readOnly, git, gitFsHelper: paths.previewExecutable, projects, bridge, terminal, verification,
+    nativeConflictReadback, assertCurrent, documentClosed,
+    publishConflictSnapshot: snapshot => {
+      if (!nativeDocumentClosed && events.isAlive()) publish(IPC_EVENTS.GitSnapshot, { snapshot })
     }
-    verification.assertWorktreeDeletionIdle(cwd)
-    terminal?.assertWorktreeDeletionIdle(cwd)
-  }
-  const worktreeRunner = new CommandRunner()
-  const worktreeHelper = createNativeWorktreeHelperScope({ runner: worktreeRunner, assertCurrent: () => owner.assertCurrent(),
-    assertMutationReady: cwd => { bridge.assertNativeGitMutationReady(cwd); assertExternalGitIdle(cwd) },
-    withMutation: (cwd, work) => bridge.withNativeGitMutation(cwd, work) })
-  const worktreeLifecycle = createNativeP4WorktreeSource({ bridge, terminal: terminal
-    ? { kind: 'enabled', assertIdle: cwd => terminal.assertWorktreeDeletionIdle(cwd) } : { kind: 'disabled' }, helperScope: worktreeHelper,
-    assertCurrent: () => owner.assertCurrent(), assertExternalIdle: cwd => assertExternalGitIdle(cwd) })
-  const nativeGitSource = createNativeP4GitSource({ git, runner: new CommandRunner(), assertCurrent: () => owner.assertCurrent(),
-    assertTrusted: cwd => { if (bridge.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Git project trust required') },
-    assertMutationReady: cwd => { bridge.assertNativeGitMutationReady(cwd); assertExternalGitIdle(cwd) }, worktreeLifecycle })
+  })
   const deleteProject = createProjectDeletion({ projects, organization, bridge, git: nativeGitSource, userData,
     agentDir: sdk.agentDir, ownerId: surface.webContents.id, assertIdle: assertExternalGitIdle, conversation })
-  const gitDomain = createNativeP4GitDomain({ ...nativeGitSource, publishConflictSnapshot: snapshot => {
-    const event = { snapshot }
-    // Large readbacks still require an explicit, bounded status refresh.
-    if (!nativeDocumentClosed && events.isAlive()) {
-      publish(IPC_EVENTS.GitSnapshot, event)
-    }
-  } })
   const destinations = createNativeP4Destinations({ projects, listWorktrees: cwd => nativeGitSource.listWorktrees(cwd) })
   const sessionEffectContexts = new Map<string, NativeBusinessContext>()
   const nativeSessionSource = createNativeP4SessionSource({ connection: owner, bridge, conversation,
-    currentSelection: () => nativeSelectionReceipt, validateDestination: (cwd, guard) => destinations.capture(cwd, guard) })
+    currentSelection, validateDestination: (cwd, guard) => destinations.capture(cwd, guard) })
   const sessionPort = { ...nativeSessionSource,
     capture: ((operation, args, context, guard) => {
       const lease = nativeSessionSource.capture(operation, args, context, guard)
@@ -610,14 +432,13 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
       } }
     }) as typeof nativeSessionSource.capture
   }
-  const commandSource = createNativeP4CommandSource({ connection: owner, bridge, clipboardAvailable: !readOnly,
-    currentSelection: () => nativeSelectionReceipt })
+  const commandSource = createNativeP4CommandSource({ connection: owner, bridge, clipboardAvailable: !readOnly, currentSelection })
   const commandDomain = createNativeP4CommandsDomain(commandSource)
   const drafts = createNativeDraftService({ store: draftStore, attachments, textReferences, owner,
     selectedTarget: () => conversation.selectedTarget(), canonicalTarget: target => conversation.canonicalTarget(target),
     assertSelected: target => conversation.assertSelected(target) })
   const rewind = readOnly ? undefined : createNativeSessionRewind({ bridge, conversation, store: draftStore,
-    assertOwner: () => owner.assertCurrent(), selection: () => nativeSelectionReceipt, captureDraft: drafts.captureRewindSource,
+    assertOwner: assertCurrent, selection: currentSelection, captureDraft: drafts.captureRewindSource,
     assertMedia: target => {
       if (textReferences.hasPending(target)) throw new Error('Native rewind media preparation pending')
     } })
@@ -735,137 +556,11 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
         },
         async () => (await readCapabilityResources({ agentDir: sdk.agentDir, projectTrusted: false,
           preferences: await capability.get() })).extensionPaths, destinations.list)] : []),
-      createNativeP4ModelsDomain({
-        captureExisting: (target, context) => {
-          context.assertCurrent()
-          const expectedBackendId = conversation.modelBackendId(target) ?? null
-          const resolveTarget = () => conversation.modelTarget(target) ?? conversation.canonicalTarget(target)
-          const actual = resolveTarget()
-          if (!actual) return null
-          let lease: ReturnType<typeof bridge.captureNativeModelControl> = null
-          const assertModelTarget = () => {
-            context.assertCurrent()
-            const current = resolveTarget()
-            const currentBackend = conversation.modelBackendId(target)
-            if ((currentBackend !== null && currentBackend !== (lease?.backendId ?? expectedBackendId))
-              || !current || current.cwd !== actual.cwd || current.sessionPath !== actual.sessionPath
-              || current.sessionId !== actual.sessionId || current.selectionRevision !== actual.selectionRevision) {
-              throw new Error('Native model target retired')
-            }
-          }
-          try { lease = bridge.captureNativeModelControl(actual, assertModelTarget) } catch (error) {
-            assertModelTarget()
-            if (expectedBackendId === null) throw error
-            return null
-          }
-          assertModelTarget()
-          if (!lease || (expectedBackendId !== null && lease.backendId !== expectedBackendId)) return null
-          return lease
-        },
-        readCatalog: () => catalog.read(),
-        readProviders: readNativeProviders,
-        filterVisibleModels: models => visibility.filterModels(models),
-        readSubagentModels: async () => bridge.readNativeExistingSubagentModels(),
-        configuredProviders: async () => new Set((await bridge.getModelProviders()).filter(p => p.configured).map(p => p.id)),
-        setProviderVisibility: (changes, guard) => visibility.setEnabledMany(changes, guard),
-        setProviderVisible: async (provider, visible, guard) => {
-          guard()
-          await visibility.setEnabled(provider, visible, guard)
-          guard()
-        }, subagents,
-        addProvider: async (input, guard) => {
-          guard()
-          if (readOnly || nativeDocumentClosed) throw new Error('Native provider configuration unavailable')
-          await bridge.addModelProvider({ ...input, apiKey: '' })
-          guard()
-        },
-        setSubagentSettings: (patch, guard) => subagents.update(current => ({ ...current, ...patch }), guard),
-        get auth() { return nativeAuth }
+      ...createRuntimeDomains({
+        readOnly, bridge, conversation, catalog, visibility, subagents, questionSettings,
+        currentAuth, getHistoryReader, documentClosed, assertCurrent
       }),
-      createNativeP4CapabilitiesDomain({ bridge, questions: questionSettings,
-        trust: { get: cwd => bridge.getProjectTrust(cwd), set: (cwd, trusted, guard) => {
-          guard?.()
-          return bridge.setProjectTrust(cwd, trusted)
-        } },
-        readPolicy: (cwd, guard) => bridge.readNativeToolPermissionPolicy(cwd, guard),
-        captureModeControl: context => {
-          const target = context.target
-          if (!target) return null
-          const draft = target.sessionPath === null ? conversation.preparedRuntime(target) : undefined
-          const lease = bridge.captureNativeModeControl(draft?.target ?? target, context.assertCurrent, draft?.backendId)
-          if (!lease) return null
-          const mutate = (kind: 'plan' | 'yolo', enabled: boolean) => conversation.withExternalMutation(target, async laneGuard => {
-            const guard = () => { context.assertCurrent(); laneGuard(); lease.assertCurrent() }
-            guard()
-            if (!lease.assertMutable) throw new Error('Native mode control unavailable')
-            lease.assertMutable(kind)
-            const backendId = lease.read().backendId
-            if (kind === 'plan') conversation.invalidateBackendMode(backendId)
-            else conversation.setBackendYoloApproval(backendId, false)
-            if (kind === 'plan') await lease.setPlan(enabled)
-            else await lease.setYolo(enabled)
-            guard()
-            if (kind === 'plan') conversation.recordBackendMode(backendId, enabled ? 'plan' : 'build')
-            else conversation.setBackendYoloApproval(backendId, enabled)
-          }, draft?.backendId)
-          // First Send and disposal share the staged backend with this switch.
-          // On an established session the original live control stays independent.
-          const setSubagents = lease.setSubagents
-          return { ...lease, setPlan: enabled => mutate('plan', enabled), setYolo: enabled => mutate('yolo', enabled),
-            setSubagents: draft && setSubagents
-              ? enabled => conversation.withExternalMutation(target, () => setSubagents(enabled), draft.backendId)
-              : setSubagents }
-        } }),
-      createNativeP4TasksDomain({
-        rowHistoryAllowed: target => bridge.getProjectTrust(target.cwd).decision === 'trusted',
-        existingScope: context => context.target ? bridge.cachedNativeTaskScope(context.target, context.assertCurrent) : null,
-        readTaskSnapshot: scope => bridge.readNativeTaskSnapshot(scope),
-        editTask: async (context, backendId, change) => {
-          const target = context.target
-          if (!target?.sessionId || !target.sessionPath) throw new Error('Select a session first')
-          const check = conversation.assertSelected(target)
-          const edit = () => bridge.withSessionOperation(() => bridge.editNativeTask(
-            { ...target, sessionId: target.sessionId!, sessionPath: target.sessionPath! }, backendId, change,
-            () => { context.assertCurrent(); check() }))
-          if (change.action === 'start') await conversation.dispatchQueuedSend(check, edit)
-          else await edit()
-        },
-        readPersistedTaskDisplay: async context => {
-          const target = context.target
-          if (!target?.sessionPath || !target.sessionId) return undefined
-          const reader = getHistoryReader()
-          return reader.taskDisplay({ ...target, sessionPath: target.sessionPath, sessionId: target.sessionId }, context.assertCurrent)
-        },
-        getRunTelemetry: query => bridge.getRunTelemetry(query),
-        getSubagentSessions: id => bridge.getSubagentSessions(id),
-        getSubagentSession: (id, backendId, ownerId) => bridge.getSubagentSession(id, backendId, ownerId)
-      }),
-      { ...gitDomain, execute: async (operation, args, context) => {
-        if (operation === 'readConflict' || isNativeGitConflictMutation(operation)) {
-          const cwd = context.target?.cwd
-          const guard = () => {
-            context.assertCurrent()
-            if (readOnly || nativeDocumentClosed || !cwd || (args as { root?: string }).root !== cwd) throw new Error('Git conflict target unavailable')
-          }
-          guard()
-          const { projects: registered, guard: membership } = await projects.captureNativeProjects(guard)
-          if (!registered.some(row => row.cwd === cwd)) {
-            const worktrees = await nativeGitSource.listWorktrees(cwd!); membership()
-            const main = worktrees.find(row => row.isMain)
-            if (!main || !registered.some(row => row.cwd === main.cwd)) throw new Error('Git conflict project registration required')
-            const ownerWorktrees = await nativeGitSource.listWorktrees(main.cwd); membership()
-            if (JSON.stringify(ownerWorktrees) !== JSON.stringify(worktrees)) throw new Error('Git conflict worktree registration changed')
-          }
-          const captured = { ...context, assertCurrent: membership }
-          membership()
-          if (operation === 'readConflict') return gitDomain.execute(operation, args, captured)
-          return bridge.withNativeGitMutation(cwd!, () => nativeConflictReadback.run(true, async () =>
-            gitDomain.execute(operation, args, captured)))
-        }
-        return ['stage', 'unstage', 'discard', 'commit', 'applySelection', 'createWorktree', 'deleteWorktree', 'renameBranch'].includes(operation)
-          ? bridge.withNativeGitMutation(context.target!.cwd, () => Promise.resolve(gitDomain.execute(operation, args, context)))
-          : gitDomain.execute(operation, args, context)
-      } },
+      gitDomain,
       { ...verificationDomain, execute: (operation, args, context) => {
         const invoke = () => { context.assertCurrent(); return verificationDomain.execute(operation, args, context) }
         if (operation === 'verification.repair' && context.target) {
@@ -915,7 +610,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     unsubscribeVerificationCompletion?.()
     toolSummaries.clear()
     conversation.retire()
-    clipboard?.retire()
+    clipboard.retire()
     owner.retire()
     catalog.retire()
     for (const resource of remoteOperations) resource.retire()
@@ -966,7 +661,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
       Promise.resolve().then(() => historyReader?.shutdown()),
       Promise.resolve().then(() => externalOpener?.shutdown()),
       Promise.resolve().then(() => remoteOpen.shutdown()),
-      Promise.resolve().then(() => clipboard?.shutdown())
+      Promise.resolve().then(clipboard.shutdown)
     ])
     while (producers.size) await Promise.allSettled([...producers])
     const stopResults = await stopped
@@ -1015,7 +710,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
       conversation.retire()
       historyReader?.selectSdkSource(null)
       toolSummaries.clear()
-      clipboard?.ownerClosed(owner, nativeDocument)
+      clipboard.ownerClosed()
     },
     request(request: ParsedAgentRequest, catalogPublication?: CatalogPublication): Promise<unknown> {
       if (readOnly && !isAgentReadOnlyMethod(request.method)) return Promise.reject(new Error('Read-only method rejected'))
@@ -1023,8 +718,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
       // interface fact and still requires the actual connection/document objects.
       if (request.method === 'clipboard.ack') {
         try {
-          if (readOnly || nativeDocumentClosed || !clipboard) throw new Error('Clipboard ACK unavailable')
-          clipboard.acknowledgeParsed(owner, nativeDocument, request.params)
+          clipboard.acknowledge(request.params)
           return Promise.resolve({ acknowledged: true })
         } catch (error) { return Promise.reject(error) }
       }
@@ -1138,10 +832,6 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           return bridge.nativePendingTarget(request.params, assertCurrent, verifyConnection)
         }
         if (request.method === 'question.pending') return bridge.getPendingExtensionUiRequests().filter(item => item.source !== 'provider-auth')
-        if (request.method === 'question.resolve') {
-          const id = (request.params as { requestId: string }).requestId
-          if (bridge.getPendingExtensionUiRequests().some(item => item.id === id && item.source === 'provider-auth')) throw new Error('Global auth response requires its original source receipt')
-        }
         if (request.method === 'control.status' && request.params !== null) {
           const cwd = await projects.lastAvailableCwd() ?? homedir()
           assertCurrent()
@@ -1254,7 +944,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           }
           // Even A -> B -> A retains the original admission incarnation in business guards.
           if (method === 'conversation.abort') businessSelectionIncarnation++
-          const value = await originalRequest.run(request, () => conversation.requestParsed(method, params))
+          const value = await clipboard.withRequest(request, () => conversation.requestParsed(method, params))
           owner.assertCurrent()
           if (method === 'conversation.select') {
             if (nativeDocumentClosed) throw new Error('Conversation input retired')
@@ -1266,47 +956,8 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           refreshNativeSelectionReceipt()
           return value
         }
-        const p = request.params as Record<string, any> | null
-        if (request.method === 'question.settings.get' || request.method === 'question.settings.set') {
-          assertCurrent()
-          const value = request.method === 'question.settings.get'
-            ? await questionSettings.get() : await questionSettings.set(p, assertCurrent)
-          assertCurrent()
-          return value
-        }
-        let operation: unknown
-        switch (request.method) {
-          case 'agent.start': operation = agentOperations.start(p!.cwd); break
-          case 'agent.stop': operation = invokeSessionOperation(() => bridge.stop()); break
-          case 'agent.send': operation = invokeSessionOperation(() => bridge.send(p!.message, undefined)); break
-          case 'agent.queue': operation = invokeSessionOperation(() => bridge.queue(p!.message, undefined)); break
-          case 'agent.mode.set': operation = agentOperations.setMode(p!.mode); break
-          case 'agent.yolo.set': operation = agentOperations.setYolo(p!.enabled === true); break
-          case 'agent.abort': operation = invokeSessionOperation(() => bridge.abort()); break
-          case 'session.state': operation = invokeOwned(() => bridge.getSessionInfo()); break
-          case 'session.list': operation = invokeOwned(() => bridge.listSessions(p?.cwd)); break
-          case 'session.switch': operation = agentOperations.switchSession(p!.sessionPath); break
-          case 'session.new': operation = agentOperations.newSession(); break
-          case 'session.entries': operation = invokeOwned(() => bridge.getEntries()); break
-          case 'project.trust.get': operation = agentOperations.getProjectTrust(p!.cwd); break
-          case 'project.trust.set': operation = invokeSessionOperation(() => bridge.setProjectTrust(p!.cwd, p!.trusted)); break
-          case 'permission.pending': operation = invokeOwned(() => bridge.getPendingToolPermissionRequests()); break
-          // Pending interactions can complete while capabilities are being replaced.
-          case 'permission.resolve': operation = invokeSessionOperation(() => bridge.resolveToolPermission(p!.requestId, p!.resolution)); break
-          case 'permission.policy.get': operation = invokeOwned(() => bridge.getToolPermissionPolicy(p!.cwd)); break
-          case 'permission.policy.set': operation = invokeOwned(() => bridge.setToolPermissionPolicy(p!.cwd, p!.updates, assertCurrent)); break
-          case 'question.resolve': operation = invokeSessionOperation(() => bridge.resolveExtensionUiRequest(p!.requestId, p!.response)); break
-          case 'capability.get': operation = invokeOwned(() => bridge.getCapabilitySettings(p?.cwd, assertCurrent)); break
-          case 'capability.update': operation = invokeOwned(() => bridge.updateCapabilitySettings(request.params as CapabilitySettingsUpdate, assertCurrent)); break
-          case 'git.status': operation = invokeOwned(() => git.getStatus(p!.cwd)); break
-          case 'verification.discover': operation = invokeOwned(() => Promise.resolve(verification.discover(p!.cwd, p!.force))); break
-          case 'verification.list': operation = invokeOwned(() => Promise.resolve(verification.listRuns(p?.cwd, p?.sessionPath))); break
-          case 'verification.start': operation = invokeSessionOperation(() => verification.start(p!.cwd, p!.options)); break
-          case 'verification.cancel': operation = invokeOwned(() => Promise.resolve(verification.cancel(p!.runId))); break
-          default: throw new Error('Unknown agent method')
-        }
-        const value = await operation
-        owner.assertCurrent()
+        const value = await invokeAgent(request)
+        assertCurrent()
         if (request.method === 'session.list') {
           // Seed the same owner-wide replacement stream used for lifecycle pushes.
           surface.webContents.send(IPC_EVENTS.AgentRunningSessions, bridge.getRunningSessionPaths())

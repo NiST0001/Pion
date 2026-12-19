@@ -1,6 +1,6 @@
 # Rust · GPUI all-target lock inputs
 
-Input: `Cargo.lock` · SHA-256 `d90fe56f258bce75e34fce3038882ce42cb73875716cd7946eb2782811c684ed`. Source inventory, not a linked binary SBOM or a grant of rights.
+Input: `Cargo.lock` · SHA-256 `6aad6e5363eb5b912762a97fc820a46cda0f51f81e1e7481ba508f52b637cc65`. Source inventory, not a linked binary SBOM or a grant of rights.
 
 | Package | Version | Declared | Source |
 |---|---|---|---|
@@ -179,13 +179,14 @@ Input: `Cargo.lock` · SHA-256 `d90fe56f258bce75e34fce3038882ce42cb73875716cd794
 | gpu-allocator | 0.28.0 | MIT OR Apache-2.0 | [registry](rust-selection.json) |
 | gpui-base | 0.8.1 | Apache-2.0 | [registry](rust-selection.json) |
 | gpui-pre | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
+| gpui-pre-apple | 0.3.10 | Apache-2.0 | local: gpui-apple |
 | gpui-pre-apple | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
 | gpui-pre-collections | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
 | gpui-pre-derive-refineable | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
 | gpui-pre-http-client | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
 | gpui-pre-ios | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
 | gpui-pre-linux | 0.3.10 | Apache-2.0 | local: gpui-linux |
-| gpui-pre-macos | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
+| gpui-pre-macos | 0.3.10 | Apache-2.0 | local: gpui-macos |
 | gpui-pre-macros | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
 | gpui-pre-platform | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
 | gpui-pre-refineable | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
@@ -195,7 +196,7 @@ Input: `Cargo.lock` · SHA-256 `d90fe56f258bce75e34fce3038882ce42cb73875716cd794
 | gpui-pre-util | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
 | gpui-pre-web | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
 | gpui-pre-wgpu | 0.3.10 | Apache-2.0 | local: gpui-wgpu |
-| gpui-pre-windows | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
+| gpui-pre-windows | 0.3.10 | Apache-2.0 | local: gpui-windows |
 | gpui-pre-ztracing | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
 | gpui-pre-ztracing-macro | 0.3.10 | Apache-2.0 | [registry](rust-selection.json) |
 | half | 2.7.1 | MIT OR Apache-2.0 | [registry](rust-selection.json) |

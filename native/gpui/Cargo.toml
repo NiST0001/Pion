@@ -44,6 +44,12 @@ libc = "=0.2.191"
 # Load the local HEIF codec only inside the image worker.
 libloading = "=0.8.9"
 
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui_windows = { package = "gpui-pre-windows", version = "=0.3.10", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_macos = { package = "gpui-pre-macos", version = "=0.3.10", default-features = false }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_linux = { package = "gpui-pre-linux", version = "=0.3.10", default-features = false, features = ["wayland"] }
 
@@ -52,6 +58,8 @@ gpui_linux = { package = "gpui-pre-linux", version = "=0.3.10", default-features
 naga = { path = "../naga" }
 gpui-pre-wgpu = { path = "../gpui-wgpu" }
 gpui-pre-linux = { path = "../gpui-linux" }
+gpui-pre-windows = { path = "../gpui-windows" }
+gpui-pre-macos = { path = "../gpui-macos" }
 
 [profile.dev]
 debug = 0

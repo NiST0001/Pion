@@ -236,6 +236,11 @@ fn combine_tool_receipts(disk: &ToolCallReceipt, live: &ToolCallReceipt) -> Opti
     Some(result)
 }
 
+/// Structural merges and in-place text updates must select the same body.
+pub(super) fn prefer_live_body(live: &Entry, disk: &Entry) -> bool {
+    (live.final_body || !disk.final_body) && (!live.truncated || disk.truncated)
+}
+
 pub(super) fn merge(
     disk: &[Entry],
     index: &BTreeMap<&str, usize>,
@@ -306,9 +311,7 @@ pub(super) fn merge(
             result.extend(slots.next().unwrap().1.into_iter().rev());
         }
         if let Some(row) = overlays.get(&i) {
-            let merged = if (row.entry.final_body || !entry.final_body)
-                && (!row.entry.truncated || entry.truncated)
-            {
+            let merged = if prefer_live_body(row.entry, entry) {
                 let mut merged = Entry::clone(row.entry);
                 merged.id.clone_from(&entry.id);
                 merged

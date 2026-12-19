@@ -4,9 +4,15 @@ use super::{Mode, Picker, PickerOutcome, completion::{self, Preview}, directory:
 use crate::{controls::SmoothScrollHandle, theme::NativePalette};
 use gpui::{App, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyDownEvent, Window, point, prelude::*, px};
 use gpui_base::input::{InputEvent, InputState};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
 
-fn display_address(path: &std::path::Path) -> String {
+// Root follows the current drive or UNC share, even when the home is elsewhere.
+pub(super) fn root_path<'a>(current: &'a Path, home: &'a Path) -> &'a Path {
+    let base = if current.is_absolute() { current } else { home };
+    base.ancestors().last().unwrap_or(base)
+}
+
+fn display_address(path: &Path) -> String {
     path.to_string_lossy().replace(['\n', '\r'], " ")
 }
 
@@ -51,7 +57,8 @@ pub(super) enum Action {
 
 impl Browser {
     pub(super) fn new(picker: Picker, id: u64, mode: Mode, project: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let home = std::env::home_dir().filter(|p| p.is_absolute())
+            .unwrap_or_else(|| std::path::absolute(MAIN_SEPARATOR_STR).unwrap_or_else(|_| std::env::temp_dir()));
         let project = project.map(PathBuf::from).filter(|p| p.is_absolute());
         let initial = picker.borrow().last_directory.clone().or_else(|| project.clone()).unwrap_or_else(|| home.clone());
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("输入路径"));
@@ -308,6 +315,15 @@ impl Browser {
         self.dir.cursor.filter(|&i| self.dir.mode != Mode::Directory && !self.dir.has_choice() && self.dir.entry(i).folder)
     }
 
+    pub(super) fn place_path(&self, action: Action) -> Option<&Path> {
+        match action {
+            Action::Home => Some(&self.home),
+            Action::Project => self.project.as_deref(),
+            Action::Root => Some(root_path(&self.dir.path, &self.home)),
+            _ => None,
+        }
+    }
+
     pub(super) fn action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         use Action::*;
         if !self.current() || self.composing(window, cx) { return; }
@@ -353,9 +369,7 @@ impl Browser {
             Back => (self.dir.back.last().cloned(), Visit::Back),
             Forward => (self.dir.forward.last().cloned(), Visit::Forward),
             Up => (self.dir.path.parent().map(PathBuf::from), Visit::Open),
-            Home => (Some(self.home.clone()), Visit::Open),
-            Project => (self.project.clone(), Visit::Open),
-            Root => (Some(PathBuf::from("/")), Visit::Open),
+            Home | Project | Root => (self.place_path(action).map(PathBuf::from), Visit::Open),
             Refresh => (Some(self.dir.path.clone()).filter(|p| !p.as_os_str().is_empty()), Visit::Refresh),
         };
         if let Some(path) = path {

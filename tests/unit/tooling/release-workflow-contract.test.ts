@@ -64,7 +64,7 @@ describe('GPUI-only quality and bundled notes workflows', () => {
 
   it('wires npm and the manual candidate job to the retained backend and native test runners', () => {
     expect(scripts).toMatchObject({
-      dev: 'bash ./dev.sh', 'dev:native': 'bash ./dev.sh', start: 'bash ./dev.sh',
+      dev: 'node scripts/dev.mjs', 'dev:native': 'node scripts/dev.mjs', start: 'node scripts/dev.mjs',
       build: 'node scripts/build-native.mjs', postinstall: 'node scripts/apply-sdk-patches.mjs',
       typecheck: 'tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.test.json',
       test: 'npm run test:backend && npm run test:native', 'test:backend': 'vitest run',

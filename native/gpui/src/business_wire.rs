@@ -45,6 +45,12 @@ impl PanelReadQueue {
 pub struct BusinessRequest { pub ticket: u64, pub method: AgentMethod, pub params: Value }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BusinessScope { pub target: Option<ConversationTarget>, pub epoch: u64, pub selection: u64, pub active: bool }
+impl BusinessScope {
+    /// Visibility may change while the same selection retains its display state.
+    pub(crate) fn same_selection(&self, other: &Self) -> bool {
+        self.epoch == other.epoch && self.selection == other.selection && self.target == other.target
+    }
+}
 struct Pending { scope: BusinessScope, operation: String, params: Value, revision: u64 }
 pub struct BusinessReply { pub operation: String, pub payload: Value, pub current: bool, pub error: bool }
 impl BusinessReply {

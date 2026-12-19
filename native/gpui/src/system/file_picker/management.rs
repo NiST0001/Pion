@@ -49,6 +49,29 @@ pub(super) fn paths_text(paths: &[PathBuf]) -> String {
     paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n")
 }
 
+impl super::LocalFilePicker {
+    pub(super) fn copy_files(&mut self, paths: Vec<PathBuf>, cut: bool) -> ClipboardItem {
+        let mut item = ClipboardItem::new_string_with_metadata(paths_text(&paths), if cut { "cut" } else { "copy" }.into());
+        item.entries.push(gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths.into_iter().collect())));
+        // These GPUI ports write only the string and metadata of a mixed item.
+        // Keep the original paths in the picker; plain text stays plain text.
+        #[cfg(any(windows, target_os = "macos"))]
+        { self.copied_files = Some(item.clone()); }
+        item
+    }
+
+    pub(super) fn paste_paths<'a>(&'a self, item: &'a ClipboardItem) -> Option<(&'a [PathBuf], bool)> {
+        use gpui::ClipboardEntry::{ExternalPaths, String};
+        let entries = item.entries();
+        #[cfg(any(windows, target_os = "macos"))]
+        let entries = if let [String(_)] = entries && let Some(local) = &self.copied_files
+            && entries.first() == local.entries().first() { local.entries() } else { entries };
+        let paths = entries.iter().find_map(|entry| match entry { ExternalPaths(p) => Some(p.paths()), _ => None })?;
+        let cut = entries.iter().any(|entry| matches!(entry, String(s) if s.metadata.as_deref() == Some("cut")));
+        (!paths.is_empty()).then_some((paths, cut))
+    }
+}
+
 impl Browser {
     pub(super) fn background<T: Send + 'static>(&self, window: &mut Window, cx: &mut Context<Self>,
         work: impl FnOnce() -> T + Send + 'static,
@@ -189,7 +212,7 @@ impl Browser {
                 OpenWith => Some(("打开方式", "应用程序名称或绝对路径", String::new())),
                 Pack => Some(("压缩为 ZIP", "文件名", format!("{}.zip", name(&first()?)))),
                 Delete => Some(("永久删除这些项目？此操作无法撤销", "", String::new())),
-                Connect => Some(("连接网络位置", "smb:// 或 sftp://", String::new())),
+                Connect => Some(("连接网络位置", if cfg!(windows) { r"smb:// 或 \\服务器\共享目录" } else { "smb:// 或 sftp://" }, String::new())),
                 _ => None,
             };
             if let Some((title, label, initial)) = prompt {
@@ -217,14 +240,8 @@ impl Browser {
             }
             Copy | Cut | CopyPath => {
                 first()?;
-                let cut = matches!(cmd, Cut);
-                let mut item = ClipboardItem::new_string(paths_text(&targets));
-                if !matches!(cmd, CopyPath) {
-                    if let Some(gpui::ClipboardEntry::String(s)) = item.entries.first_mut() {
-                        s.metadata = Some(if cut { "cut" } else { "copy" }.into());
-                    }
-                    item.entries.push(gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(targets.iter().cloned().collect())));
-                }
+                let item = if matches!(cmd, CopyPath) { ClipboardItem::new_string(paths_text(&targets)) }
+                    else { self.picker.borrow_mut().copy_files(targets, matches!(cmd, Cut)) };
                 cx.write_to_clipboard(item);
                 self.dismiss(window, cx);
                 return Ok(());
@@ -290,16 +307,16 @@ impl Browser {
         let read = cx.read_from_clipboard_async();
         let job = cx.spawn_in(window, async move |owner, cx| {
             let item = read.await.ok().flatten();
-            let entries = item.as_ref().map_or(&[][..], |item| item.entries());
-            let paths = entries.iter().find_map(|entry| match entry {
-                gpui::ClipboardEntry::ExternalPaths(p) => Some(p.paths()), _ => None,
-            }).unwrap_or_default();
-            let cut = matches!(entries.first(), Some(gpui::ClipboardEntry::String(t)) if t.metadata.as_deref() == Some("cut"));
             let _ = owner.update_in(cx, |this, window, cx| {
                 if !this.current() || generation != this.generation { return; }
-                if paths.is_empty() { this.issue = Some("剪贴板中没有本机文件".into()); cx.notify(); return; }
+                let picker = this.picker.borrow();
+                let Some((paths, cut)) = item.as_ref().and_then(|item| picker.paste_paths(item)) else {
+                    this.issue = Some("剪贴板中没有本机文件".into()); cx.notify(); return;
+                };
                 if this.manager.running.is_none() && this.manager.sheet.is_none() && this.editor.is_none() {
-                    this.start_batch(Batch::transfer(paths, &this.dir.path, cut), window, cx);
+                    let batch = Batch::transfer(paths, &this.dir.path, cut);
+                    drop(picker);
+                    this.start_batch(batch, window, cx);
                 }
             });
         });

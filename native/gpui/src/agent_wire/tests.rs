@@ -72,17 +72,38 @@ fn large_event_chunks_restore_clipboard_once_without_releasing_requests() {
         "channel":"pion:agent-status","value":null})).unwrap()), Err("stale event"));
 }
 #[test]
-fn reference_paths_and_opaque_lists_follow_shared_linux_rules() {
+fn reference_paths_and_opaque_lists_follow_native_rules() {
     for path in [".git/config", "目录/带:冒号\\反斜杠\n.txt", &"长".repeat(5000)] {
         assert!(reference_path(&json!(path)));
     }
     for path in ["", "/absolute", "a/../b", "a/./b", "a//b", "a\0b"] {
         assert!(!reference_path(&json!(path)));
     }
+    #[cfg(windows)]
+    {
+        assert!(reference_path(&json!(r"目录\正文.md")));
+        for path in [r"C:\project\file", "C:relative", r"\root", r"\\server\share", r"a\..\b", r"a\\b"] {
+            assert!(!reference_path(&json!(path)));
+        }
+    }
     let ids: Vec<String> = (0..64).map(|n| format!("reference-00000000-0000-4000-8000-{n:012x}")).collect();
     assert!(reference_ids(&json!(ids)));
     assert!(!reference_ids(&json!([ids[0], ids[0]])));
     assert!(!attachment_ids(&json!([ids[0]])));
+}
+#[test]
+fn rewind_accepts_absolute_native_worktrees_and_session_files() {
+    let (cwd, path) = if cfg!(windows) { (r"\\server\share\项目", r"D:\sdk\session.jsonl") }
+        else { ("/work", "/sdk/session.jsonl") };
+    let mut p = json!({"domain":"sessions","operation":"revert.status","intentRevision":2,"args":{},
+        "target":{"cwd":cwd,"sessionPath":path,"sessionId":"a","selectionRevision":1}});
+    assert!(validate_request(AgentMode::Interactive, AgentMethod::BusinessRequest, &p).is_ok());
+    for key in ["cwd", "sessionPath"] {
+        let original = p["target"][key].take();
+        p["target"][key] = json!("relative");
+        assert!(validate_request(AgentMode::Interactive, AgentMethod::BusinessRequest, &p).is_err());
+        p["target"][key] = original;
+    }
 }
 #[test]
 fn retired_image_reply_discards_only_its_partial_body() {

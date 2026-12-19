@@ -65,8 +65,8 @@ impl Browser {
         };
         let forced = self.palette == NativePalette::Contrast;
         let selected = match action {
-            Hidden => d.hidden, Home => d.path == self.home, Project => Some(&d.path) == self.project.as_ref(),
-            Root => d.path == Path::new("/"), Bookmark => self.bookmarked(), Confirm => enabled,
+            Home | Project | Root => self.place_path(action) == Some(d.path.as_path()),
+            Hidden => d.hidden, Bookmark => self.bookmarked(), Confirm => enabled,
             ListView => self.views.mode == View::List, GridView => self.views.mode == View::Grid,
             Filters => self.recursive || self.dir.query != Default::default(), Details => self.views.mode == View::Details,
             ColumnView => self.views.mode == View::Columns, Zoom => self.views.enlarged, _ => false,

@@ -1,4 +1,5 @@
 import { parseDesktopDocument, parseDesktopJson } from './handshake'
+import { isNativeAbsolutePath } from './native-workspace'
 import { isNativeConversationTarget, nativeConversationTarget, sameScope, type NativeConversationTarget } from './native-conversation'
 import { validateNativeAttachmentIds } from './native-attachments'
 import { validateNativeTextReferenceIds } from './native-text-references'
@@ -42,7 +43,7 @@ export function validateNativeDraftKey(value: unknown): NativeDraftKey {
   if (!['cwd', 'sessionPath', 'sessionId', 'localDraftId'].every(k => Object.hasOwn(p, k))) fail()
   const target = { cwd: p.cwd, sessionPath: p.sessionPath, sessionId: p.sessionId, selectionRevision: 1 }
   if (!isNativeConversationTarget(target)) fail()
-  if (!target.cwd.startsWith('/') || (target.sessionPath !== null && !target.sessionPath.startsWith('/'))) fail()
+  if (!isNativeAbsolutePath(target.cwd) || (target.sessionPath !== null && !isNativeAbsolutePath(target.sessionPath))) fail()
   if (target.sessionPath === null ? typeof p.localDraftId !== 'string' || !uuid.test(p.localDraftId) : p.localDraftId !== null) fail()
   return { cwd: target.cwd, sessionPath: target.sessionPath, sessionId: target.sessionId, localDraftId: p.localDraftId as string | null }
 }

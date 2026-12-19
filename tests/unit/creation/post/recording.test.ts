@@ -1,6 +1,6 @@
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { hasMediaTools, useMediaTools } from '../fixtures'
 import { CommandRunner } from '../../../../src/main/command-runner'
@@ -21,7 +21,7 @@ beforeEach(async () => {
   // Only the finite test oscillator and its temporary WAV may reach a real process.
   vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(function (this: CommandRunner, id, spec, chunk) {
     const input = spec.args[spec.args.indexOf('-i') + 1]
-    if (input !== tone && !input.startsWith(`file:${root}/`)) throw new Error('仅允许测试音源')
+    if (input !== tone && !input.startsWith(`file:${root}${sep}`)) throw new Error('仅允许测试音源')
     return run.call(this, id, { ...spec, inheritEnv: false }, chunk)
   })
   projects = new CreationProjects(join(root, 'profile'))

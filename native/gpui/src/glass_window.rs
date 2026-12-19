@@ -3,12 +3,17 @@ use std::{cell::{Cell, RefCell}, collections::BTreeMap, future::{Future, poll_fn
     pin::{Pin, pin}, rc::Rc, sync::Arc, task::Poll, time::{Duration, Instant}};
 use gpui::{prelude::*, div, px, size, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Size, Window, WindowBounds, WindowOptions, WindowingModes};
+    Size, Window, WindowBounds, WindowOptions};
 use gpui_wgpu::{DeviceErrorState, wgpu};
 use pion_raytrace_lab::{appearance::SettingsSnapshot, glass_surface::{ChatGlassSurface, GlassSurface}, panel::{Control, PanelEdit},
     preferences::Preferences, renderer::{RenderOptions, Renderer}};
 use pion_ui::effects::motion::MotionClock;
+
+mod appearance;
 pub(crate) mod clipboard_attachment;
+mod composer_media;
+#[cfg(not(target_os = "linux"))]
+mod desktop_keys;
 mod frame_clock;
 mod graphics_frame;
 mod graphics_settings;
@@ -28,19 +33,23 @@ mod replay_layout;
 mod reflection_task;
 mod root_render;
 mod shutdown;
+mod sidebar_host;
 mod startup;
 
 use frame_clock::SvgFrames;
 use graphics_frame::{AcceptedUnderlay, LayoutInputs};
+use sidebar_host::ChatPane;
+#[cfg(test)]
+use sidebar_host::sync_chat_page;
 
 use crate::{background_image::DecodedBackground, background_video::{VideoConfig, VideoFrame, VideoSource}, composer_view::{AttachmentControl, ComposerBounds, MainView}, controls::GlassButtonState, system::{file_picker::{LocalFilePicker, Picker}, ui_preferences::Store}};
 
 use crate::{backend_chat::Selection, backend_interactions::{InlineReferenceRequest, InteractionPanel, InteractionRequest, WorkspaceAction, WorkspaceRequest},
-    backend_models::{ModelAction, ModelSearch}, backend_workspace, composer_view::BackendPickedFiles, media_dialog::{MediaDialog, MediaDialogRequest}};
+    backend_models::{ModelAction, ModelSearch}, backend_workspace, media_dialog::MediaDialog};
 use crate::chat_view::{ChatFrameState, OverlayGlass};
 use crate::opening;
 use crate::controls::{content_glass, slider::SliderInput};
-use crate::dot_background::{PreparedBackground, WallpaperSettings, prepare_background};
+use crate::dot_background::{PreparedBackground, WallpaperSettings};
 use crate::sidebar::{NewDraftIntent, SidebarShared, SidebarState, SidebarView};
 use crate::business_workbench::{BusinessScope, Destination};
 use crate::creation::CreationPanel;
@@ -233,7 +242,17 @@ pub(super) fn workspace_tab_bindings() -> Vec<gpui::KeyBinding> {
         [TAB_KEYS, "PionTerminal"].map(|context| {
             gpui::KeyBinding::new(key, gpui::NoAction, Some(context))
         })
-    }).chain(std::iter::once(gpui::KeyBinding::new("ctrl-c", gpui::NoAction, Some("PionTerminal"))))
+    }).chain([
+        gpui::KeyBinding::new("ctrl-c", gpui::NoAction, Some("PionTerminal")),
+        #[cfg(target_os = "macos")]
+        gpui::KeyBinding::new("cmd-c", gpui::NoAction, Some("PionTerminal")),
+        #[cfg(target_os = "macos")]
+        gpui::KeyBinding::new("ctrl-c", gpui_base::input::Copy, Some("Input")),
+        #[cfg(target_os = "macos")]
+        gpui::KeyBinding::new("ctrl-x", gpui_base::input::Cut, Some("Input")),
+        #[cfg(target_os = "macos")]
+        gpui::KeyBinding::new("ctrl-v", gpui_base::input::Paste, Some("Input")),
+    ])
     .chain([TAB_KEYS, "PionGlassTabKeys > Input"].map(|context| {
         gpui::KeyBinding::new("ctrl-tab", gpui::NoAction, Some(context))
     })).chain(std::iter::once(gpui::KeyBinding::new(
@@ -298,6 +317,8 @@ fn keyword_step(stroke: &gpui::Keystroke) -> Option<bool> {
 
 fn init_workspace_keys(cx: &mut App) {
     cx.bind_keys(workspace_tab_bindings());
+    #[cfg(not(target_os = "linux"))]
+    desktop_keys::install(cx);
     // GPUI's no-focus dispatch starts above the workspace. Bridge that
     // case, plus F12 from an outer overlay, only for this window root type.
     cx.intercept_keystrokes(|event, window, cx| {
@@ -307,6 +328,8 @@ fn init_workspace_keys(cx: &mut App) {
             cx.stop_propagation();
             return;
         }
+        #[cfg(not(target_os = "linux"))]
+        if desktop_keys::remap(event, &root, window, cx) { return; }
         if root.read(cx).opening.is_some() {
             root.update(cx, |root, cx| root.skip_opening(window, cx));
             if matches!(event.keystroke.key.as_str(), "escape" | "enter" | "space") {
@@ -323,6 +346,8 @@ fn init_workspace_keys(cx: &mut App) {
             cx.stop_propagation();
             return;
         }
+        #[cfg(not(target_os = "linux"))]
+        if desktop_keys::capture_paste(event, &root, window, cx) { return; }
         // This legacy bridge has no repeat bit. Never admit a mode switch here.
         if is_chat_mode_chord(&event.keystroke) { return; }
         // Textarea's vertical movement is bound before raw capture. Consume only
@@ -377,7 +402,6 @@ pub(super) struct RootView {
     session_modal: Option<session_dialog::SessionModal>,
     history_bottom_hover: Option<((u64, u64), pion_ui::animation::ScalarTransition)>,
     backend: Option<backend_workspace::Workspace>,
-    #[cfg(target_os = "linux")]
     clipboard_read: Option<gpui::Task<()>>,
     media_dialog: Option<Entity<MediaDialog<Selection>>>,
 }
@@ -438,16 +462,6 @@ impl RootView {
         })
     }
 
-    // Sidebar listeners already hold their own entity. Consult only the
-    // workspace and editor owners to avoid reentering the calling sidebar.
-    pub(super) fn project_action_blocked(owner:&Entity<SidebarView>, window:&mut Window, cx:&mut App, admit:bool) -> bool {
-        let Some(root)=Self::for_window(window,cx) else { return true; };
-        root.update(cx, |root,cx| root.sidebar!=*owner || root.full_page() || root.modal_context() || root.archive_composing(window, cx) || root.project_modal.is_some() || root.graphics.borrow().closing
-            || root.dock.resizing() || cx.has_active_drag()
-            || !window.is_visible() || !window.is_window_active() || gpui_base::active_focus_trap(window,cx).is_some()
-            || root.content.update(cx,|view,cx| view.navigation_blocked(window,cx,admit)))
-    }
-
     pub(crate) fn workspace_fonts(window: &Window, cx: &App) -> Option<(gpui::SharedString, gpui::FontFallbacks)> {
         let root = Self::for_window(window, cx)?;
         let root = root.read(cx);
@@ -460,49 +474,9 @@ impl RootView {
         graphics.collect_content_glass(window).then(|| graphics.deferred_glass.layer(corner, menu))
     }
 
-    pub(crate) fn selected_session_glass(owner: &Entity<SidebarView>, window: &Window, cx: &App) -> Option<OverlayGlass> {
-        let root = Self::for_window(window, cx)?;
-        let root = root.read(cx);
-        (root.sidebar == *owner).then(|| root.graphics.borrow().selected_session_glass.clone())
-    }
-
-    pub(crate) fn session_card_glass(owner: &Entity<SidebarView>, window: &Window, cx: &App)
-        -> Option<SessionCards> {
-        let root = Self::for_window(window, cx)?;
-        let root = root.read(cx);
-        (root.sidebar == *owner).then(|| root.graphics.borrow().session_card_glass.clone())
-    }
-
-    /// Reads only the adopted catalog and workbench scope. Sidebar input owns
-    /// its entity during this call, so do not reenter the sidebar here.
-    pub(crate) fn row_task_history(owner: &Entity<SidebarView>, window: &Window, cx: &App, cwd: &str, route: &str) -> Option<RowTaskHistory> {
-        let root = Self::for_window(window, cx)?;
-        let root = root.read(cx);
-        if root.sidebar != *owner || !root.chat_pane_visible(window) || root.modal_context() { return None; }
-        root.resolve_row_task_history(cwd, route).map(|(source, _, _)| source)
-    }
-
-    fn resolve_row_task_history(&self, cwd: &str, route: &str) -> Option<(RowTaskHistory, Entity<crate::business_workbench::BusinessWorkbench>, String)> {
-        let backend = self.backend.as_ref()?;
-        let scope = backend.workbench_scope(true);
-        if !scope.active { return None; }
-        let (view, target, title) = backend.sidebar_task_history(cwd, route)?;
-        Some((RowTaskHistory { route: route.to_owned(), target, scope }, view, title))
-    }
-
     fn auth_surface_visible(&self, window: &Window, cx: &App) -> bool {
         self.context_page.is_none() && self.settings_destination() == Some(Destination::Providers)
             && self.workbench_overlay_clear(window, cx)
-    }
-
-    fn media_dialog_open(&self, cx: &App) -> bool {
-        self.media_dialog.as_ref().is_some_and(|dialog| dialog.read(cx).is_open())
-    }
-
-    fn backend_media_visible(&self, window: &Window, cx: &App) -> bool {
-        !self.sidebar_child_open() && self.context_page.is_none() && self.backend_visible(window, cx)
-            && !self.dock.resizing() && !cx.has_active_drag() && !self.sidebar.read(cx).project_dialog_open()
-            && !self.graphics.borrow().sidebar.borrow().chat_requested()
     }
 
     fn resume_drawer_allowed(&self, window: &Window, cx: &App) -> bool {
@@ -513,15 +487,6 @@ impl RootView {
             !g.closing && !picker.is_busy() && !picker.closing()
                 && sidebar.settings_request.is_none() && sidebar.pending_jump.is_none()
         }
-    }
-
-    fn clipboard_surface_visible(&self, window: &Window, cx: &App) -> bool {
-        self.backend_media_visible(window, cx) && !self.media_dialog_open(cx)
-            && gpui_base::active_focus_trap(window, cx).is_none() && {
-                let graphics = self.graphics.borrow();
-                let picker = graphics.picker.borrow();
-                !graphics.closing && !picker.is_busy() && !picker.closing()
-            }
     }
 
     fn backend_input_allowed(&self, window: &Window, cx: &App) -> bool {
@@ -654,51 +619,6 @@ impl RootView {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    fn composer_paste(&mut self, _: &gpui_base::input::Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if !gpui_linux::is_composer_paste_key() || self.backend.is_none()
-            || !self.content.read(cx).owns_text_focus(window, cx) { return; }
-        // Empty, failed, and repeated pastes must not reach the stock blocking read.
-        cx.stop_propagation();
-        if self.clipboard_read.is_some() || !self.clipboard_paste_allowed(window, cx)
-            || self.content.update(cx, |view, cx| view.clipboard_paste_input_blocked(window, cx)) { return; }
-        let Some(editor) = self.content.read(cx).clipboard_text_target(window, cx) else { return; };
-        let target = self.content.update(cx, |view, cx| view.clipboard_paste_target(window, cx));
-        let Some(read) = gpui_linux::request_composer_paste(target.is_some()) else { return; };
-        self.clipboard_read = Some(cx.spawn_in(window, async move |this, cx| {
-            let paste = read.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.clipboard_read = None;
-                let Some(paste) = paste else { return; };
-                if !this.clipboard_paste_allowed(window, cx) { return; }
-                if let gpui_linux::ComposerPaste::Text(text) = paste {
-                    this.content.update(cx, |view, cx| view.apply_clipboard_text(&editor, &text, window, cx));
-                } else if let (Some(target), Some(payload)) = (target, clipboard_attachment::media_payload(paste)) {
-                    let current = this.content.update(cx, |view, cx| view.clipboard_paste_target(window, cx));
-                    if current.as_ref() == Some(&target) && let Some(backend) = &mut this.backend {
-                        backend.paste_clipboard(&target, payload, &this.content, window, cx);
-                        cx.notify();
-                    }
-                }
-            });
-        }));
-    }
-
-    #[cfg(target_os = "linux")]
-    fn clipboard_paste_allowed(&self, window: &Window, cx: &App) -> bool {
-        if !self.sidebar.read(cx).bot_target() || self.backend.as_ref().and_then(|b| b.workbench()).is_some() {
-            return self.backend_input_allowed(window, cx) && self.clipboard_surface_visible(window, cx)
-                && !self.workbench_child_open(cx);
-        }
-        // Only the local preview editor lacks a backend clipboard/media target.
-        if !self.chat_pane_visible(window) || !window.is_window_active() || self.context_page.is_some()
-            || self.project_modal.is_some() || self.dock.resizing() || cx.has_active_drag()
-            || gpui_base::active_focus_trap(window, cx).is_some() { return false; }
-        let graphics = self.graphics.borrow();
-        let picker = graphics.picker.borrow();
-        !picker.is_busy() && !picker.closing()
-    }
-
     fn cancel_opening_drag(&self, cx: &mut App) {
         if self.opening_editor.read(cx).dragging() {
             self.opening_editor.update(cx, |editor, cx| editor.slide(SliderInput::Cancel, cx));
@@ -748,73 +668,12 @@ impl RootView {
         }
     }
 }
-// Measure the actual flex slot occupied by the media sidebar. Its original
-// full-height rail meets the 3003 content-column bar at its right edge.
-// The renderer decides contact from the two bounds; nothing is extended here.
+
 fn terminal_has_workspace_focus(workspace: &FocusHandle, window: &Window, cx: &App) -> bool {
     // Focus can already name the editor before GPUI has a rendered dispatch tree.
     // Only a distinct, rendered descendant of the workspace can belong to its terminal pane.
     window.focused(cx).is_some_and(|focus| &focus != workspace && workspace.contains(&focus, window))
         && window.context_stack().iter().any(|context| context.contains(dock_view::TERMINAL_PANE_KEYS))
-}
-
-// The Dock keeps one Chat leaf even when the Bot directory replaces MainView.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ChatPane { Conversation, BotDirectory, DemoBot }
-
-impl ChatPane {
-    fn bot(panel: Option<&crate::bots::BotPanel>, active: Option<&str>) -> Self {
-        let Some(panel) = panel else { return Self::DemoBot; };
-        if active.and_then(|id| panel.chat_name(id)).is_some() { Self::Conversation } else { Self::BotDirectory }
-    }
-}
-
-impl RootView {
-    fn save_sidebar_layout(&self, layout: &crate::sidebar::SidebarLayout) {
-        if let Err(error) = self.graphics.borrow_mut().ui_store.save_sidebar_layout(layout) {
-            eprintln!("[oneiron-native] sidebar layout save failed: {error}");
-        }
-    }
-
-    fn flush_sidebar_folds(&mut self, cx: &mut App) {
-        let (layout, patches) = self.sidebar.update(cx, |view, _| view.take_folds());
-        if let Some(layout) = layout { self.save_sidebar_layout(&layout); }
-        if let Some(backend) = &mut self.backend {
-            for patch in patches { backend.save_sidebar_patch(patch); }
-        }
-    }
-
-    fn sync_chat_page(&mut self, window: &mut Window, cx: &mut App) -> ChatPane {
-        let pane = self.chat_pane(cx);
-        let backend_route = self.backend.as_ref().map(|backend| backend.chat_route().unwrap_or_default());
-        if sync_chat_page(&self.content, &self.sidebar, &self.dock, pane, backend_route, window, cx)
-            && let Some(backend) = &mut self.backend {
-            backend.resume_chat_projection();
-        }
-        pane
-    }
-}
-
-fn sync_chat_page(content: &Entity<MainView>, sidebar: &Entity<SidebarView>, dock: &DockHandle,
-    pane: ChatPane, backend_route: Option<&str>, window: &mut Window, cx: &mut App) -> bool {
-    let sidebar = sidebar.read(cx);
-    // A catalog Select can reserve the next revision while the source route
-    // still owns the editor. Only the backend's adopted route may replace it.
-    let (bot, route) = match backend_route.filter(|_| pane != ChatPane::DemoBot) {
-        Some(route) => (false, std::borrow::Cow::Borrowed(route)),
-        _ => {
-            let (bot, route) = sidebar.preview_chat_route();
-            (bot, std::borrow::Cow::Owned(route))
-        }
-    };
-    let (tab, height) = dock.chat_context();
-    // Park the same SDK editor, but retire the transcript before prepaint:
-    // a mounted BotPanel will never publish an empty ChatGlassFrame for it.
-    let tab = if pane == ChatPane::BotDirectory && tab == TabId::Chat.title() { "智能体" } else { tab };
-    content.update(cx, |view, cx| {
-        view.set_pane_height(height, cx);
-        view.set_chat_context(bot, &route, tab, window, cx)
-    })
 }
 
 fn ms(duration: std::time::Duration) -> f64 { duration.as_secs_f64() * 1000. }
@@ -867,7 +726,11 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
     }
     let state = graphics.clone();
     let registration = Rc::new(RefCell::new(None)); let app_registration = registration.clone();
-    gpui_platform::linux(WindowingModes::WAYLAND).with_assets(()).run(move |cx: &mut App| {
+    #[cfg(target_os = "linux")]
+    let application = gpui_platform::linux(gpui::WindowingModes::WAYLAND);
+    #[cfg(not(target_os = "linux"))]
+    let application = gpui_platform::application();
+    application.with_assets(()).run(move |cx: &mut App| {
         if let Some(start) = startup_probe {
             eprintln!("[pion-startup] stage=app_ready pid={} elapsed_ms={:.3}", std::process::id(), ms(start.elapsed()));
         }
@@ -919,46 +782,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                 view.appearance.graphics = Some(editor.clone().into());
                 editor
             });
-            use crate::dot_background::ui::{FontChoice, FontTarget};
-            use crate::p4_models::panel_style::CodeFont;
-            let font_editor = content.read(cx).wallpaper_editor.clone();
-            let rows = window_state.borrow().ui_store.composer_rows();
-            let run_style = window_state.borrow().ui_store.run_style();
-            content.update(cx, |view, cx| {
-                view.set_row_limit(rows, cx);
-                view.set_run_style(run_style, cx);
-            });
-            font_editor.read(cx).rows.clone().update(cx, |input, cx| input.set_value(rows.to_string(), window, cx));
-            let [choice, code, emoji] = [FontTarget::Ui, FontTarget::Code, FontTarget::Emoji]
-                .map(|target| window_state.borrow().ui_store.font(target));
-            font_editor.update(cx, |editor, cx| {
-                editor.set_font(&choice, window, cx);
-                editor.set_font(&code, window, cx);
-                editor.set_font(&emoji, window, cx);
-            });
-            cx.set_global(CodeFont(code.primary_family(cx)));
-            let ui_font = choice.primary_family(cx);
-            let emoji_fonts = gpui_wgpu::emoji_fallbacks(&emoji.resolve(cx)
-                .unwrap_or_else(|_| gpui_wgpu::DEFAULT_EMOJI_FAMILY.into()));
-            let settings = window_state.borrow().wallpaper_settings.clone();
-            let preparation_error = if oneiron && !preferences.forced_colors {
-                let (mut source, error) = match prepare_background(&settings, || cx.svg_renderer()) {
-                    Ok(source) => (source, None),
-                    Err(error) => (PreparedBackground::empty_svg(), Some(error)),
-                };
-                if let Some(image) = source.svg_preview() {
-                    font_editor.update(cx, |editor, _| editor.set_svg_preview(image, window));
-                }
-                let mut state = window_state.borrow_mut();
-                state.static_wallpaper = !settings.uses_shader_clock();
-                state.svg = source.take_playback().map(SvgFrames::new);
-                state.pending_wallpaper = Some(source);
-                error
-            } else { None };
-            content.update(cx, |view, cx| {
-                view.set_wallpaper(&settings, window, cx);
-                view.set_wallpaper_status(preparation_error.or_else(|| wallpaper_error.clone()), cx);
-            });
+            let (ui_font, emoji_fonts) = appearance::restore(&content, &window_state, wallpaper_error, window, cx);
             let sidebar = cx.new(|cx| {
                 let mut view = SidebarView::new(window, cx, sidebar_state.clone(), preferences.forced_colors);
                 if backend.is_some() { view.restore_layout(window_state.borrow().ui_store.sidebar_layout()); }
@@ -1030,77 +854,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             }
             let root_graphics = window_state.clone();
             let root = cx.new(|cx| {
-                cx.subscribe_in(&graphics_settings, window, RootView::graphics_action).detach();
-                cx.subscribe_in(&opening_editor, window, |this: &mut RootView, editor, config: &opening::Config, window, cx| {
-                    if this.settings_destination() != Some(Destination::Appearance) || !this.workbench_overlay_clear(window, cx) { return; }
-                    let mut g = this.graphics.borrow_mut();
-                    let result = g.ui_store.save_opening(*config);
-                    editor.update(cx, |editor, cx| editor.saved(result, !g.ui_store.disabled(), cx));
-                }).detach();
-                cx.subscribe_in(&font_editor, window, |this: &mut RootView, _, style: &crate::composer_view::RunStyle, _, cx| {
-                    if !this.settings_open || this.graphics.borrow().closing { return; }
-                    let result = this.graphics.borrow_mut().ui_store.save_run_style(*style);
-                    this.content.update(cx, |view, cx| match result {
-                        Ok(()) => view.set_run_style(*style, cx),
-                        Err(error) => view.set_wallpaper_status(Some(error), cx),
-                    });
-                }).detach();
-                cx.subscribe_in(&font_editor, window, |this: &mut RootView, editor, rows: &crate::dot_background::ui::RowChoice, _, cx| {
-                    if !this.settings_open || this.graphics.borrow().closing { return; }
-                    let result = this.graphics.borrow_mut().ui_store.save_composer_rows(rows.0);
-                    if result.is_ok() { this.content.update(cx, |view, cx| view.set_row_limit(rows.0, cx)); }
-                    editor.update(cx, |editor, cx| editor.set_status(result.err(), cx));
-                }).detach();
-                cx.subscribe_in(&font_editor, window, |this: &mut RootView, editor, choice: &FontChoice, window, cx| {
-                    if !this.settings_open || this.graphics.borrow().closing { return; }
-                    let result = choice.resolve(cx).and_then(|family| {
-                        this.graphics.borrow_mut().ui_store.save_font(choice)?;
-                        match choice.1 {
-                            FontTarget::Ui => this.ui_font = FontChoice::resolved_primary(family, cx),
-                            FontTarget::Code => cx.set_global(CodeFont(FontChoice::resolved_primary(family, cx))),
-                            FontTarget::Emoji => this.emoji_fonts = gpui_wgpu::emoji_fallbacks(&family),
-                        }
-                        window.refresh();
-                        Ok(())
-                    });
-                    editor.update(cx, |editor, cx| {
-                        if result.is_ok() { editor.set_font(choice, window, cx); }
-                        editor.set_status(result.err(), cx);
-                    });
-                }).detach();
-                cx.subscribe_in(&content, window, |this: &mut RootView, owner, settings: &WallpaperSettings, window, cx| {
-                    if owner != &this.content || !this.settings_open || !window.is_window_active()
-                        || this.graphics.borrow().closing
-                        || crate::sidebar::section_title(this.graphics.borrow().sidebar.borrow().section) != "外观" { return; }
-                    let reuse = {
-                        let state = this.graphics.borrow();
-                        !state.preferences.forced_colors && state.oneiron && settings.uses_shader_clock()
-                            && state.wallpaper_settings == *settings
-                    };
-                    let mut preview = None;
-                    let result = if reuse {
-                        this.graphics.borrow_mut().apply_wallpaper(settings, None)
-                    } else {
-                        prepare_background(settings, || cx.svg_renderer()).and_then(|source| {
-                            preview = source.svg_preview();
-                            this.graphics.borrow_mut().apply_wallpaper(settings, Some(source))
-                        })
-                    };
-                    let state = this.graphics.borrow();
-                    let status = match result {
-                        Ok(()) if state.preferences.forced_colors => Some("背景已保存，高对比模式下隐藏".to_owned()),
-                        Ok(()) => None,
-                        Err(error) => Some(error),
-                    };
-                    let editor = owner.read(cx).wallpaper_editor.clone();
-                    editor.update(cx, |editor, cx| {
-                        if let Some(image) = preview { editor.set_svg_preview(image, window); }
-                        editor.adopt(&state.wallpaper_settings.source, cx);
-                        editor.set_status(status, cx);
-                    });
-                    cx.notify();
-                    window.refresh();
-                }).detach();
+                appearance::subscribe(&content, &graphics_settings, &opening_editor, window, cx);
                 cx.on_focus_lost(window, |this: &mut RootView, window, cx| this.route_unfocused_workspace(window, cx)).detach();
                 cx.observe_window_activation(window, |this: &mut RootView, window, cx| {
                     if !window.is_window_active() {
@@ -1138,24 +892,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     if !window.is_visible() { this.sync_terminal_surface(false, window, cx); }
                 }).detach();
                 if let Some(dialog) = &media_dialog {
-                    cx.observe(dialog, |_, _, cx| cx.notify()).detach();
-                    cx.subscribe_in(dialog, window, |this: &mut RootView, _, event: &MediaDialogRequest<Selection>, window, cx| {
-                        let allowed = this.backend_media_visible(window, cx) && window.is_window_active();
-                        if let Some(backend) = &mut this.backend { backend.media_action(event, allowed, &this.content, window, cx); cx.notify(); }
-                    }).detach();
-                    cx.subscribe_in(&content, window, |this: &mut RootView, _, event: &crate::composer_view::MediaClick, window, cx| {
-                        if !this.inline_references_allowed(window, cx) { return; }
-                        if let Some(backend) = &mut this.backend {
-                            backend.inline_media_action(event, &this.content, window, cx);
-                            cx.notify();
-                        }
-                    }).detach();
-                    cx.subscribe_in(&content, window, |this: &mut RootView, _, event: &BackendPickedFiles, window, cx| {
-                        if !this.backend_media_visible(window, cx) || this.media_dialog_open(cx)
-                            || gpui_base::active_focus_trap(window, cx).is_some()
-                            || (event.dropped && !window.is_window_active()) { return; }
-                        if let Some(backend) = &mut this.backend { backend.picked_files(event, &this.content, window, cx); cx.notify(); }
-                    }).detach();
+                    composer_media::subscribe(dialog, &content, window, cx);
                 }
                 if let Some(view) = backend.as_ref().and_then(backend_workspace::Workspace::workbench) {
                     subscriptions::workbench(view, &sidebar, window, cx);
@@ -1173,7 +910,6 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     page_motion: Default::default(), settings_metadata: None,
                     context_page: None, slash_auth_provider: None, context_scope: None,
                     history_bottom_hover: None, backend,
-                    #[cfg(target_os = "linux")]
                     clipboard_read: None,
                     media_dialog, project_modal: None, session_modal: None }
             });

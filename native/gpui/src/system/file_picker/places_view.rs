@@ -126,8 +126,7 @@ impl Browser {
             if matches!(action, Project) && self.project.is_none() { continue; }
             let tool = self.tool(action, window, cx).w(width);
             let tool = if matches!(action, Bookmark) { self.bookmark_drop(tool, cx) } else { tool };
-            let target = match action { Home => Some(self.home.clone()), Project => self.project.clone(), Root => Some("/".into()), _ => None };
-            buttons = buttons.child(if let Some(path) = target { self.drop_target(tool, path, cx) } else { tool });
+            buttons = buttons.child(if let Some(path) = self.place_path(action) { self.drop_target(tool, path.to_owned(), cx) } else { tool });
         }
         let mut extras = div().flex().flex_none().gap_1().when(wide, |d| d.flex_col());
         for (i, (icon, title, cmd)) in [

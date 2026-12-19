@@ -1,22 +1,23 @@
 import { randomUUID } from 'node:crypto'
-import { isAbsolute } from 'node:path'
-import type { CommandRunner } from '../../../main/command-runner'
-import { NativeSystemHelperRunner } from './helper-runner'
+import type { CommandRunner, CommandSpec } from '../../../main/command-runner'
+import { desktopHelperPaths, isSystemHelperPath, NativeSystemHelperRunner } from './helper-runner'
 
 /** Local helper request boundary only; browser/Portal/provider lifetime is independent. */
 export class NativeSystemUrlOpener {
   private retired = false
   private readonly pending = new Map<string, Promise<void>>()
   private readonly cancelled = new Set<string>()
-  private readonly env: NodeJS.ProcessEnv
-  private readonly executable: string
+  private readonly command: CommandSpec
   constructor(executable: string | undefined, private readonly assertOwner: () => void,
-    private readonly runner: Pick<CommandRunner, 'run' | 'cancel'> = new NativeSystemHelperRunner(), environment: NodeJS.ProcessEnv = process.env) {
-    if (executable !== undefined && (!isAbsolute(executable) || executable.includes('\0'))) throw new Error('Explicit absolute external opener required')
-    if (executable === undefined && process.platform !== 'linux') throw new Error('System external opener unavailable')
-    this.executable = executable ?? 'xdg-open'
-    // Capture the owner's ordinary desktop environment. xdg-open resolves through its PATH.
-    this.env = { ...environment }
+    private readonly runner: Pick<CommandRunner, 'run' | 'cancel'> = new NativeSystemHelperRunner(),
+    environment: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform) {
+    if (executable !== undefined && !isSystemHelperPath(platform, executable)) throw new Error('Explicit absolute external opener required')
+    const defaults = desktopHelperPaths(platform, environment)
+    const opener = executable ?? defaults?.opener
+    if (!opener) throw new Error('System external opener unavailable')
+    this.command = { executable: opener, cwd: defaults?.cwd ?? '/',
+      args: executable === undefined && platform === 'win32' ? ['url.dll,FileProtocolHandler'] : [],
+      inheritEnv: false, captureOutput: false, env: { ...environment } }
   }
   private check(preDispatch: () => void): void {
     if (this.retired) throw new Error('External opener retired')
@@ -30,8 +31,7 @@ export class NativeSystemUrlOpener {
     const work = Promise.resolve().then(async () => {
       this.check(preDispatch)
       if (this.cancelled.has(id)) throw new Error('External opener cancelled before dispatch')
-      const result = await this.runner.run(id, { executable: this.executable, args: [url.href], cwd: '/',
-        inheritEnv: false, captureOutput: false, env: this.env }, () => {})
+      const result = await this.runner.run(id, { ...this.command, args: [...this.command.args, url.href] }, () => {})
       this.check(preDispatch)
       if (result.closeReceipt?.version !== 1 || result.closeReceipt.boundary !== 'child-and-stdio-closed' || result.spawnError || result.cancelled || result.timedOut || result.exitCode !== 0) {
         throw new Error('External opener helper request failed')

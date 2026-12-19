@@ -1,7 +1,7 @@
 //! Retained dock leaf. Mount/unmount only changes the projection and input lease.
 use std::{cell::Cell, ops::Range, rc::Rc, time::Instant};
 
-use gpui::{prelude::*, Bounds, ClipboardItem, ElementInputHandler, EntityInputHandler, FocusHandle,
+use gpui::{prelude::*, Bounds, ClipboardEntry, ClipboardItem, ElementInputHandler, EntityInputHandler, FocusHandle,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, Task,
     UTF16Selection, Window, canvas, div, px, rgb};
 use pion_native_dev::{agent_wire::{AgentMethod, AgentMode}, read_only_owner::{OwnerEvent, OwnerState, ReadOnlyOwner}};
@@ -25,6 +25,19 @@ pub(crate) struct TerminalPane {
     marked: String,
     wheel: f32,
     travel: pion_native_dev::scroll::WheelAxis,
+}
+
+fn terminal_text(item: ClipboardItem) -> Option<String> {
+    let ClipboardEntry::String(text) = crate::glass_window::clipboard_attachment::desktop_entry(item, false)?
+        else { return None; };
+    Some(text.text)
+}
+
+fn clipboard_chord(key: &gpui::Keystroke) -> bool {
+    let m = key.modifiers;
+    !m.alt && !m.function && matches!(key.key.as_str(), "c" | "v")
+        && ((m.control && m.shift && !m.platform)
+            || (cfg!(target_os = "macos") && m.platform && !m.control && !m.shift))
 }
 
 impl TerminalPane {
@@ -103,26 +116,34 @@ impl TerminalPane {
     }
     fn paste_clipboard(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.clipboard_read.is_some() { return; }
+        #[cfg(target_os = "linux")]
         let Some(read) = gpui_linux::request_terminal_paste() else { return; };
+        #[cfg(not(target_os = "linux"))]
+        let read = cx.read_from_clipboard_async();
         self.clipboard_read = Some(cx.spawn_in(window, async move |this, cx| {
-            let paste = read.await;
+            #[cfg(target_os = "linux")]
+            let item = match read.await {
+                Some(gpui_linux::ComposerPaste::Text(text)) => Some(ClipboardItem::new_string(text)),
+                _ => None,
+            };
+            #[cfg(not(target_os = "linux"))]
+            let item = read.await.ok().flatten();
             let _ = this.update_in(cx, |this, window, cx| {
                 this.clipboard_read = None;
-                if let Some(gpui_linux::ComposerPaste::Text(text)) = paste
+                if let Some(item) = item
                     && this.marked.is_empty() && this.cwd().and_then(|cwd| this.model.current(cwd))
                         .is_some_and(|s| s.vt.meta.terminal_id == id) {
-                    this.paste(ClipboardItem::new_string(text), window, cx);
+                    this.paste(item, window, cx);
                 }
             });
         }));
     }
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focused(window) || !self.marked.is_empty() { return; }
+        if !self.focused(window) || !self.marked.is_empty() || event.prefer_character_input { return; }
         let pressed = &event.keystroke;
         let mods = pressed.modifiers;
-        if mods.platform || pressed.key == "f12" { return; }
         let Some(session) = self.cwd().and_then(|cwd| self.model.current(cwd)) else { return; };
-        if mods.control && mods.shift && !mods.alt && matches!(pressed.key.as_str(), "c" | "v") {
+        if clipboard_chord(pressed) {
             if !event.is_held && pressed.key == "c" {
                 if let Some(text) = session.vt.term.selection_to_string().filter(|s| !s.is_empty()) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -130,7 +151,7 @@ impl TerminalPane {
             } else if !event.is_held && self.can_input(window) {
                 self.paste_clipboard(session.vt.meta.terminal_id.clone(), window, cx);
             }
-        } else if self.can_input(window)
+        } else if !mods.platform && pressed.key != "f12" && self.can_input(window)
             && let Some(bytes) = key(&pressed.key, mods.control, mods.alt, mods.shift, session.vt.app_cursor()) {
             self.input(&bytes, window, cx);
         } else { return; }
@@ -179,7 +200,7 @@ impl Render for TerminalPane {
                     .child(name.to_owned()).tooltip(move |_, cx| cx.new(|_| StatusHint(path.clone(), forced)).into()))
             })
             .when_some(session, |bar, s| {
-                let shell = s.vt.meta.shell.rsplit('/').next().unwrap_or_default();
+                let shell = s.vt.meta.shell.rsplit(['/', '\\']).next().unwrap_or_default();
                 bar.child(div().min_w_0().truncate().font_family(code).text_size(px(14.)).text_color(rgb(colors.muted))
                     .child(format!("{shell}  ·  {} × {}", s.vt.size.columns, s.vt.size.rows)))
             });
@@ -282,7 +303,7 @@ impl EntityInputHandler for TerminalPane {
         if self.can_input(window) { self.marked = text.to_owned(); cx.notify(); }
     }
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_input(window) && let Some(text) = item.text()
+        if self.can_input(window) && let Some(text) = terminal_text(item)
             && let Some(bytes) = self.model.current(self.cwd().unwrap()).and_then(|s| s.vt.paste(&text)) {
             self.marked.clear();
             self.input(&bytes, window, cx);
@@ -293,6 +314,21 @@ impl EntityInputHandler for TerminalPane {
         Some(paint::Cells::new(window, cx).caret(bounds, cursor))
     }
     fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> { None }
+}
+
+#[test]
+fn terminal_clipboard_keeps_interrupt_and_only_pastes_text() {
+    let chord = |s: &'static str| clipboard_chord(&gpui::Keystroke::parse(s).unwrap());
+    assert!(!chord("ctrl-c") && !chord("ctrl-v"));
+    assert!(chord("ctrl-shift-c") && chord("ctrl-shift-v"));
+    assert_eq!(chord("cmd-c"), cfg!(target_os = "macos"));
+    assert_eq!(chord("cmd-v"), cfg!(target_os = "macos"));
+    let mut item = ClipboardItem::from(ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+        [std::path::PathBuf::from("fixture")].into_iter().collect(),
+    )));
+    assert_eq!(terminal_text(item.clone()), None);
+    item.entries.extend(["a\r\nb", "a\r\nb"].map(|s| ClipboardEntry::from(s.to_owned())));
+    assert_eq!(terminal_text(item).as_deref(), Some(if cfg!(target_os = "linux") { "a\r\nb" } else { "a\nb" }));
 }
 
 #[test]

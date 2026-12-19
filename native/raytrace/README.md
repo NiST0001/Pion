@@ -137,7 +137,7 @@ F12 →「玻璃」→「反射与模糊」另提供 `反光曝光(EV)` 和 `反
 
 ## 渲染资源与范围
 
-[`renderer.rs`](src/renderer.rs) 组织帧与编码顺序。[`renderer/`](src/renderer/) 内，`resources` 创建和核算 GPU 资源，`settings` 处理参数，`layered` 规划分层，`transcript` 管理正文重放，`reflections` 准备反射。
+[`renderer.rs`](src/renderer.rs) 组织帧与编码顺序。[`renderer/`](src/renderer/) 内，`resources` 创建和核算 GPU 资源，`background` 更新背景与时钟，`layout` 接收材质与实测玻璃布局，`settings` 处理参数，`layered` 规划分层，`transcript` 管理正文重放，`reflections` 准备反射。
 
 CPU 场景 BVH 使用 median 分割，leaf 至多 4 个 primitive，校验最大深度 64；近端优先、同距 right 优先，保 closest-hit 拾取。
 

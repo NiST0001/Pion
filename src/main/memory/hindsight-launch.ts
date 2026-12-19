@@ -1,14 +1,16 @@
-import { dirname, join } from 'node:path'
-import { assets } from '../postgres/runtime'
+import { assets } from '../postgres/assets'
 
-// Same operation bootstrap and provider settings as the feature/bot dev4 bundle.
-export function hindsightLaunch(dataRoot: string) {
-  const bundle = join(assets, 'hindsight-facts-v1-dev4')
-  const python = join(bundle, 'python/bin/python3')
-  const entry = join(bundle, 'service/pion-hindsight.py')
+// Windows and macOS use the desktop overlay prepared alongside the original service.
+export function hindsightLaunch(dataRoot: string, layout = assets) {
+  const { python, entry, platform, paths: { dirname, join } } = layout
+  const locale = platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8'
+  const home = join(dataRoot, 'home'), tmp = join(dataRoot, 'tmp')
+  const cache = join(dataRoot, 'cache'), config = join(dataRoot, 'config')
   const env = {
-    PATH: dirname(python), HOME: join(dataRoot, 'home'), TMPDIR: join(dataRoot, 'tmp'),
-    LANG:'C.UTF-8',LC_ALL:'C.UTF-8',TZ:'UTC',XDG_CACHE_HOME:join(dataRoot,'cache'),XDG_CONFIG_HOME:join(dataRoot,'config'),
+    PATH: dirname(python), HOME: home, TMPDIR: tmp,
+    ...(platform === 'win32' ? { SystemRoot: process.env.SystemRoot, USERPROFILE: home,
+      APPDATA: config, LOCALAPPDATA: cache, TEMP: tmp, TMP: tmp } : {}),
+    LANG: locale, LC_ALL: locale, TZ: 'UTC', XDG_CACHE_HOME: cache, XDG_CONFIG_HOME: config,
     XDG_DATA_HOME:join(dataRoot,'data'),XDG_STATE_HOME:join(dataRoot,'state'),PYTHON_DOTENV_DISABLED:'1',
     HF_HUB_OFFLINE:'1',TRANSFORMERS_OFFLINE:'1',HF_DATASETS_OFFLINE:'1',HF_HUB_DISABLE_TELEMETRY:'1',HF_HUB_DISABLE_IMPLICIT_TOKEN:'1',DO_NOT_TRACK:'1',CUDA_VISIBLE_DEVICES:'',
     OMP_NUM_THREADS:'1',OPENBLAS_NUM_THREADS:'1',MKL_NUM_THREADS:'1',NUMEXPR_NUM_THREADS:'1',RAYON_NUM_THREADS:'1',TOKENIZERS_PARALLELISM:'false',
@@ -25,5 +27,7 @@ export function hindsightLaunch(dataRoot: string) {
     HINDSIGHT_API_LOOP_WATCHDOG_ENABLED:'false',HINDSIGHT_API_WORKER_ENABLED:'false',HINDSIGHT_API_RETAIN_BATCH_ENABLED:'false',HINDSIGHT_API_RUN_MIGRATIONS_ON_STARTUP:'false',
     HINDSIGHT_API_EMBEDDINGS_PROVIDER:'openai',HINDSIGHT_API_RERANKER_PROVIDER:'rrf',HINDSIGHT_API_MCP_ENABLED:'false'
   }
-  return { python, entry, env }
+  // The JSON pipes use UTF-8. Windows otherwise uses the ANSI code page, and -I ignores PYTHONUTF8.
+  const args = ['-I', '-S', '-B', ...(platform === 'win32' ? ['-X', 'utf8'] : []), entry]
+  return { python, args, env }
 }

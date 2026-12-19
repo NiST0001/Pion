@@ -11,7 +11,7 @@ Oneiron 自有代码采用 [MIT](Pion-LICENSE.txt)，Copyright (c) 2026 Pion con
 ## 桌面、图形与字体
 
 - [Rust 清单](rust-current.md)按 GPUI 锁文件覆盖所有目标、开发和构建依赖。外部条目以名称、版本及 Cargo 校验值关联[取证表](rust-selection.json)，许可和附加通知见 `rust/pkg/`。组合许可的 AND 条件同时适用。MPL 覆盖文件参见[源码与获取方式准备记录](SOURCE-OFFER.md)。
-- **GPUI** — Zed `08cbb88a152c3751a43e853425a70e9f631a5918`，`gpui-pre-linux` 和 `gpui-pre-wgpu` 0.3.10，采用 [Apache-2.0](rust/pkg/gpui-pre-linux-0.3.10/LICENSE-APACHE)。Oneiron 对 Wayland 键盘、异步剪贴板、文件拖放、指针交互和 WGPU 同帧合成、文字投影、玻璃重放作了修改。着色器另含 [Microsoft Terminal MIT 通知](assets/microsoft-terminal-MIT.txt)。
+- **GPUI** — Zed `08cbb88a152c3751a43e853425a70e9f631a5918`，`gpui-pre-linux`、`gpui-pre-wgpu`、`gpui-pre-windows`、`gpui-pre-macos` 和 `gpui-pre-apple` 0.3.10，采用 [Apache-2.0](rust/pkg/gpui-pre-linux-0.3.10/LICENSE-APACHE)。Oneiron 将 Win32 和 AppKit 接入共用 WGPU，Apple 服务保留调度、钥匙串和温度通知。Oneiron 对 Wayland 键盘、异步剪贴板、文件拖放、指针交互和 WGPU 同帧合成、文字投影、玻璃重放作了修改。着色器另含 [Microsoft Terminal MIT 通知](assets/microsoft-terminal-MIT.txt)。
 - **Naga 30.0.1** — Oneiron 修改了 Vulkan SPIR-V 布局处理。保留 [MIT](rust/pkg/naga-30.0.1/LICENSE.MIT) 和 [Apache-2.0](rust/pkg/naga-30.0.1/LICENSE.APACHE) 原文。
 - **Wayland** — [协议许可](assets/wayland-protocols-COPYING.txt)、[xdg-shell](assets/wayland-xdg-shell-copyright.txt)、[wlr-layer-shell](assets/wayland-wlr-layer-shell-copyright.txt)。[KDE blur XML](assets/wayland-plasma-blur-copyright.txt) 有独立 [LGPL-2.1-or-later 条款](assets/wayland-plasma-COPYING.LIB.txt)，生成绑定及再分发义务待核，当前阻断候选发行。
 - **Noto Color Emoji** — Copyright 2013 Google LLC，[SIL Open Font License 1.1](../gpui/fonts/OFL.txt)。其余系统字体由用户环境提供。

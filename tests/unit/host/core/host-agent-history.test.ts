@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, rename, rm, utimes, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CURRENT_SESSION_VERSION, SessionManager } from '@earendil-works/pi-coding-agent'
@@ -81,6 +81,7 @@ it('lazily binds the fixed root and forwards the exact target/page/index without
   expect(reader.construct).not.toHaveBeenCalled()
   await expect(service.request({ kind: 'request', id: 2, method: 'session.history.page', params: { ...pageParams, limit: 0 } })).rejects.toThrow()
   expect(reader.construct).not.toHaveBeenCalled()
+  const sdkRoot = paths.sdkAgentDir
   paths.sdkAgentDir = '/later-untrusted-root'
   const pageResult = { target, sourceRevision: 'receipt', page: { entries: [] } }
   const indexResult = { target, sourceRevision: 'receipt', index: { userEntries: [] } }
@@ -89,7 +90,7 @@ it('lazily binds the fixed root and forwards the exact target/page/index without
   await expect(service.request({ kind: 'request', id: 3, method: 'session.history.page', params: pageParams })).resolves.toBe(pageResult)
   await expect(service.request({ kind: 'request', id: 4, method: 'session.history.index', params: indexParams })).resolves.toBe(indexResult)
   expect(reader.construct).toHaveBeenCalledTimes(1)
-  expect(reader.construct).toHaveBeenCalledWith(expect.stringMatching(/\/fixed-sdk$/))
+  expect(reader.construct).toHaveBeenCalledWith(sdkRoot)
   expect(reader.page).toHaveBeenCalledWith(pageParams, expect.any(Function), undefined)
   expect(reader.index).toHaveBeenCalledWith(indexParams, expect.any(Function))
   await expect(service.request({ kind: 'request', id: 5, method: 'session.history.index', params: pinnedIndex })).resolves.toBe(indexResult)
@@ -133,7 +134,7 @@ async function useActualReader() {
   const { NativeHistoryReader: ActualReader } = await vi.importActual<typeof import('../../../../src/host/native/conversation/history-reader')>(
     '../../../../src/host/native/conversation/history-reader')
   let actual!: NativeHistoryReader
-  reader.construct.mockImplementation((root: string, source: NativeHistorySource) => { actual = new ActualReader(root, source) })
+  reader.construct.mockImplementation((root: string, source?: NativeHistorySource) => { actual = new ActualReader(root, source) })
   reader.selectSdkSource.mockImplementation((...args: Parameters<NativeHistoryReader['selectSdkSource']>) => actual.selectSdkSource(...args))
   reader.page.mockImplementation((...args: Parameters<NativeHistoryReader['page']>) => actual.page(...args))
   reader.index.mockImplementation((...args: Parameters<NativeHistoryReader['index']>) => actual.index(...args))
@@ -142,6 +143,34 @@ async function useActualReader() {
   reader.shutdown.mockImplementation(() => actual.shutdown())
   return () => actual
 }
+
+it('reads a discovered v2 session through the explicit read-only service without SDK open or migration', async () => {
+  await useActualReader()
+  const { service, paths } = await fixture()
+  const cwd = join(roots.at(-1)!, '项目 A')
+  const bucket = sessionDiscoveryDirectory(cwd, paths.sdkAgentDir)
+  await mkdir(bucket, { recursive: true })
+  const sessionPath = join(bucket, '会话 A.jsonl')
+  const timestamp = '2026-01-01T00:00:00.000Z'
+  const raw = [
+    { type: 'session', version: 2, id: target.sessionId, timestamp, cwd },
+    { type: 'message', id: 'u1', parentId: null, timestamp, message: { role: 'user', content: 'fixture' } }
+  ].map(row => JSON.stringify(row)).join('\r\n')
+  await writeFile(sessionPath, raw)
+  const open = vi.spyOn(SessionManager, 'open')
+  const rows = await service.request({ kind: 'request', id: 1, method: 'session.list', params: { cwd } })
+  expect(rows).toMatchObject([{ projectCwd: cwd, path: sessionPath, id: target.sessionId }])
+  const selected = { ...target, cwd, sessionPath }
+  const response = await service.request({ kind: 'request', id: 2, method: 'session.history.page', params: {
+    target: selected, before: null, limit: null, sourceRevision: null, transfer: { snapshotId: null, offset: 0, baseRevision: null }
+  } }) as NativeHistoryPageResponse
+  expect(response).toMatchObject({ target: selected, page: { leafId: 'u1', total: 1 }, transfer: { done: true } })
+  await expect(service.request({ kind: 'request', id: 3, method: 'session.history.index', params: {
+    target: selected, sourceRevision: response.sourceRevision
+  } })).resolves.toMatchObject({ index: { sessionPath, landmarks: [{ entryId: 'u1', snippet: 'fixture' }] } })
+  expect(open).not.toHaveBeenCalled()
+  expect(await readFile(sessionPath, 'utf8')).toBe(raw)
+})
 
 it('recalls original images and frozen references by selected SDK entry, issuing fresh draft IDs', async () => {
   const actual = await useActualReader()

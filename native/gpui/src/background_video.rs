@@ -1,5 +1,9 @@
 //! Explicit, local SDR video. FFmpeg owns decoding; the window consumes bounded RGBA frames.
-use std::{collections::VecDeque, io::{self, Read}, os::fd::{AsRawFd, RawFd}, path::{Path, PathBuf},
+#[cfg(unix)]
+use std::os::fd::{AsRawFd as PipeHandle, RawFd};
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle as PipeHandle;
+use std::{collections::VecDeque, io::{self, Read}, path::{Path, PathBuf},
     process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio},
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, mpsc::{self, Receiver, SyncSender, TrySendError}},
     thread::{self, JoinHandle}, time::Duration};
@@ -194,11 +198,13 @@ fn spawn_process(state: &Shared, mut command: Command) -> Result<(), String> {
     *slot = Some(Process { child, stdout: None, stderr: None, out_end: false, err_end: false, status: None, killed: false });
     let process = slot.as_mut().expect("captured process");
     process.stdout = process.child.stdout.take(); process.stderr = process.child.stderr.take();
-    let out = process.stdout.as_ref().ok_or("video stdout unavailable")?;
-    let err = process.stderr.as_ref().ok_or("video stderr unavailable")?;
-    nonblocking(out.as_raw_fd())?; nonblocking(err.as_raw_fd())?;
+    let _out = process.stdout.as_ref().ok_or("video stdout unavailable")?;
+    let _err = process.stderr.as_ref().ok_or("video stderr unavailable")?;
+    #[cfg(unix)]
+    { nonblocking(_out.as_raw_fd())?; nonblocking(_err.as_raw_fd())?; }
     Ok(())
 }
+#[cfg(unix)]
 pub(crate) fn nonblocking(fd: RawFd) -> Result<(), String> {
     // Owned pipe descriptors stay alive in the process slot throughout these calls.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -207,7 +213,32 @@ pub(crate) fn nonblocking(fd: RawFd) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn read_pipe(reader: &mut impl Read, bytes: &mut [u8]) -> Result<Option<usize>, String> {
+#[cfg(windows)]
+fn peek_pipe(reader: &impl PipeHandle) -> Result<Option<usize>, String> {
+    use std::{ffi::c_void, os::windows::io::RawHandle, ptr::null_mut};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn PeekNamedPipe(pipe: RawHandle, buffer: *mut c_void, size: u32, read: *mut u32,
+            available: *mut u32, left: *mut u32) -> i32;
+    }
+    const ERROR_BROKEN_PIPE: i32 = 109;
+    let mut available = 0;
+    // Borrow the worker's pipe and query only the byte count, leaving buffered data in place.
+    if unsafe { PeekNamedPipe(reader.as_raw_handle(), null_mut(), 0, null_mut(), &mut available, null_mut()) } == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_BROKEN_PIPE) { return Ok(Some(0)); }
+        return Err(format!("video pipe completion unknown: {error}"));
+    }
+    // A connected but empty pipe is pending. Only a drained, closed pipe yields EOF.
+    Ok((available != 0).then_some(available as usize))
+}
+pub(crate) fn read_pipe(reader: &mut (impl Read + PipeHandle), bytes: &mut [u8]) -> Result<Option<usize>, String> {
+    // Each pipe has a single reader, so the bytes observed here stay available until read.
+    #[cfg(windows)]
+    let bytes = match peek_pipe(reader)? {
+        Some(n) if n > 0 => { let len = bytes.len().min(n); &mut bytes[..len] }
+        other => return Ok(other),
+    };
     match reader.read(bytes) {
         Ok(count) => Ok(Some(count)),
         Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => Ok(None),
@@ -227,6 +258,17 @@ fn poll_process(process: &mut Process, stop: bool) -> Result<(), String> {
     if process.status.is_none() { process.status = process.child.try_wait().map_err(|e| format!("video wait completion unknown: {e}"))?; }
     Ok(())
 }
+#[cfg(windows)]
+fn wait_pipes(process: &Process, read_stdout: bool, read_stderr: bool) -> Result<(), String> {
+    let out = read_stdout && !process.out_end;
+    let err = read_stderr && !process.err_end;
+    // Drain successive chunks immediately; only sleep when neither pipe can make progress.
+    if out && peek_pipe(process.stdout.as_ref().unwrap())?.is_some()
+        || err && peek_pipe(process.stderr.as_ref().unwrap())?.is_some() { return Ok(()); }
+    thread::sleep(Duration::from_millis(if out || err { 1 } else { 20 }));
+    Ok(())
+}
+#[cfg(unix)]
 fn wait_pipes(process: &Process, read_stdout: bool, read_stderr: bool) -> Result<(), String> {
     let mut fds = [
         libc::pollfd { fd: if read_stdout && !process.out_end { process.stdout.as_ref().unwrap().as_raw_fd() } else { -1 }, events: libc::POLLIN, revents: 0 },
@@ -403,6 +445,22 @@ fn decode_rgba(mut command: Command, state: &Shared, source: u64, info: VideoInf
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pipe_distinguishes_idle_buffered_and_drained_after_close() {
+        use std::io::Write;
+        let (mut reader, mut writer) = io::pipe().unwrap();
+        #[cfg(unix)]
+        nonblocking(reader.as_raw_fd()).unwrap();
+        let mut bytes = [0; 2];
+        assert_eq!(read_pipe(&mut reader, &mut bytes).unwrap(), None);
+        writer.write_all(b"abc").unwrap();
+        assert_eq!(read_pipe(&mut reader, &mut bytes).unwrap(), Some(2));
+        assert_eq!(&bytes, b"ab");
+        drop(writer);
+        assert_eq!(read_pipe(&mut reader, &mut bytes).unwrap(), Some(1));
+        assert_eq!(bytes[0], b'c');
+        assert_eq!(read_pipe(&mut reader, &mut bytes).unwrap(), Some(0));
+    }
     #[test]
     fn frame_layout_uses_real_byte_capacity() {
         assert_eq!(VideoInfo { width: 9000, height: 2000 }.frame_bytes().unwrap(), 72_000_000);

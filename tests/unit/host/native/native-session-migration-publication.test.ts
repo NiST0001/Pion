@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import * as files from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
@@ -9,7 +9,7 @@ import { AppSettings } from '../../../../src/main/app-settings'
 import type { NativeP4SessionCoreHooks } from '../../../../src/shared/desktop-protocol/native-p4-sessions'
 
 // Only open is a fault-injection facade; all successful operations use real FDs,
-// POSIX hard links, fsync and the SDK's isolated on-disk session format.
+// hard links, fsync and the SDK's isolated on-disk session format.
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   return { ...actual, open: vi.fn(actual.open) }
@@ -23,6 +23,7 @@ beforeEach(async () => {
   vi.mocked(files.open).mockReset().mockImplementation(realOpen)
 })
 afterEach(async () => {
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.mocked(files.open).mockReset()
   for (const close of cleanupDescriptors.splice(0)) await close()
@@ -31,7 +32,7 @@ afterEach(async () => {
 })
 
 async function syntheticTempSDKSession() {
-  const root = mkdtempSync(join(tmpdir(), 'pion-native-migration-publication-'))
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pion-native-migration-publication-')))
   roots.push(root)
   const cwd = join(root, 'source-project'), destination = join(root, 'target-project')
   const bucket = join(root, 'isolated-sdk', 'sessions', 'source')
@@ -73,7 +74,78 @@ async function syntheticTempSDKSession() {
     captureSession, backend, removals, unknown, stopped, hooks }
 }
 
-describe.skipIf(process.platform === 'win32')('native migration publication on real POSIX files', () => {
+describe('native session mutations on isolated SDK files', () => {
+  it('flushes the published Windows file, without opening either directory for fsync', async () => {
+    const h = await syntheticTempSDKSession()
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+    const syncs: string[] = []
+    vi.mocked(files.open).mockImplementation(async (...args) => {
+      const handle = await realOpen(...args)
+      const sync = handle.sync.bind(handle)
+      handle.sync = async () => { await sync(); syncs.push(String(args[0])) }
+      return handle
+    })
+    await expect(h.host.migrateSessionToProject(h.destination, h.hooks)).resolves.toBe(h.target)
+    const opens = vi.mocked(files.open).mock.calls.filter(([, flags]) => typeof flags === 'number')
+    expect(opens).toEqual([[h.source, constants.O_RDONLY],
+      [expect.stringMatching(/\.tmp$/), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600],
+      [h.target, constants.O_RDWR]])
+    expect(syncs.slice(0, 2)).toEqual([opens[1][0], h.target])
+    expect(existsSync(h.source)).toBe(false)
+    expect(h.hooks.completed).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the source and the actual publication fact on Windows flush failure', async () => {
+    const h = await syntheticTempSDKSession()
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+    const failure = new Error('fixture flush failed')
+    vi.mocked(files.open).mockImplementation(async (...args) => {
+      const handle = await realOpen(...args)
+      if (args[0] === h.target) vi.spyOn(handle, 'sync').mockRejectedValue(failure)
+      return handle
+    })
+    await expect(h.host.migrateSessionToProject(h.destination, h.hooks)).rejects.toBe(failure)
+    expect(h.hooks.committed).toHaveBeenCalledWith(h.target)
+    expect(h.hooks.completed).not.toHaveBeenCalled()
+    expect(h.hooks.realTarget).not.toHaveBeenCalled()
+    expect(readFileSync(h.source, 'utf8')).toBe(h.original)
+    expect(existsSync(h.target)).toBe(true)
+  })
+
+  it('deletes only the selected Windows source and hands off the draft after closing its FD', async () => {
+    const h = await syntheticTempSDKSession()
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+    let source: files.FileHandle | undefined
+    vi.mocked(files.open).mockImplementation(async (...args) => {
+      const handle = await realOpen(...args)
+      if (args[0] === h.source) source = handle
+      return handle
+    })
+    const newDraft = vi.fn(() => { expect(source?.fd).toBe(-1) })
+    h.hooks.newDraft = newDraft
+    await expect(h.host.deleteSession(h.source, h.hooks)).resolves.toEqual({ activeSessionChanged: true })
+    expect(vi.mocked(files.open).mock.calls.filter(([, flags]) => typeof flags === 'number')).toEqual([[h.source, constants.O_RDONLY]])
+    expect(h.stopped).toHaveBeenCalledBefore(h.captureSession)
+    expect(h.captureSession).toHaveBeenCalledWith(h.source)
+    expect(h.hooks.committed).toHaveBeenCalledBefore(newDraft)
+    expect(newDraft).toHaveBeenCalledWith(h.cwd)
+    expect(existsSync(h.source)).toBe(false)
+    expect(h.unknown.size).toBe(0)
+  })
+
+  it('rejects a source directory redirected to the same Windows file before invoking deletion', async () => {
+    const h = await syntheticTempSDKSession()
+    const bucket = dirname(h.source), moved = `${bucket}-moved`
+    renameSync(bucket, moved)
+    await files.symlink(moved, bucket, process.platform === 'win32' ? 'junction' : 'dir')
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+    await expect(h.host.deleteSession(h.source, h.hooks)).rejects.toThrow('Native source path rebound')
+    expect(readFileSync(h.source, 'utf8')).toBe(h.original)
+    expect(h.hooks.beforeMutation).not.toHaveBeenCalled()
+    expect(h.hooks.committed).not.toHaveBeenCalled()
+    expect(h.removals.size).toBe(0)
+  })
+
   it('captures its stamp after the owned hard-link unlink, then migrates bytes, SDK identity and queued model preferences', async () => {
     const h = await syntheticTempSDKSession()
     let linked: ReturnType<typeof statSync> | undefined
@@ -92,7 +164,7 @@ describe.skipIf(process.platform === 'win32')('native migration publication on r
         const published = statSync(path)
         expect(published.ino).toBe(linked!.ino)
         expect(published.nlink).toBe(1)
-        expect(statSync(path, { bigint: true }).ctimeNs).not.toBe(linkedCtime)
+        if (process.platform !== 'win32') expect(statSync(path, { bigint: true }).ctimeNs).not.toBe(linkedCtime)
       }
     })
     await expect(h.host.migrateSessionToProject(h.destination, h.hooks)).resolves.toBe(h.target)
@@ -131,19 +203,16 @@ describe.skipIf(process.platform === 'win32')('native migration publication on r
     expect(h.backend).toMatchObject({ historyMutation: false, busy: false })
   })
 
-  it.each(['edit', 'replace', 'symlink'] as const)('retains source and published partial facts after an external destination %s', async kind => {
+  it.each(process.platform === 'win32' ? ['edit', 'replace'] : ['edit', 'replace', 'symlink'])('retains source and published partial facts after an external destination %s', async kind => {
     const h = await syntheticTempSDKSession()
     h.captureSession.mockImplementation(async path => {
       if (path !== h.target) return
       if (kind === 'edit') writeFileSync(path, readFileSync(path, 'utf8') + 'outside change\n')
-      else if (kind === 'replace') {
-        const replacement = join(h.root, 'replacement.jsonl')
-        writeFileSync(replacement, readFileSync(path))
-        renameSync(replacement, path)
-      } else {
-        const replacement = join(h.root, 'symlink-target.jsonl')
-        renameSync(path, replacement)
-        await files.symlink(replacement, path)
+      else {
+        const moved = join(h.root, 'moved.jsonl')
+        renameSync(path, moved)
+        if (kind === 'replace') writeFileSync(path, readFileSync(moved))
+        else await files.symlink(moved, path)
       }
     })
     await expect(h.host.migrateSessionToProject(h.destination, h.hooks)).rejects.toThrow('Native destination stamp retired')

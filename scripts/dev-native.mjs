@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // Development-only launcher. Uses an explicit Node executable, never Electron.
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { nativeBuildRuntime, nativeCargoArguments, nativeCargoReport, nativeCatalogArguments, nativeCreationArguments,
-  nativeDefaultWorkspace, nativeDevCreation, nativeEsbuildOverride, nativeLocalDependency, nativePionDirectories, nativeRuntimeConfig, nativeViteEntry,
+  nativeDefaultWorkspace, nativeDevCreation, nativeEsbuildOverride, nativeLocalDependency, nativeNodeBuildEnvironment, nativePionDirectories, nativeRuntimeConfig, nativeViteEntry,
   nativeWindowConfig, nativeWindowEnvironment, nativeWorkspaceArguments, requireNativeNodeVersion } from './native-dev-runtime.mjs'
 import { nativeDevInputs, ownNativeDevStage, preparedNativeDevOutputs, restoreNativeDevCache } from './native-dev-cache.mjs'
 
@@ -15,6 +15,7 @@ const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
 const manifest = join(root, 'native/gpui/Cargo.toml')
 const sidecar = join(root, 'src/host/dev-sidecar.mjs')
 const node = process.execPath
+const windows = process.platform === 'win32'
 const log = message => console.error(`[oneiron-native] ${message}`)
 const builds = new Set()
 let interrupted, app
@@ -31,15 +32,26 @@ function checkInterrupted() {
   if (interrupted) throw new Error(`Launch interrupted by ${interrupted}`)
 }
 
-// Separate Linux build groups so cancellation reaches Cargo/rustc, Vite/esbuild, etc.
-// The native app keeps its original foreground/owner lifecycle.
+// Build workers only: POSIX process groups or a Windows process tree. The app stays in the foreground.
+function stopWindowsBuild(child, label) {
+  return new Promise(resolve => {
+    execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, error => {
+      if (error) {
+        log(`${label}: process tree exit unconfirmed (${error.code})`)
+        child.kill()
+      }
+      resolve(!error)
+    })
+  })
+}
+
 async function runBuild(label, file, argv, env, cwd, onLine, onClose) {
   checkInterrupted()
   log(`${label}: starting`)
-  const child = spawn(file, argv, { cwd, env, detached: true, stdio: ['ignore', onLine ? 'pipe' : 'inherit', 'inherit'] })
-  let escalation, spawnError
+  const child = spawn(file, argv, { cwd, env, detached: !windows, windowsHide: true, stdio: ['ignore', onLine ? 'pipe' : 'inherit', 'inherit'] })
+  let escalation, spawnError, windowsStop
   function signalGroup(signal) {
-    if (!child.pid) return false
+    if (windows || !child.pid) return false
     try { process.kill(-child.pid, signal); return true } catch (error) {
       if (error.code === 'ESRCH') return false
       log(`${label}: process group status unknown (${error.code})`)
@@ -47,7 +59,9 @@ async function runBuild(label, file, argv, env, cwd, onLine, onClose) {
     }
   }
   function stop(signal = 'SIGTERM') {
-    if (!escalation && signalGroup(signal)) escalation = setTimeout(() => signalGroup('SIGKILL'), 1500)
+    if (windows) {
+      if (child.pid && child.exitCode === null && child.signalCode === null) windowsStop ??= stopWindowsBuild(child, label)
+    } else if (!escalation && signalGroup(signal)) escalation = setTimeout(() => signalGroup('SIGKILL'), 1500)
   }
   builds.add(stop)
   if (onLine) createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', onLine)
@@ -67,9 +81,10 @@ async function runBuild(label, file, argv, env, cwd, onLine, onClose) {
   }
   clearTimeout(escalation)
   builds.delete(stop)
-  onClose?.(!groupAlive)
-  if (spawnError || code !== 0 || groupAlive) {
-    throw new Error(`${label}: ${spawnError?.message ?? (code !== 0 ? `exited ${signal ?? code}` : 'process group exit unconfirmed')}`)
+  const closed = windowsStop ? await windowsStop : !groupAlive
+  onClose?.(closed)
+  if (spawnError || code !== 0 || !closed) {
+    throw new Error(`${label}: ${spawnError?.message ?? (code !== 0 ? `exited ${signal ?? code}` : 'build tree exit unconfirmed')}`)
   }
   checkInterrupted()
 }
@@ -98,8 +113,7 @@ function nodeInputSnapshot() {
 
 async function checkLocalChatDependencies() {
   const sdkPath = 'node_modules/@earendil-works/pi-coding-agent'
-  const worktree = `'${root.replaceAll("'", "'\\''")}'`
-  const reinstall = `From this worktree, run:\n  cd -- ${worktree} && npm ci --include=dev --ignore-scripts=false\nThen retry your launch.`
+  const reinstall = `From this worktree (${root}), run:\n  npm ci --include=dev --ignore-scripts=false\nThen retry your launch.`
   try { localFile(nativeViteEntry) } catch (error) {
     throw new Error(`Local build dependency unavailable: ${nativeViteEntry}. ${error.message}\n${reinstall}`)
   }
@@ -150,9 +164,7 @@ try {
       const worker = 'await (await import(process.argv[1])).buildNativeDevStage(process.cwd(), process.argv[2])'
       stageQuiescent = false
       // Only a validated explicit esbuild override gets through the fixed build environment.
-      const env = { PATH: '/usr/bin:/bin', HOME: stage.path, TMPDIR: stage.path, NODE_ENV: 'production',
-        npm_config_offline: 'true', PION_NATIVE_DEV_CREATION: creation ? '1' : '0' }
-      if (esbuild) env.ESBUILD_BINARY_PATH = esbuild
+      const env = nativeNodeBuildEnvironment(stage.path, creation, esbuild)
       await runBuild('Node backend', node, ['--input-type=module', '--eval', worker,
         new URL('./native-dev-cache.mjs', import.meta.url).href, stage.path], env,
       root, undefined, closed => { stageQuiescent = closed })
@@ -183,8 +195,8 @@ try {
     app.once('spawn', () => { launched = true })
     app.once('error', reject)
     app.once('close', (code, signal) => {
-      appClosed = true
-      code === 0 ? resolve() : reject(new Error(`GPUI exited: ${signal ?? code}`))
+      appClosed = code === 0
+      appClosed ? resolve() : reject(new Error(`GPUI exited: ${signal ?? code}`))
     })
   })
   checkInterrupted()

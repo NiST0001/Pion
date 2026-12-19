@@ -22,7 +22,7 @@ function harness() {
     withMutation: async (_cwd, operation) => operation() })
   const request: Parameters<NativeWorktreeLifecyclePort['run']>[0] = {
     operation: 'createWorktree', args: { root: '/fixture/project', branch: 'new', cwd: null,
-      snapshotId: 'snapshot', stamp: 'stamp', revision: 'revision', confirmed: true, sideEffectsConfirmed: true }, ownerId: 1,
+      confirmed: true, sideEffectsConfirmed: true }, ownerId: 1,
     mainRoot: '/fixture/project', expectedHead: sha,
     registry: [{ cwd: '/fixture/project', name: 'main', gitBranch: 'main', isMain: true }],
     beforeFirstWrite: vi.fn(async () => {}), assertCurrent() {}

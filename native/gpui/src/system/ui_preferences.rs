@@ -1,5 +1,7 @@
 //! Local, sparse appearance and layout preferences. All I/O belongs to the window's store owner.
-use std::{collections::BTreeSet, fs::{self, File, OpenOptions}, io::{self, Read, Write}, os::unix::{fs::{MetadataExt,OpenOptionsExt}, io::IntoRawFd}, path::{Path, PathBuf}};
+mod storage;
+use storage::Stamp;
+use std::{collections::BTreeSet, fs::{self, File}, io::{self, Read, Write}, path::{Path, PathBuf}};
 use pion_raytrace_lab::{appearance::{persistent_controls, supported, SettingsSnapshot, UI_TARGETS}, panel::{Control, PanelEdit}};
 use serde_json::{Map, Value, json};
 use crate::composer_view::RunStyle;
@@ -33,11 +35,6 @@ const RETIRED_SCENE_KEYS: &[&str] = &[
     "particle_brightness_ramp", "particle_size_ramp", "particle_saturation_ramp",
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Stamp { dev: u64, ino: u64, len: u64, mtime: i64, mtime_ns: i64, ctime: i64, ctime_ns: i64 }
-impl Stamp {
-    fn of(m: &fs::Metadata) -> Self { Self { dev: m.dev(), ino: m.ino(), len: m.len(), mtime: m.mtime(), mtime_ns: m.mtime_nsec(), ctime: m.ctime(), ctime_ns: m.ctime_nsec() } }
-}
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Source { bytes: Vec<u8>, stamp: Stamp }
 
@@ -153,9 +150,7 @@ impl Store {
     }
     pub fn finish(&mut self) -> Result<(), String> { Ok(()) }
     fn close(&mut self, file: File, owner: &'static str) -> Result<(), String> {
-        let fd = file.into_raw_fd();
-        // Linux releases the descriptor even when close reports an I/O error.
-        if unsafe { libc::close(fd) } == 0 { Ok(()) } else { Err(format!("{owner} close: {}", io::Error::last_os_error())) }
+        storage::close(file).map_err(|e| format!("{owner} close: {e}"))
     }
     /// Explicit retry adopts a repaired source; a failed retry leaves the source intact.
     pub fn reload(&mut self) -> Result<(), String> {
@@ -165,14 +160,13 @@ impl Store {
         Ok(())
     }
     fn read_source(&mut self, path: &Path) -> Result<Option<Source>, String> {
-        let mut f = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path) { Ok(f) => f, Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(e.to_string()) };
+        let mut f = match storage::open(path) { Ok(f) => f, Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(e.to_string()) };
         let result = (|| -> Result<Source,String> {
-            let metadata=f.metadata().map_err(|e|e.to_string())?;
-            if !metadata.is_file() { return Err("preferences source is not a regular file".into()); }
-            let before = Stamp::of(&metadata);
+            let before = Stamp::file(&f).map_err(|e| e.to_string())?;
+            if !before.regular { return Err("preferences source is not a regular file".into()); }
             let mut bytes = Vec::new(); f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            let after = Stamp::of(&f.metadata().map_err(|e| e.to_string())?);
-            let path_stamp = Stamp::of(&fs::metadata(path).map_err(|e| e.to_string())?);
+            let after = Stamp::file(&f).map_err(|e| e.to_string())?;
+            let path_stamp = Stamp::source(path).map_err(|e| e.to_string())?;
             if before != after || after != path_stamp || bytes.len() as u64 != after.len { return Err("preferences changed during read".into()); }
             Ok(Source { bytes, stamp: after })
         })();
@@ -303,22 +297,22 @@ impl Store {
         let name = path.file_name().ok_or("invalid preferences filename")?.to_string_lossy();
         let lock_path = parent.join(format!(".{name}.lock"));
         let temp_path = parent.join(format!(".{name}.{}.tmp", std::process::id()));
-        let lock = OpenOptions::new().write(true).create_new(true).open(&lock_path).map_err(|e| format!("preferences lock: {e}"))?;
-        let lock_stamp = match lock.metadata() {
-            Ok(m) => Stamp::of(&m),
+        let lock = storage::create_new(&lock_path).map_err(|e| format!("preferences lock: {e}"))?;
+        let lock_stamp = match Stamp::file(&lock) {
+            Ok(stamp) => stamp,
             Err(e) => { self.close(lock, "transaction lock")?; return Err(e.to_string()); }
         };
         let result = self.publish(&path, &temp_path, &bytes);
         let lock_close = self.close(lock, "transaction lock");
-        if fs::symlink_metadata(&lock_path).ok().map(|m| Stamp::of(&m)) == Some(lock_stamp) { let _ = fs::remove_file(&lock_path); }
+        if Stamp::named(&lock_path).ok() == Some(lock_stamp) { let _ = fs::remove_file(&lock_path); }
         result.and(lock_close)?;
         self.document = doc;
         Ok(())
     }
     fn publish(&mut self, path: &Path, temp: &Path, bytes: &[u8]) -> Result<(), String> {
         if self.read_source(path)? != self.source { return Err("preferences source changed; save refused".into()); }
-        let mut file = OpenOptions::new().write(true).create_new(true).open(temp).map_err(|e| format!("preferences temporary file: {e}"))?;
-        let temp_identity = file.metadata().map(|m| (m.dev(),m.ino())).map_err(|e| e.to_string());
+        let mut file = storage::create_new(temp).map_err(|e| format!("preferences temporary file: {e}"))?;
+        let temp_identity = Stamp::file(&file).map(|m| m.id).map_err(|e| e.to_string());
         let written = file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|e| e.to_string());
         let closed = self.close(file, "temporary write");
         let identity = temp_identity?;
@@ -326,21 +320,21 @@ impl Store {
             closed?;
             written?;
             if self.read_source(path)? != self.source { return Err("preferences source changed; save refused".into()); }
-            let m = fs::symlink_metadata(temp).map_err(|e| e.to_string())?;
-            if (m.dev(),m.ino()) != identity { return Err("temporary file changed".into()); }
+            let m = Stamp::named(temp).map_err(|e| e.to_string())?;
+            if m.id != identity { return Err("temporary file changed".into()); }
             // Existing sources are serialized with cooperating writers; initial creation
             // uses an atomic no-replace link even against an uncooperative creator.
             if self.source.is_none() {
                 publish_new(temp, path)?;
-                let m = fs::symlink_metadata(temp).map_err(|e| e.to_string())?;
-                if (m.dev(),m.ino()) != identity { return Err("temporary file changed after publish".into()); }
+                let m = Stamp::named(temp).map_err(|e| e.to_string())?;
+                if m.id != identity { return Err("temporary file changed after publish".into()); }
                 fs::remove_file(temp).map_err(|e| e.to_string())?;
             } else { fs::rename(temp, path).map_err(|e| e.to_string())?; }
             let source = self.read_source(path)?.ok_or("published preferences missing")?;
             if source.bytes != bytes { return Err("published preferences changed".into()); }
             self.source = Some(source); Ok(())
         })();
-        if fs::symlink_metadata(temp).ok().map(|m| (m.dev(),m.ino())) == Some(identity) { let _ = fs::remove_file(temp); }
+        if Stamp::named(temp).ok().map(|m| m.id) == Some(identity) { let _ = fs::remove_file(temp); }
         result
     }
 }

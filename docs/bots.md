@@ -4,6 +4,8 @@ Oneiron 交互工作区的「智能体」管理长期对话。每个智能体拥
 
 ## 运行条件
 
+Windows 和 macOS 使用[目标架构运行包](../scripts/desktop-runtime/README.md)。心智模式需要 PostgreSQL 和 pgvector。普通模式另需 dev4 和相应扩展；装配脚本从原 `service/` 生成 `desktop/`，处理专用管道及平台差异。以下布局和本机安装命令为 Linux 示例。
+
 沿用[开发环境](development.md)，Node 依赖增加 `pg`，类型检查使用 `@types/pg`。PostgreSQL、pgvector 和 Hindsight 的运行包单独准备。开发和本机安装优先使用 `PION_BOT_RUNTIME_ROOT` 指定的**包含 `runtime-assets` 的绝对目录**。未设置时依次查找当前工作树和其中的 `.pion-worktrees/Pion-feature-bot`，以 PostgreSQL 的 `bin/initdb` 定位。目录结构：
 
 ```text
@@ -72,7 +74,7 @@ PION_BOT_RUNTIME_ROOT="$PWD/.pion-worktrees/Pion-feature-bot" ~/.local/bin/pion
 
 ## 数据目录
 
-默认目录为 `<Oneiron 用户数据目录>/bots/<名称>/`。自选位置时，整套数据放在 `<所选目录>/<名称>/`，当前用户数据目录下的 `bots/<智能体 ID>.location.json` 记录实际路径。列表根据默认目录与这些登记逐个读取本版的 `bot.json`，其中记录智能体 ID、组织 ID、名称、模式和状态。旧版 Bot 目录留在原处，跳过加载与迁移；新建同名智能体时另用带数字后缀的目录。
+默认目录为 `<Oneiron 用户数据目录>/bots/<名称>/`。自选位置时，整套数据放在 `<所选目录>/<名称>/`，当前用户数据目录下的 `bots/<智能体 ID>.location.json` 记录实际路径。从 `pion` 迁移配置后，首次打开智能体会沿用当前目录中的永久会话副本，校对原会话 ID，更新副本的工作目录和数据库路径。会话正文与旧目录保持原样。列表根据默认目录与这些登记逐个读取本版的 `bot.json`，其中记录智能体 ID、组织 ID、名称、模式和状态。旧版 Bot 目录留在原处，跳过加载与迁移；新建同名智能体时另用带数字后缀的目录。
 
 首次进入对话时，宿主写入 SDK 空会话头并登记 SID 和路径。再次打开沿该路径续聊，历史和预览直接使用 SDK 保存的消息。
 

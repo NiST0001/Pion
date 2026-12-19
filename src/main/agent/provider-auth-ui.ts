@@ -14,6 +14,28 @@ import type { PendingRequestStore } from './pending-requests'
 import type { ProviderAuthOperation } from './types'
 import { safeExternalUrl } from './utils'
 
+export type LoginStage = 'preparing' | 'invoked' | 'authenticated'
+
+/** Native login errors after invocation omit raw provider diagnostics. */
+export function describeLoginFailure(
+  error: unknown,
+  { native, stage, aborted }: { native: boolean; stage: LoginStage; aborted: boolean }
+): { message: string; cancelled: boolean } {
+  const detail = error instanceof Error ? error.message : String(error)
+  const cancelled = stage !== 'authenticated' && (aborted || detail.includes('取消'))
+  let message = detail
+  if (stage === 'authenticated') {
+    message = native ? '认证已保存，但后续刷新失败。' : `认证已保存，但后续刷新失败：${detail}`
+  } else if (native && stage === 'invoked') {
+    message = cancelled ? '提供商认证已取消；凭据状态请显式刷新确认。' : '提供商认证失败。'
+  } else if (cancelled && stage === 'preparing') {
+    message = '提供商认证已取消，未启动登录。'
+  } else if (cancelled && !detail.includes('取消')) {
+    message = '提供商认证已取消；凭据可能已保存，请刷新提供商状态确认。'
+  }
+  return { message, cancelled }
+}
+
 interface ProviderAuthUiOptions {
   pendingRequests: PendingRequestStore
   getCwd: () => string | undefined

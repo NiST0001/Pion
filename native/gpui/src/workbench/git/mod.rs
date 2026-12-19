@@ -231,10 +231,7 @@ impl GitPanel {
         if old == &scope {
             return;
         }
-        if old.target != scope.target
-            || old.epoch != scope.epoch
-            || old.selection != scope.selection
-        {
+        if !old.same_selection(&scope) {
             self.clear_review();
             self.review.reset_scope();
             self.clear_history();

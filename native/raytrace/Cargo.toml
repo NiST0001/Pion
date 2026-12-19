@@ -10,6 +10,11 @@ description = "Oneiron GPU shader ray-tracing renderer for GPUI"
 pion-ui = { path = "../ui" }
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 pollster = "=0.4.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "metal", "wgsl", "parking_lot"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "vulkan", "wgsl", "parking_lot"] }
 
 [dev-dependencies]

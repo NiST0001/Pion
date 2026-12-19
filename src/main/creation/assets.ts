@@ -5,7 +5,7 @@ import { basename, dirname, extname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Asset, Clip, CreationEntity, CreationProject, Director, EntityRef, EntityType, GenerationJob, OpenProject, Sequence, Track } from '../../shared/creation'
 import { assetMentions, mentions } from './entities'
-import { assetDestination, assetDirectories, linkAsset, placeAsset, primary, transferFolders } from './folders'
+import { assetDestination, assetDirectories, diskKey, diskName, linkAsset, placeAsset, primary, transferFolders } from './folders'
 import { sources, subject } from './lanes'
 import { trackMarks } from './timeline'
 
@@ -165,7 +165,7 @@ async function stageMedia(open: OpenProject, paths: string[], previous?: Asset, 
 
 export async function importRendered(open: OpenProject, file: string, folderId: string, title: string) {
   const [asset] = await stageMedia(open, [file], undefined, assetDestination(open.project, folderId),
-    undefined, undefined, title.replace(/[/\\]/g, '_'))
+    undefined, undefined, diskName(title.replace(/[/\\]/g, '_')))
   open.project.assets.push(asset)
   return asset
 }
@@ -322,10 +322,11 @@ function updatePaths(project: CreationProject, changes: Map<string, string>) {
 }
 
 export function availableName(name: string, used: Set<string>) {
+  name = diskName(name)
   const ext = extname(name), stem = basename(name, ext)
   let next = name
-  for (let i = 2; used.has(next); i++) next = `${stem} (${i})${ext}`
-  used.add(next)
+  for (let i = 2; used.has(diskKey(next)); i++) next = `${stem} (${i})${ext}`
+  used.add(diskKey(next))
   return next
 }
 
@@ -358,8 +359,8 @@ export async function syncAssetTree(current: OpenProject, project: CreationProje
       let used = names.get(dir)
       if (!used) {
         await createDirectories(root, [dir])
-        used = new Set(await readdir(join(root, dir)))
-        for (const to of pending) if (dirname(to) === dir) used.add(basename(to))
+        used = new Set((await readdir(join(root, dir))).map(diskKey))
+        for (const to of pending) if (dirname(to) === dir) used.add(diskKey(basename(to)))
         names.set(dir, used)
       }
       const to = dir + '/' + availableName(basename(asset.path), used)

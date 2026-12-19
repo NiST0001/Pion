@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { createNativeConversationService } from '../../../../src/host/native/conversation/conversation'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
+import type { BridgeRuntime } from '../../../../src/main/agent/agent-bridge/runtime'
 import { newBackendCapabilityState } from '../../../../src/main/agent/capability-state'
 import { LiveSessionProjection } from '../../../../src/main/agent/live-session-state'
 import type { BackendRecord } from '../../../../src/main/agent/types'
@@ -51,12 +52,12 @@ async function fixture() {
   Object.assign(capability, { state: 'applied', appliedRevision: 0, planCommandPath: plan })
   const backend: BackendRecord = { key: 'draft', cwd, liveState, capability, client: client as unknown as BackendRecord['client'],
     phase: 'running', pendingRunIds: [], busy: false, compacting: false, startPromise: Promise.resolve() }
-  const bridge = new AgentBridge(runs)
+  const bridge = new AgentBridge(runs) as BridgeRuntime
   const stop = vi.fn(async () => { await capability.applyPromise?.catch(() => {}) })
   Object.assign(bridge, { newSessionKey: () => backend.key, getProjectTrust: () => ({ decision: 'trusted' }),
     win: { webContents: { mainFrame: {}, send: vi.fn() } }, listSessions: async () => [], stopHistoryWriter: stop,
     pushSessionInfo: vi.fn(), pushRunningSessionPaths: vi.fn(), refreshSidebarSessions: vi.fn(), setActiveBackendStatus: vi.fn() })
-  bridge['backendPool'].add(backend)
+  bridge.backendPool.add(backend)
   bridge.configureCapabilitySettings(store)
   const preparedTarget = vi.fn(), attachmentsAccepted = vi.fn(), consumeReferences = vi.fn()
   const images: ImageContent[] = [{ type: 'image', mimeType: 'image/png', data: 'eA==' }]
@@ -78,7 +79,7 @@ async function fixture() {
   })
   await conversation.requestParsed('conversation.select', { target: intent })
   expect(await conversation.requestParsed('conversation.start', { target: intent, mode: 'plan' })).toMatchObject({ phase: 'accepted' })
-  bridge['yoloSessions'].add(backend.key)
+  bridge.yoloSessions.add(backend.key)
   conversation.setBackendYoloApproval(liveState.backendId, true)
   const send = (kind: 'send' | 'queue') => conversation.requestParsed('conversation.send', {
     target: intent, mode: 'plan', kind, message: 'draft', ...media })

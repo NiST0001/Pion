@@ -1,0 +1,51 @@
+# Oneiron 本地装配（Windows / macOS）
+
+## 通过工作流一次构建三个目标
+
+在 GitHub Actions 手动运行 [Desktop installers](../../.github/workflows/desktop-installers.yml)，勾选 `authorize_ci_dependencies`。选择已包含本次源码的分支。每个目标分别构建、装配并通过 `--probe-only` 检查诊断管道，产物从该次运行的 Artifacts 下载：
+
+| 目标 | Artifact | 内容 |
+| --- | --- | --- |
+| Windows x64 | `Oneiron-unsigned-x86_64-pc-windows-msvc` | Inno Setup EXE |
+| macOS Apple Silicon | `Oneiron-unsigned-aarch64-apple-darwin` | 含 `.app` 的 DMG |
+| macOS Intel | `Oneiron-unsigned-x86_64-apple-darwin` | 含 `.app` 的 DMG |
+
+智能体资源按目标指定同仓库已有的 `windows_runtime_run_id`、`macos_arm64_runtime_run_id`、`macos_x64_runtime_run_id`。对应 artifact 名分别为 `oneiron-runtime-win32-x64`、`oneiron-runtime-darwin-arm64`、`oneiron-runtime-darwin-x64`。其 `runtime.tar` 根目录放 `postgres/` 和可选的 `hindsight-facts-v1-dev4/` 原件，保留符号链接及可执行权限。留空时省去对应目标的智能体资源。该工作流仅构建未签名介质，诊断探针跳过 GPU 与业务。
+
+## 本机装配
+
+在目标系统的仓库根目录操作。先备好 Node ≥ 22.19、锁文件对应的项目依赖（含开发依赖、已打补丁的 Pi SDK、目标架构的 `node-pty` 预编译文件）及 Rust 离线缓存。`npm run build` 生成同一版 GPUI release 和 `out/main/` 六个 Node 入口；基础版改用 `npm run build -- --without-creation`。
+
+另建 `runtime/metadata/`，在 `runtime/node/` 放目标架构的 Node 原件和 `LICENSE`。用同架构宿主生成元数据（此步会执行指定 Node，只读取版本、平台、架构、ABI 和文件摘要）：
+
+```powershell
+# Windows PowerShell，ARM64 时将 x64 换为 arm64
+node scripts/native-node-pty-cli.mjs --probe --platform win32 --arch x64 --node (Resolve-Path runtime/node/node.exe).Path | Out-File runtime/metadata/node-probe.json -Encoding utf8
+```
+
+```sh
+# macOS，Intel 时将 arm64 换为 x64；使用单架构 Mach-O
+node scripts/native-node-pty-cli.mjs --probe --platform darwin --arch arm64 --node "$PWD/runtime/node/bin/node" > runtime/metadata/node-probe.json
+```
+
+默认从 `lily.png` 生成多尺寸图标，可用 `runtime/Oneiron.ico` 或 `runtime/Oneiron.icns` 覆盖；[智能体运行包](../desktop-runtime/README.md)放在 `runtime/runtime-assets/stage2/` 下的 `postgres/` 和 `hindsight-facts-v1-dev4/`，使用对应平台和架构。
+
+```sh
+node scripts/desktop-package/package.mjs --runtime runtime --output oneiron-stage
+```
+
+输出目录须为新路径。默认读取 `native/gpui/target/release/pion-native-dev[.exe]`，沿用环境或 `native/gpui/dev-runtime.local.json` 的 `CARGO_TARGET_DIR` 和环境变量 `CARGO_BUILD_TARGET`；自定义布局按构建日志传 `--binary`，`--main` 和 `--modules` 可分别指定 `out/main` 和 `node_modules`。装配只复制已备文件，保留本次入口引用的共享块，跳过旧块。
+
+- Windows / Vulkan：生成命令行入口 `pion/pion.cmd` 和 `Oneiron.iss`，开始菜单通过 WScript/JScript 隐藏控制台。同一命令追加 `--installer` 调用 PATH 中的 Inno Setup 6.3+ `ISCC.exe`，生成当前用户安装包，默认安装到 `%LOCALAPPDATA%\Programs\pion`。
+- macOS / Metal：生成 `image/Oneiron.app`。追加 `--installer` 使用系统 `hdiutil` 生成带 `/Applications` 链接的 DMG。
+
+两种命令均只作本地装配。目标机启动、GPU、PTY、许可和正式发行需另行验收。
+
+## 发布前交接
+
+默认装配结果为 `release: blocked`。[签名和公证脚本](../desktop-sign/README.md)默认只输出计划。签名版先生成目录，省去 `--installer`，按目标架构核对 Node、PTY、GPUI、智能体运行包和依赖许可。`native/licenses/` 内含目标平台 GPUI 的 NOTICE 和 Apache 原文、实际装入的 Node 包声明 `target-node.json`。安装工作流另按目标记录 Cargo 普通依赖的许可声明 `target-rust.txt`。按实际装配清单补齐第三方声明，再分别授权签名、公证与发布。
+
+- Windows：在签名机核对已有第三方签名，对自有 EXE、DLL 使用 Authenticode 和可信时间戳，先验内层再由 `ISCC.exe Oneiron.iss` 构建安装包。给安装包签名后用 `signtool verify /pa /all /v` 核验，并在干净用户下检查安装、升级和卸载。
+- macOS：核对启动器、Node JIT、原生模块和内嵌工具的 Hardened Runtime 权限。用 Developer ID Application 按从内到外的顺序签名，核验应用包后生成并签名 DMG。在获准上传后使用 `xcrun notarytool submit` 和钥匙串配置文件提交，接受后用 `xcrun stapler staple`、`validate` 验证票据。离线检查 Gatekeeper 和首次启动。
+
+证书、钥匙串和公证凭据留在签名机；手动 CI 仅运行无窗口检查。

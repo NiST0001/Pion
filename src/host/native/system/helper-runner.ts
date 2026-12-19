@@ -1,6 +1,22 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { posix, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import type { CommandChunk, CommandResult, CommandSpec } from '../../../main/command-runner'
+import { windowsSystemDirectory, type CommandChunk, type CommandResult, type CommandSpec } from '../../../main/command-runner'
+
+/** Resolve the desktop commands lexically; only an actual request starts a helper. */
+export function desktopHelperPaths(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env) {
+  if (platform === 'win32') {
+    const cwd = windowsSystemDirectory(env)
+    return { cwd, opener: win32.join(cwd, 'rundll32.exe'),
+      notifier: win32.join(cwd, 'WindowsPowerShell', 'v1.0', 'powershell.exe') }
+  }
+  if (platform === 'darwin') return { cwd: '/', opener: '/usr/bin/open', notifier: '/usr/bin/osascript' }
+  if (platform === 'linux') return { cwd: '/', opener: 'xdg-open', notifier: 'notify-send' }
+}
+
+export function isSystemHelperPath(platform: NodeJS.Platform, executable: string): boolean {
+  return (platform === 'win32' ? win32 : posix).isAbsolute(executable) && !executable.includes('\0')
+}
 
 /** Desktop helpers have no host deadline. Their original child owns completion. */
 export class NativeSystemHelperRunner {
@@ -11,7 +27,7 @@ export class NativeSystemHelperRunner {
     return new Promise((resolve, reject) => {
       let child: ChildProcess
       try {
-        child = spawn(spec.executable, spec.args, { cwd: spec.cwd,
+        child = spawn(spec.executable, spec.args, { cwd: spec.cwd, shell: false,
           env: spec.inheritEnv === false ? spec.env : { ...process.env, ...spec.env },
           stdio: ['ignore', spec.captureOutput === false ? 'ignore' : 'pipe', spec.captureOutput === false ? 'ignore' : 'pipe'], windowsHide: true })
       } catch (error) { reject(error); return }

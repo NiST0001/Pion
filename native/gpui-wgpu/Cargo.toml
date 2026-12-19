@@ -164,7 +164,17 @@ features = [
 default-features = false
 package = "wgpu"
 
-[target.'cfg(not(any(target_os = "linux", target_os = "freebsd")))'.dependencies.wgpu]
+[target.'cfg(target_os = "windows")'.dependencies.wgpu]
+version = "30.0.1"
+default-features = false
+features = ["std", "vulkan", "wgsl"]
+
+[target.'cfg(target_os = "macos")'.dependencies.wgpu]
+version = "30.0.1"
+default-features = false
+features = ["std", "metal", "wgsl"]
+
+[target.'cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "windows", target_os = "macos")))'.dependencies.wgpu]
 version = "30.0.1"
 default-features = true
 package = "wgpu"

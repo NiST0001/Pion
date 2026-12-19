@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
+import { win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { getSystemErrorName } from 'node:util'
 
@@ -74,6 +75,14 @@ function spawnNotExecuted(
     && child.spawnargs[0] === executable && child.spawnargs.slice(1).every((arg, index) => arg === args[index]))
 }
 
+/** Captured Windows environments are plain objects and lose case-insensitive lookups. */
+export function windowsSystemDirectory(env: NodeJS.ProcessEnv = process.env): string {
+  const keys = Object.keys(env)
+  const root = keys.find(key => key.toUpperCase() === 'SYSTEMROOT' && env[key])
+    ?? keys.find(key => key.toUpperCase() === 'WINDIR' && env[key])
+  return win32.join(root ? env[root]! : 'C:\\Windows', 'System32')
+}
+
 const TERMINATION_GRACE_MS = 2_000
 
 /** Cancellable argv-only process runner shared by verification and workflows. */
@@ -99,6 +108,7 @@ export class CommandRunner {
       child = spawn(spec.executable, spec.args, {
         cwd: spec.cwd,
         shell: false,
+        windowsHide: true,
         detached: process.platform !== 'win32',
         stdio: [spec.input === undefined ? 'ignore' : 'pipe', spec.captureOutput === false ? 'ignore' : 'pipe', spec.captureOutput === false ? 'ignore' : 'pipe'],
         env: {
@@ -236,9 +246,10 @@ export class CommandRunner {
   }
 
   private taskkill(pid: number, force = false): Promise<void> {
+    const executable = win32.join(windowsSystemDirectory(), 'taskkill.exe')
     const args = ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])]
     let killer: ChildProcess
-    try { killer = spawn('taskkill', args, { shell: false, stdio: 'ignore' }) }
+    try { killer = spawn(executable, args, { shell: false, windowsHide: true, stdio: 'ignore' }) }
     catch (error) {
       return Promise.reject(Object.assign(new Error(String(error)), { closeUnknown: !synchronousSpawnNotExecuted(error) }))
     }
@@ -250,7 +261,7 @@ export class CommandRunner {
       killer.once('exit', () => { exited = true })
       killer.on('error', (error: SpawnFailure) => { failure ??= error })
       killer.once('close', (code, signal) => {
-        if (!exited && !spawnNotExecuted(killer, failure, 'taskkill', args, code, signal, spawned, false)) {
+        if (!exited && !spawnNotExecuted(killer, failure, executable, args, code, signal, spawned, false)) {
           reject(Object.assign(new Error('taskkill 实际收尾尚未确认'), { closeUnknown: true }))
         } else if (failure || code !== 0) reject(failure ?? new Error(`taskkill exited with ${code}`))
         else resolve()

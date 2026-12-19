@@ -1,13 +1,26 @@
 //! Explicit inherited-pipe owner; default spawn remains strictly read-only.
-use std::{collections::BTreeMap,fs,io::{Read,Write},path::PathBuf,process::{Child,Command,Stdio},
-    sync::{Arc,Weak,atomic::{AtomicBool,AtomicUsize,Ordering},mpsc::{self,Receiver,SyncSender,TryRecvError}},
-    thread::{self,JoinHandle},time::Duration};
-use serde_json::{Value,json};
-use gpui_base::async_util::{self,Sender};
-use crate::clipboard_transfer::{self,Namespace,Staged};
+mod guardian;
 #[path = "text_transport.rs"]
 pub(crate) mod text_transport;
-use crate::agent_wire::{AgentMethod,AgentMode,FrameDecoder,Incoming,ReadMethod,Response,Session,validate_request};
+
+use crate::agent_wire::{AgentMethod, AgentMode, Incoming, ReadMethod, Response, Session, validate_request};
+use crate::clipboard_transfer;
+use gpui_base::async_util::{self, Sender};
+use serde_json::Value;
+use std::{
+    path::PathBuf,
+    process::{Child, Command},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+#[cfg(test)]
+use {serde_json::json, std::fs};
 
 #[derive(Clone)]
 pub struct ReadOnlyPaths {
@@ -66,25 +79,6 @@ enum CommandEntry {
     Owner(ReadCommand),
     History {params:Value,retired:Option<Arc<AtomicBool>>,reply:PrivateHistoryReply},
 }
-enum IoEvent {Frame(Vec<u8>),StdoutEnd(bool),StderrEnd(bool),WriterEnd(bool),Fault}
-#[derive(Clone,Copy)]
-enum WriteKind {Ordinary,Control,DrainHistory}
-struct WriteFrame {bytes:Vec<u8>,kind:WriteKind}
-impl WriteFrame {
-    fn allowed(&self,retiring:bool,failed:bool)->bool {
-        match self.kind {
-            WriteKind::Ordinary=>!retiring,
-            WriteKind::Control=>true,
-            WriteKind::DrainHistory=>!failed,
-        }
-    }
-}
-fn queue_frame(tx:&Option<mpsc::Sender<WriteFrame>>,bytes:Vec<u8>,kind:WriteKind)->bool {
-    tx.as_ref().is_some_and(|tx|tx.send(WriteFrame {bytes,kind}).is_ok())
-}
-fn queue_write(tx:&Option<mpsc::Sender<WriteFrame>>,bytes:Vec<u8>,control:bool)->bool {
-    queue_frame(tx,bytes,if control {WriteKind::Control} else {WriteKind::Ordinary})
-}
 
 // Payloads stay in their original bounded FIFO lanes. A single coalesced
 // notification lets either producer wake the guardian without posting a frame.
@@ -92,10 +86,6 @@ fn queue_write(tx:&Option<mpsc::Sender<WriteFrame>>,bytes:Vec<u8>,control:bool)-
 struct GuardianWake(SyncSender<()>);
 impl GuardianWake {
     fn signal(&self) {let _=self.0.try_send(());}
-    fn publish_io(&self,tx:&SyncSender<IoEvent>,event:IoEvent)->bool {
-        if tx.send(event).is_err() {return false;}
-        self.signal();true
-    }
 }
 struct CommandLane {
     tx:mpsc::Sender<CommandEntry>,wake:GuardianWake,closing:Arc<AtomicBool>,pending:Arc<AtomicUsize>,
@@ -265,7 +255,7 @@ impl ReadOnlyClient {
         let stop=commands.closing.clone();let wake=commands.wake.clone();
         // The guardian exists before Child::spawn; no child is handed to a failing thread spawn.
         let guardian=thread::Builder::new().name("pion-readonly-owner".into()).spawn(move || {
-            let result=own(paths,epoch,rx,tx,stop,mode,history_wake,wake,hints);
+            let result=guardian::own(paths,epoch,rx,tx,stop,mode,history_wake,wake,hints);
             let _=close_tx.send(result);
         }).map_err(|_|"guardian start failed")?;
         Ok(Self {commands,events,closed,guardian:Some(guardian),epoch,mode,close_result:None,close_delivered:false})
@@ -298,7 +288,7 @@ impl ReadOnlyClient {
         self.commands.enqueue(CommandEntry::Owner(ReadCommand {method,params,ticket,clipboard:None}))
     }
     pub(crate) fn import_clipboard_image(&self,target:Value,mime_type:&str,bytes:Vec<u8>,ticket:u64)->Result<(),&'static str> {
-        if !cfg!(target_os="linux") || self.mode!=AgentMode::Interactive || self.is_retiring() || ticket==0
+        if self.mode!=AgentMode::Interactive || self.is_retiring() || ticket==0
             || bytes.is_empty() || bytes.len()>clipboard_transfer::MAX_BYTES || !crate::agent_wire::conversation_target(&target,true) {
             return Err("clipboard image admission rejected");
         }
@@ -350,13 +340,18 @@ impl Drop for ReadOnlyClient {
         // The GUI must await wait_closed before treating business shutdown as complete.
     }
 }
+
 // Match main's normal environment inheritance; only the captured SDK root is overridden.
 // Read-only hosts retain their minimal isolated environment.
 fn configure_environment(command:&mut Command,paths:&ReadOnlyPaths,mode:AgentMode,
     inherited:impl IntoIterator<Item=(std::ffi::OsString,std::ffi::OsString)>) {
     command.env_clear();
     if mode==AgentMode::Interactive {command.envs(inherited);}
-    else {command.env("HOME",&paths.user_data);}
+    else {
+        command.env("HOME",&paths.user_data);
+        #[cfg(windows)]
+        command.env("USERPROFILE",&paths.user_data);
+    }
     command.env("PI_CODING_AGENT_DIR",&paths.sdk_agent_dir);
 }
 fn configure_command(command:&mut Command,paths:&ReadOnlyPaths,mode:AgentMode) {
@@ -376,615 +371,12 @@ fn configure_command(command:&mut Command,paths:&ReadOnlyPaths,mode:AgentMode) {
         }
     }
 }
-// Only the guardian blocks here, never the UI. Keep the bounded queue and
-// propagate pressure to the pipe reader instead of retiring on an ordinary burst.
-fn publish(tx:&SyncSender<ClientEvent>,event:ClientEvent)->bool {tx.send(event).is_ok()}
-fn publish_reply(tx:&SyncSender<ClientEvent>,method:AgentMethod,event:ClientEvent,
-    history_wake:Option<&HistoryWakeSender>,closing:&AtomicBool)->bool {
-    if !publish(tx,event) {return false;}
-    // Hints never carry a receipt or affect backpressure, pending or close.
-    if matches!(method,AgentMethod::HistoryPage | AgentMethod::ProjectCatalog) && !closing.load(Ordering::SeqCst)
-        && let Some(wake)=history_wake {wake.signal();}
-    true
-}
+
 fn failure(epoch:u64,pid:Option<u32>,code:&'static str)->CloseFailure {CloseFailure {epoch,pid,code,completed:false,_child:None}}
-fn before_spawn_failure(epoch:u64,code:&'static str)->CloseFailure {
-    CloseFailure {completed:true,..failure(epoch,None,code)}
-}
-#[allow(clippy::too_many_arguments)]
-fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<CommandEntry>,events:SyncSender<ClientEvent>,closing:Arc<AtomicBool>,mode:AgentMode,
-    history_wake:Option<Arc<HistoryWakeSender>>,wake:GuardianWake,hints:Receiver<()>)
-    ->Result<CloseReceipt,CloseFailure> {
-    // Before Child::spawn there is no process/stdio receipt to issue; preserve
-    // the original pid=None startup failures, including an already-retired start.
-    for path in [&paths.node,&paths.entry,&paths.runtime_entry] {
-        if closing.load(Ordering::SeqCst){return Err(before_spawn_failure(epoch,"start retired"));}
-        if !fs::metadata(path).is_ok_and(|m|m.is_file()){return Err(before_spawn_failure(epoch,"explicit regular executable/entry required"));}
-    }
-    if closing.load(Ordering::SeqCst){return Err(before_spawn_failure(epoch,"start retired"));}
-    let mut command=Command::new(&paths.node);
-    configure_environment(&mut command,&paths,mode,std::env::vars_os());
-    configure_command(&mut command,&paths,mode);
-    let clipboard=if cfg!(target_os="linux") && mode==AgentMode::Interactive {
-        clipboard_transfer::nonce().ok().map(|window| {
-            command.arg("--clipboard-window").arg(&window);
-            (paths.user_data,window)
-        })
-    } else {None};
-    let mut child=command
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        .map_err(|_|before_spawn_failure(epoch,"node spawn failed"))?;
-    let pid=child.id();
-    let panic_closing=closing.clone();
-    let failed=Arc::new(AtomicBool::new(false));
-    // Keep each actual I/O worker outside the unwind scope so recovery can join it.
-    let mut workers = Vec::new();
-    let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    let started=publish(&events,ClientEvent::Started {epoch,pid});
-    let mut stdin=child.stdin.take().expect("piped stdin");
-    let mut stdout=child.stdout.take().expect("piped stdout");
-    let mut stderr=child.stderr.take().expect("piped stderr");
-    let (io_tx,io_rx)=mpsc::sync_channel(8);
-    let (writer_tx,writer_rx)=mpsc::channel::<WriteFrame>();
-    let write_failed=failed.clone();
-    let write_events=io_tx.clone();let write_closing=closing.clone();let write_wake=wake.clone();
-    workers.push(thread::spawn(move || {
-        let mut clean=true;
-        for frame in writer_rx {
-            if !frame.allowed(write_closing.load(Ordering::SeqCst),write_failed.load(Ordering::SeqCst)) {continue;}
-            if stdin.write_all(&frame.bytes).and_then(|_|stdin.flush()).is_err(){clean=false;break;}
-        }
-        drop(stdin);
-        write_wake.publish_io(&write_events,IoEvent::WriterEnd(clean));
-    }));
-    let stdout_events=io_tx.clone();let stdout_wake=wake.clone();
-    workers.push(thread::spawn(move || {
-        let mut decoder=FrameDecoder::default(); let mut parsing=true; let mut buf=[0u8;4096];
-        let eof=loop {
-            match stdout.read(&mut buf) {
-                Ok(0)=>break true,
-                Ok(n) if parsing=>match decoder.push(&buf[..n]) {
-                    Ok(frames)=>for frame in frames {if !stdout_wake.publish_io(&stdout_events,IoEvent::Frame(frame)){return;}},
-                    Err(_)=>{parsing=false;stdout_wake.publish_io(&stdout_events,IoEvent::Fault);},
-                },
-                Ok(_)=>{},
-                Err(error) if error.kind()==std::io::ErrorKind::Interrupted=>{},
-                Err(_)=>break false,
-            }
-        };
-        let clean=eof && parsing && decoder.finish().is_ok();
-        drop(stdout);stdout_wake.publish_io(&stdout_events,IoEvent::StdoutEnd(clean));
-    }));
-    let stderr_events=io_tx.clone();
-    workers.push(thread::spawn(move || {
-        // Drain, never publish raw sidecar stderr, paths, payloads or credentials.
-        let mut buf=[0u8;4096]; let eof=loop {
-            match stderr.read(&mut buf) {Ok(0)=>break true,Ok(_)=>{},
-                Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>{},Err(_)=>break false}
-        };
-        drop(stderr);wake.publish_io(&stderr_events,IoEvent::StderrEnd(eof));
-    }));
-    drop(io_tx);
-    supervise(&mut child,epoch,pid,commands,events,closing,failed.clone(),io_rx,hints,Some(writer_tx),&mut workers,!started,mode,clipboard,history_wake.as_deref())
-    }));
-    match outcome {
-        Ok(result)=>result,
-        Err(_)=>{
-            failed.store(true,Ordering::SeqCst);
-            panic_closing.store(true,Ordering::SeqCst);
-            drop(child.stdin.take());drop(child.stdout.take());drop(child.stderr.take());
-            let reaped = child.wait().is_ok();
-            for worker in workers.drain(..) { let _ = worker.join(); }
-            let mut error = failure(epoch,Some(pid),if reaped {"guardian panicked; child and I/O ended"} else {"guardian panicked; child wait failed"});
-            error.completed = reaped;
-            if !reaped { error._child = Some(Box::new(child)); }
-            Err(error)
-        }
-    }
-}
-#[allow(clippy::too_many_arguments)]
-fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<CommandEntry>,events:SyncSender<ClientEvent>,closing:Arc<AtomicBool>,
-    failed:Arc<AtomicBool>,io:Receiver<IoEvent>,hints:Receiver<()>,mut writer_tx:Option<mpsc::Sender<WriteFrame>>,
-    workers:&mut Vec<JoinHandle<()>>,mut bad:bool,mode:AgentMode,
-    clipboard:Option<(PathBuf,String)>,history_wake:Option<&HistoryWakeSender>)
-    ->Result<CloseReceipt,CloseFailure> {
-    let reply=|method,event|publish_reply(&events,method,event,history_wake,&closing);
-    let mut wire=match mode {
-        AgentMode::ReadOnly=>Session::new_read_only(epoch),
-        AgentMode::Interactive=>Session::new_interactive(epoch),
-    }.expect("validated epoch");
-    // Startup control must finish even if retirement raced with Child::spawn.
-    if !queue_write(&writer_tx,wire.hello().expect("static hello"),true){bad=true;}
-    let (mut ready,mut stop_sent,mut stopped)=(false,false,false);
-    let (mut stdout_end,mut stderr_end,mut writer_end)=(None,None,None);
-    let mut exit=None;
-    let mut namespace:Option<Namespace>=None;
-    let mut staged:Option<(u64,Staged)>=None;
-    let mut sequence=0u64;
-    let mut display_sequence=0u64;
-    let mut text_transfers=text_transport::Transport::default();
-    let mut history_pending=BTreeMap::new();
-    loop {
-        if bad {failed.store(true,Ordering::SeqCst);closing.store(true,Ordering::SeqCst);wire.retire();writer_tx.take();}
-        // The peer suppresses ordinary replies once it receives shutdown. First
-        // drain every committed private page, even if its awaiting task is gone.
-        // Startup still requires strict hello/accept/mode-specific Ready. No
-        // timeout or kill supplies a receipt for an unresponsive peer.
-        if closing.load(Ordering::SeqCst) && ready && !bad && !stop_sent && history_pending.is_empty() {
-            stop_sent=true;
-            if let Ok(frame)=wire.shutdown() {
-                if !queue_write(&writer_tx,frame,true){bad=true;}
-            }else{bad=true;}
-        }
-        for _ in 0..32 {
-            let command=match commands.try_recv() {
-                Ok(CommandEntry::Owner(command))=>command,
-                Ok(CommandEntry::History {params,retired,reply})=>{
-                    if !ready || bad || closing.load(Ordering::SeqCst) {
-                        reply.settle(Err("history request rejected"));continue;
-                    }
-                    if let Some((id,frame,reply))=reply.admit(&mut wire,params,retired.as_deref()) {
-                        history_pending.insert(id,reply);
-                        // This page owns its wire slot. Keep it in writer FIFO
-                        // across display retirement and graceful close.
-                        if !queue_frame(&writer_tx,frame,WriteKind::DrainHistory) {bad=true;}
-                    }
-                    continue;
-                },
-                Err(TryRecvError::Empty)=>break,
-                Err(TryRecvError::Disconnected)=>{closing.store(true,Ordering::SeqCst);break;},
-            };
-            let ack=command.method==AgentMethod::ClipboardAck && mode==AgentMode::Interactive && !stopped;
-            if !ready || (closing.load(Ordering::SeqCst) && !ack) || bad {
-                if !reply(command.method,ClientEvent::Rejected {ticket:command.ticket}){bad=true;} continue;
-            }
-            let params=if let Some((mime,bytes))=command.clipboard {
-                let prepared=(|| {
-                    if staged.is_some() || sequence>=crate::agent_wire::SAFE_INTEGER {return Err("clipboard transfer unavailable");}
-                    let (root,window)=clipboard.as_ref().ok_or("clipboard transfer unavailable")?;
-                    if namespace.is_none() {namespace=Some(Namespace::create(root,window)?);}
-                    sequence+=1;
-                    namespace.as_ref().expect("created namespace").stage(sequence,mime,&bytes)
-                })();
-                match prepared {
-                    Ok((file,transfer))=>{staged=Some((command.ticket,file));json!({"target":command.params,"transfer":transfer})},
-                    Err(code)=>{
-                        if clipboard_transfer::close_unknown(code) {bad=true;break;}
-                        if !publish(&events,ClientEvent::Rejected {ticket:command.ticket}){bad=true;}
-                        continue;
-                    },
-                }
-            }else{command.params};
-            match text_transfers.request(&mut wire,command.method,params,command.ticket) {
-                Ok((_,frame))=>if !queue_write(&writer_tx,frame,ack){
-                    // The write queue refused admission: no writer can have this frame.
-                    if command.method==AgentMethod::AttachmentsImportClipboard {
-                        let (_,file)=staged.take().expect("staged transfer");
-                        let _=namespace.as_ref().expect("created namespace").remove(&file);
-                    }
-                    bad=true;
-                },
-                Err(_)=>{
-                    if command.method==AgentMethod::AttachmentsImportClipboard {
-                        let (_,file)=staged.take().expect("staged transfer");
-                        if namespace.as_ref().expect("created namespace").remove(&file).is_err(){bad=true;break;}
-                    }
-                    if !reply(command.method,ClientEvent::Rejected {ticket:command.ticket}){bad=true;}
-                },
-            }
-        }
-        let io_event=io.try_recv();
-        let idle=io_event.is_err();
-        match io_event {
-            Ok(IoEvent::Frame(bytes)) if !bad=>match wire.receive(&bytes) {
-                Ok(Incoming::Hello)=>{},
-                Ok(Incoming::Selected)=>match wire.accept() {
-                    Ok(frame)=>if !queue_write(&writer_tx,frame,true){bad=true;},Err(_)=>bad=true,
-                },
-                Ok(Incoming::Ready)=>{
-                    ready=true;
-                    if !closing.load(Ordering::SeqCst) && !publish(&events,ClientEvent::Ready {epoch}){bad=true;}
-                },
-                Ok(Incoming::Stopped)=>{stopped=true;writer_tx.take();},
-                Ok(Incoming::ResponseChunk | Incoming::EventChunk)=>{},
-                Ok(Incoming::Response(response))=>{
-                    if let Some(reply)=history_pending.remove(&response.id) {
-                        if response.connection_epoch!=epoch || response.method!=reply.method
-                            || response.ticket!=HISTORY_WIRE_TICKET {reply.settle(Err("history response identity mismatch"));continue;}
-                        reply.settle(Ok(HistoryReadResponse {connection_epoch:response.connection_epoch,
-                            id:response.id,result:response.result}));
-                        continue;
-                    }
-                    let mut response=if closing.load(Ordering::SeqCst) {text_transfers.retire_response(response)} else {
-                        match text_transfers.receive(&mut wire,response) {
-                            text_transport::Action::Frame(frame)=>{if !queue_write(&writer_tx,frame,false){bad=true;}continue;},
-                            text_transport::Action::Response(response)=>response,
-                        }
-                    };
-                    if response.method==AgentMethod::AttachmentsImportClipboard {
-                        if staged.as_ref().is_some_and(|(ticket,_)| *ticket==response.ticket) {
-                            let (_,file)=staged.take().expect("matched transfer");
-                            if namespace.as_ref().expect("created namespace").remove(&file).is_err(){bad=true;continue;}
-                        } else {response.result=Err("clipboard response identity mismatch".into());}
-                    }
-                    if !reply(response.method,ClientEvent::Response(response)){bad=true;}
-                },
-                Ok(event@Incoming::Event {sequence,..})=>{
-                    if sequence > display_sequence.saturating_add(1) {
-                        let hint=Incoming::Event {connection_epoch:epoch,sequence,channel:"pion:display-invalidated".into(),
-                            value:serde_json::json!({"domains":127})};
-                        if !publish(&events,ClientEvent::Domain(hint)){bad=true;}
-                    }
-                    display_sequence=sequence;
-                    if !publish(&events,ClientEvent::Domain(event)){bad=true;}
-                },
-                Err("stale response" | "stale event" | "unknown response" | "unknown message" | "unknown channel") if wire.accepting_messages()=>{},
-                Err(_) if wire.accepting_messages()=>{
-                    let hint=Incoming::Event {connection_epoch:epoch,sequence:display_sequence,
-                        channel:"pion:display-invalidated".into(),value:serde_json::json!({"domains":127})};
-                    if !publish(&events,ClientEvent::Domain(hint)){bad=true;}
-                },
-                Err(_)=>{let _=publish(&events,ClientEvent::Fault {epoch,code:"protocol retired"});bad=true;},
-            },
-            Ok(IoEvent::Frame(_))=>{},
-            Ok(IoEvent::StdoutEnd(clean))=>{stdout_end=Some(clean);if !stopped || !clean{bad=true;}},
-            Ok(IoEvent::StderrEnd(clean))=>{stderr_end=Some(clean);if !clean{bad=true;}},
-            Ok(IoEvent::WriterEnd(clean))=>{writer_end=Some(clean);if !clean{bad=true;}},
-            Ok(IoEvent::Fault)=>{bad=true;},
-            Err(TryRecvError::Empty)=>{},
-            Err(TryRecvError::Disconnected)=>{
-                if stdout_end.is_none() || stderr_end.is_none() || writer_end.is_none(){bad=true;}
-            },
-        }
-        if exit.is_none(){match child.try_wait(){Ok(Some(status))=>{exit=Some(status);writer_tx.take();},Ok(None)=>{},Err(_)=>{bad=true;}}}
-        if exit.is_some() && stdout_end.is_some() && stderr_end.is_some() && writer_end.is_some(){break;}
-        if idle {
-            // Keep the existing child-exit probe interval. Published commands,
-            // retirement and stdio events all interrupt the idle wait.
-            let interval=Duration::from_millis(10);
-            if hints.recv_timeout(interval)==Err(mpsc::RecvTimeoutError::Disconnected) {thread::sleep(interval);}
-        }
-    }
-    closing.store(true,Ordering::SeqCst);
-    let joined=workers.drain(..).map(|worker|worker.join()).fold(true,|clean,result| result.is_ok() && clean);
-    if !bad && stopped && history_pending.is_empty() && exit.is_some_and(|s|s.success())
-        && stdout_end==Some(true) && stderr_end==Some(true) && writer_end==Some(true) && joined {
-        if let Some(namespace)=namespace {
-            // A clean stop drains actual Node operations even if retirement suppressed their replies.
-            if let Some((_,file))=staged {namespace.remove(&file).map_err(|code| failure(epoch,Some(pid),code))?;}
-            namespace.finish().map_err(|code| failure(epoch,Some(pid),code))?;
-        }
-        Ok(CloseReceipt {epoch,pid,pending_at_shutdown:wire.pending_len()})
-    }else{
-        let code=if !joined {"I/O join unverified"} else if !exit.is_some_and(|s|s.success()) {"child exit unsuccessful"}
-            else if !stopped {"stop acknowledgement missing"} else {"read-only transport close unverified"};
-        let mut error = failure(epoch,Some(pid),code);
-        error.completed = exit.is_some() && stdout_end.is_some() && stderr_end.is_some() && writer_end.is_some();
-        Err(error)
-    }
-}
 
 #[cfg(test)]
 #[path = "agent_client_history_tests.rs"]
 mod history_read_tests;
 
 #[cfg(test)]
-mod tests {
-    #[cfg(unix)]
-    #[test]
-    fn ordinary_interactive_environment_is_inherited_without_an_opt_in_marker() {
-        use std::{collections::BTreeMap,ffi::OsString};
-        let paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
-            sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,
-            preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None};
-        let environment=BTreeMap::from([("HOME","/fixture/home"),
-            ("PATH",":relative:/bin"),("SHELL","relative"),("PI_CODING_AGENT_DIR","/fixture/wrong-root"),
-            ("NODE_OPTIONS","--no-warnings"),("CUSTOM_PROVIDER_TOKEN","fixture-only"),
-            ("HTTPS_PROXY","http://fixture.invalid"),("WAYLAND_DISPLAY","wayland-fixture"),
-            ("DISPLAY",":42"),("DBUS_SESSION_BUS_ADDRESS","unix:path=/fixture/bus")]);
-        for mode in [AgentMode::Interactive,AgentMode::ReadOnly] {
-            let mut command=Command::new(&paths.node);
-            configure_environment(&mut command,&paths,mode,environment.iter().map(|(key,value)|(OsString::from(*key),OsString::from(*value))));
-            let actual=command.get_envs().map(|(key,value)|(key.to_str().unwrap(),value.unwrap().to_str().unwrap())).collect::<BTreeMap<_,_>>();
-            let mut expected=if mode==AgentMode::Interactive {environment.clone()}
-                else {BTreeMap::from([("HOME","/fixture/profile")])};
-            expected.insert("PI_CODING_AGENT_DIR","/fixture/sdk");
-            assert_eq!(actual,expected);
-        }
-    }
-    use super::*;
-    #[test]
-    fn history_wake_coalesces_only_enqueued_receipts_without_affecting_delivery() {
-        let (tx,events)=mpsc::sync_channel(8);
-        let (wake,hints)=HistoryWakeSender::channel();
-        let (_other_wake,other_hints)=HistoryWakeSender::channel();
-        let closing=AtomicBool::new(false);
-        let history=AgentMethod::HistoryPage;
-        let page=Response {connection_epoch:3,ticket:2,id:11,method:history,result:Ok(Value::Null)};
-        let send=|method,event|publish_reply(&tx,method,event,Some(&wake),&closing);
-        assert!(send(AgentMethod::HistoryIndex,ClientEvent::Rejected {ticket:1}));
-        assert!(!hints.try_recv());
-        assert!(send(history,ClientEvent::Response(page.clone())));
-        assert!(send(history,ClientEvent::Rejected {ticket:3}));
-        assert!(hints.try_recv());
-        assert!(!hints.try_recv());
-        assert!(!other_hints.try_recv());
-        assert!(matches!(events.try_recv(),Ok(ClientEvent::Rejected {ticket:1})));
-        assert!(matches!(events.try_recv(),Ok(ClientEvent::Response(response)) if response==page));
-        assert!(matches!(events.try_recv(),Ok(ClientEvent::Rejected {ticket:3})));
-        assert!(events.try_recv().is_err());
-
-        assert!(send(history,ClientEvent::Rejected {ticket:4}));
-        assert!(hints.try_recv());
-        assert!(matches!(events.try_recv(),Ok(ClientEvent::Rejected {ticket:4})));
-        closing.store(true,Ordering::SeqCst);
-        assert!(send(history,ClientEvent::Rejected {ticket:5}));
-        assert!(!hints.try_recv());
-        assert!(matches!(events.try_recv(),Ok(ClientEvent::Rejected {ticket:5})));
-        closing.store(false,Ordering::SeqCst);
-        drop(events);
-        assert!(!send(history,ClientEvent::Rejected {ticket:6}));
-        assert!(!hints.try_recv());
-
-        drop(hints);
-        let (tx,events)=mpsc::sync_channel(1);
-        assert!(publish_reply(&tx,history,ClientEvent::Rejected {ticket:7},Some(&wake),&closing));
-        assert!(matches!(events.try_recv(),Ok(ClientEvent::Rejected {ticket:7})));
-        wake.notifier().notify();
-        assert!(!wake.queued.load(Ordering::Acquire));
-    }
-    #[test]
-    fn thousand_catalog_receipts_reuse_the_owner_wake_without_timer_ticks() {
-        let (tx, events) = mpsc::sync_channel(1);
-        let (wake, hints) = HistoryWakeSender::channel();
-        let closing = AtomicBool::new(false);
-        for ticket in 1..=1000 {
-            let method = AgentMethod::ProjectCatalog;
-            let reply = Response { connection_epoch: 3, ticket, id: ticket, method, result: Ok(Value::Null) };
-            assert!(publish_reply(&tx, method, ClientEvent::Response(reply), Some(&wake), &closing));
-            assert!(hints.try_recv(), "page {ticket} must wake the existing pump");
-            assert!(matches!(events.try_recv(), Ok(ClientEvent::Response(r)) if r.ticket == ticket));
-            assert!(!hints.try_recv());
-        }
-        assert!(publish_reply(&tx, AgentMethod::ProjectCatalog, ClientEvent::Rejected { ticket: 1001 }, Some(&wake), &closing));
-        assert!(hints.try_recv());
-        assert!(matches!(events.try_recv(), Ok(ClientEvent::Rejected { ticket: 1001 })));
-        closing.store(true, Ordering::SeqCst);
-        assert!(publish_reply(&tx, AgentMethod::ProjectCatalog, ClientEvent::Rejected { ticket: 1002 }, Some(&wake), &closing));
-        assert!(!hints.try_recv());
-    }
-    #[test]
-    fn history_wake_coalesces_concurrent_wire_and_workers() {
-        let (wire,hints)=HistoryWakeSender::channel();
-        let start=std::sync::Barrier::new(5);
-        let worker=wire.notifier();
-        thread::scope(|scope| {
-            for _ in 0..4 {
-                let (start,worker)=(&start,worker.clone());
-                scope.spawn(move || {
-                    start.wait();
-                    for _ in 0..128 {worker.notify();}
-                });
-            }
-            start.wait();
-            for _ in 0..128 {wire.signal();}
-        });
-        assert!(hints.try_recv());
-        assert!(!hints.try_recv());
-        worker.notify();
-        assert!(hints.try_recv());
-        assert!(!hints.try_recv());
-    }
-    #[test]
-    #[ignore = "requires explicit isolated PION_READONLY_TEST_NODE/ENTRY/ROOT; no GUI or SDK client"]
-    fn real_read_only_child_closes_all_stdio_and_releases_its_profile() {
-        let node=PathBuf::from(std::env::var_os("PION_READONLY_TEST_NODE").expect("explicit node"));
-        let entry=PathBuf::from(std::env::var_os("PION_READONLY_TEST_ENTRY").expect("explicit sidecar bundle"));
-        let root=PathBuf::from(std::env::var_os("PION_READONLY_TEST_ROOT").expect("fresh test root"));
-        assert!(root.is_absolute()); fs::create_dir(&root).unwrap();
-        let sdk=root.join("sdk");fs::create_dir(&sdk).unwrap();
-        let sentinel="auth must remain unopened by an SDK client";
-        fs::write(sdk.join("auth.json"),sentinel).unwrap();
-        let paths=ReadOnlyPaths {node,entry:entry.clone(),runtime_entry:entry,user_data:root.join("profile"),sdk_agent_dir:sdk.clone(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None};
-        let mut client=ReadOnlyClient::spawn(paths.clone(),19).unwrap();
-        let result=(||->Result<(),&'static str>{
-            loop {match client.next_timeout(Duration::from_secs(15))? {ClientEvent::Started {..}=>{},ClientEvent::Ready {epoch:19}=>break,_=>return Err("startup")}}
-            client.read(ReadMethod::Status,Value::Null,31)?;
-            loop {match client.next_timeout(Duration::from_secs(15))? {
-                ClientEvent::Response(response) if response.ticket==31=>{
-                    let value=response.result.map_err(|_|"status")?;
-                    if value["agentEnabled"]!=false || value["readOnly"]!=true{return Err("mode");}break;
-                },ClientEvent::Domain(_)=>{},_=>return Err("response"),
-            }}
-            Ok(())
-        })();
-        client.request_shutdown(); let closed=client.wait_closed();
-        // Failed/unknown close deliberately retains the test root and marker for diagnosis.
-        assert!(closed.is_ok(),"{closed:?}"); result.unwrap();
-        assert_eq!(fs::read_to_string(sdk.join("auth.json")).unwrap(),sentinel);
-        assert!(!paths.user_data.join(".pion-profile-writer.lock").exists());
-        fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn bounded_publication_preserves_burst_order_without_retirement() {
-        let (tx,rx)=mpsc::sync_channel(8);
-        for ticket in 1..=8 {assert!(publish(&tx,ClientEvent::Rejected {ticket}));}
-        let (entered_tx,entered_rx)=mpsc::sync_channel(1);
-        let worker=thread::spawn(move || {
-            entered_tx.send(()).unwrap();
-            for ticket in 9..=256 {assert!(publish(&tx,ClientEvent::Rejected {ticket}));}
-        });
-        entered_rx.recv().unwrap();
-        // Eight occupied slots keep the producer owned until a consumer drains.
-        assert!(!worker.is_finished());
-        for expected in 1..=256 {
-            assert!(matches!(rx.recv().unwrap(),ClientEvent::Rejected {ticket} if ticket==expected));
-        }
-        worker.join().unwrap();
-    }
-    #[test]
-    fn retired_blocking_close_drains_burst_and_waits_for_actual_guardian_end() {
-        let (commands,_rx,_hints)=CommandLane::channel();
-        let (tx,events)=mpsc::sync_channel(8);
-        let (close_tx,closed)=mpsc::sync_channel(1);
-        let stop=commands.closing.clone();
-        let (drained_tx,drained_rx)=mpsc::sync_channel(1);
-        let (release_tx,release_rx)=mpsc::sync_channel(1);
-        let guardian=thread::spawn(move || {
-            for ticket in 1..=256 {assert!(publish(&tx,ClientEvent::Rejected {ticket}));}
-            assert!(stop.load(Ordering::SeqCst));
-            drained_tx.send(()).unwrap();
-            release_rx.recv().unwrap(); // represents the still-owned I/O joins
-            close_tx.send(Ok(CloseReceipt {epoch:13,pid:29,pending_at_shutdown:0})).unwrap();
-        });
-        let mut client=ReadOnlyClient {commands,events,closed,guardian:Some(guardian),epoch:13,
-            mode:AgentMode::Interactive,close_result:None,close_delivered:false};
-        client.request_shutdown();
-        let waiter=thread::spawn(move ||client.wait_closed());
-        drained_rx.recv().unwrap();assert!(!waiter.is_finished());
-        release_tx.send(()).unwrap();
-        assert_eq!(waiter.join().unwrap().unwrap().epoch(),13);
-    }
-    #[test]
-    fn close_receipt_waits_for_actual_guardian_join_and_is_delivered_once() {
-        let (commands,_rx,_hints)=CommandLane::channel();
-        let (_events_tx,events)=mpsc::sync_channel(1);
-        let (_closed_tx,closed)=mpsc::sync_channel(1);
-        let (release_tx,release_rx)=mpsc::sync_channel(1);
-        let guardian=thread::spawn(move ||{release_rx.recv().unwrap();});
-        let mut client=ReadOnlyClient {commands,events,closed,
-            guardian:Some(guardian),epoch:11,mode:AgentMode::ReadOnly,close_result:Some(Ok(CloseReceipt {epoch:11,pid:23,pending_at_shutdown:0})),
-            close_delivered:false};
-        assert!(client.try_closed().is_none());
-        release_tx.send(()).unwrap();
-        while !client.guardian.as_ref().unwrap().is_finished(){thread::yield_now();}
-        assert_eq!(client.try_closed().unwrap().unwrap().epoch(),11);
-        assert!(client.guardian.is_none());assert!(client.try_closed().is_none());
-    }
-    #[test]
-    fn missing_guardian_receipt_is_failure_after_join() {
-        let (commands,_rx,_hints)=CommandLane::channel();
-        let (_events_tx,events)=mpsc::sync_channel(1);
-        let (closed_tx,closed)=mpsc::sync_channel(1);drop(closed_tx);
-        let guardian=thread::spawn(||{});
-        while !guardian.is_finished(){thread::yield_now();}
-        let mut client=ReadOnlyClient {commands,events,closed,
-            guardian:Some(guardian),epoch:12,mode:AgentMode::ReadOnly,close_result:None,close_delivered:false};
-        assert_eq!(client.try_closed().unwrap().unwrap_err().epoch,12);
-        assert!(client.guardian.is_none());assert!(client.try_closed().is_none());
-    }
-    #[test]
-    fn queued_requests_and_pre_child_failures_have_no_artificial_pending_gate() {
-        let (lane,commands,_)=CommandLane::channel();
-        for ticket in 1..=100 {
-            lane.enqueue(CommandEntry::Owner(ReadCommand {method:AgentMethod::Status,params:Value::Null,ticket,clipboard:None})).unwrap();
-        }
-        assert_eq!(commands.try_iter().count(),100);
-        assert!(before_spawn_failure(7,"spawn failed").completion_observed());
-        assert!(!failure(7,None,"guardian receipt unavailable").completion_observed());
-        assert!(!failure(7,Some(100),"child wait unknown").completion_observed());
-    }
-    #[test]
-    fn panic_recovery_joins_original_io_without_artificial_parking() {
-        let source=include_str!("agent_client.rs");
-        let panic_branch=source.split("match outcome {").nth(1).unwrap()
-            .split("fn supervise(").next().unwrap();
-        assert!(panic_branch.contains("child.wait()"));
-        assert!(panic_branch.contains("workers.drain(..)"));
-        assert!(panic_branch.contains("worker.join()"));
-        assert!(panic_branch.contains("error._child = Some(Box::new(child))"));
-        assert!(!panic_branch.contains("thread::park()"));
-        assert!(!panic_branch.contains(".kill("));
-    }
-    #[test]
-    fn default_client_rejects_mutation_before_enqueue_and_interactive_retirement_still_blocks() {
-        let (commands,rx,_hints)=CommandLane::channel();
-        let (_events_tx,events)=mpsc::sync_channel(1);
-        let (_closed_tx,closed)=mpsc::sync_channel(1);
-        let mut client=ReadOnlyClient {commands,events,closed,
-            guardian:None,epoch:1,mode:AgentMode::ReadOnly,close_result:None,close_delivered:true};
-        let params=serde_json::json!({"message":"hello"});
-        assert!(client.request(AgentMethod::Send,params.clone(),1).is_err());
-        assert!(rx.try_recv().is_err());
-        client.mode=AgentMode::Interactive;
-        client.request(AgentMethod::Send,params.clone(),2).unwrap();
-        assert!(matches!(rx.try_recv(),Ok(CommandEntry::Owner(command)) if command.method==AgentMethod::Send));
-        client.request_shutdown();
-        assert!(client.request(AgentMethod::Send,params,3).is_err());
-        assert!(rx.try_recv().is_err());
-    }
-    #[test]
-    fn command_modes_are_explicit_and_share_the_same_path_arguments() {
-        let mut paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
-            sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None};
-        let mut readonly=Command::new(&paths.node);configure_command(&mut readonly,&paths,AgentMode::ReadOnly);
-        let mut interactive=Command::new(&paths.node);configure_command(&mut interactive,&paths,AgentMode::Interactive);
-        let mut args:Vec<_>=readonly.get_args().collect();
-        assert_eq!(args.pop(),Some(std::ffi::OsStr::new("--read-only")));
-        assert_eq!(args,interactive.get_args().collect::<Vec<_>>());
-        assert_eq!(args.len(),9);
-        paths.preview_executable=Some("/fixture/native".into());
-        let mut explicit=Command::new(&paths.node);configure_command(&mut explicit,&paths,AgentMode::Interactive);
-        let explicit:Vec<_>=explicit.get_args().collect();
-        assert_eq!(&explicit[..9],args.as_slice());
-        assert_eq!(&explicit[9..],[std::ffi::OsStr::new("--preview-executable"),std::ffi::OsStr::new("/fixture/native")]);
-        paths.external_opener=Some("/usr/bin/xdg-open".into());
-        let mut both=Command::new(&paths.node);configure_command(&mut both,&paths,AgentMode::Interactive);
-        let both:Vec<_>=both.get_args().collect();
-        assert_eq!(&both[11..],[std::ffi::OsStr::new("--external-opener"),std::ffi::OsStr::new("/usr/bin/xdg-open")]);
-        assert!(ReadOnlyClient::spawn(paths,1).is_err());
-    }
-    #[test]
-    fn catalog_paths_validate_without_io_and_reach_both_sidecar_modes() {
-        let mut paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
-            sdk_agent_dir:"/fixture/auth".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,
-            preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None};
-        paths.validate().unwrap();
-        paths.catalog_coding_root=Some("/missing coding/./root".into());assert!(paths.validate().is_err());
-        paths.catalog_ai_root=Some("relative".into());assert!(paths.validate().is_err());
-        paths.catalog_ai_root=Some("/missing/../ai".into());paths.validate().unwrap();
-        for mode in [AgentMode::ReadOnly,AgentMode::Interactive] {
-            let mut command=Command::new(&paths.node);configure_command(&mut command,&paths,mode);
-            let args:Vec<_>=command.get_args().collect();
-            assert_eq!(&args[9..13],[std::ffi::OsStr::new("--catalog-coding-root"),std::ffi::OsStr::new("/missing coding/./root"),
-                std::ffi::OsStr::new("--catalog-ai-root"),std::ffi::OsStr::new("/missing/../ai")]);
-            assert_eq!(args.last()==Some(&std::ffi::OsStr::new("--read-only")),mode==AgentMode::ReadOnly);
-        }
-    }
-    #[test]
-    fn retirement_preserves_control_writes_and_skips_ordinary_requests() {
-        let control=WriteFrame {bytes:Vec::new(),kind:WriteKind::Control};
-        let request=WriteFrame {bytes:Vec::new(),kind:WriteKind::Ordinary};
-        let history=WriteFrame {bytes:Vec::new(),kind:WriteKind::DrainHistory};
-        assert!(control.allowed(false,false));assert!(control.allowed(true,true));
-        assert!(request.allowed(false,false));assert!(!request.allowed(true,false));
-        assert!(history.allowed(true,false));assert!(!history.allowed(true,true));
-    }
-    #[test]
-    fn p6_helpers_are_explicit_interactive_arguments_and_rejected_by_readonly_spawn() {
-        let mut paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
-            sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,
-            preview_executable:None,external_opener:None,node_pty_root:Some("/private pty/./root".into()),
-            notification_executable:Some("/private helper/notify-send".into())};
-        paths.validate().unwrap();
-        let mut command=Command::new(&paths.node);configure_command(&mut command,&paths,AgentMode::Interactive);
-        let args:Vec<_>=command.get_args().collect();
-        assert_eq!(&args[9..],[std::ffi::OsStr::new("--node-pty-root"),std::ffi::OsStr::new("/private pty/./root"),
-            std::ffi::OsStr::new("--notification-executable"),std::ffi::OsStr::new("/private helper/notify-send")]);
-        assert!(ReadOnlyClient::spawn(paths.clone(),21).is_err());
-        paths.node_pty_root=None;assert!(ReadOnlyClient::spawn(paths.clone(),21).is_err());
-        paths.notification_executable=Some("relative".into());assert!(paths.validate().is_err());
-        paths.notification_executable=None;paths.node_pty_root=Some("relative".into());assert!(paths.validate().is_err());
-    }
-    #[test]
-    fn path_validation_is_pure_and_requires_every_explicit_root() {
-        let mut paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
-            sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None};
-        paths.validate().unwrap();
-        paths.preview_executable=Some("relative".into()); assert!(paths.validate().is_err());
-        paths.preview_executable=None;
-        paths.external_opener=Some("relative".into()); assert!(paths.validate().is_err());
-        paths.external_opener=None;
-        paths.sdk_agent_dir="relative".into();assert!(paths.validate().is_err());
-    }
-}
+mod tests;

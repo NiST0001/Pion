@@ -28,6 +28,7 @@ beforeEach(() => {
 afterEach(() => {
   Object.defineProperty(process, 'platform', platform)
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
   vi.useRealTimers()
 })
 
@@ -119,6 +120,9 @@ describe('CommandRunner lifecycle', () => {
 
   it('joins Windows helpers serially and preserves an unproven helper close', async () => {
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+    vi.stubEnv('SystemRoot', 'D:\\系统')
+    const killer = 'D:\\系统\\System32\\taskkill.exe'
+    const options = { shell: false, windowsHide: true, stdio: 'ignore' }
     const child = new FakeChild()
     const first = new FakeChild()
     const second = new FakeChild()
@@ -129,14 +133,16 @@ describe('CommandRunner lifecycle', () => {
     let done = false
     void run.then(() => { done = true })
     await tick()
-    expect(mocks.spawn).toHaveBeenNthCalledWith(2, 'taskkill', ['/PID', '4321', '/T'], { shell: false, stdio: 'ignore' })
+    expect(mocks.spawn).toHaveBeenNthCalledWith(1, 'tool', spec.args,
+      expect.objectContaining({ shell: false, windowsHide: true, detached: false }))
+    expect(mocks.spawn).toHaveBeenNthCalledWith(2, killer, ['/PID', '4321', '/T'], options)
     first.emit('error', new Error('taskkill error'))
     await vi.advanceTimersByTimeAsync(2000)
     expect(mocks.spawn).toHaveBeenCalledTimes(2)
     first.emit('close', 1, null)
     await tick()
     await vi.advanceTimersByTimeAsync(2000)
-    expect(mocks.spawn).toHaveBeenNthCalledWith(3, 'taskkill', ['/PID', '4321', '/T', '/F'], { shell: false, stdio: 'ignore' })
+    expect(mocks.spawn).toHaveBeenNthCalledWith(3, killer, ['/PID', '4321', '/T', '/F'], options)
     child.emit('exit', null, 'SIGTERM')
     child.emit('close', null, 'SIGTERM')
     await tick()

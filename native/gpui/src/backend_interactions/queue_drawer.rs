@@ -32,7 +32,7 @@ impl QueueDrawer {
 
 impl RenderOnce for QueueDrawer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.panel.update(cx, |panel, cx| panel.render_surface(Some(self.interactive), window, cx))
+        self.panel.update(cx, |panel, cx| panel.render_for(Surface::Queue(self.interactive), window, cx))
     }
 }
 

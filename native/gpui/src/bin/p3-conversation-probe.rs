@@ -1,8 +1,11 @@
 //! Explicit isolated G1 interactive-owner probe. No GUI or remote provider.
 //! Runtime must be a separately assembled, local no-auth faux SDK entry.
 //! Never deletes a root, kills a child, retries a dispatch, or treats a wait as close.
-use std::{collections::{BTreeMap, BTreeSet}, fs::{self, OpenOptions}, io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt}, path::{Component, Path, PathBuf},
+//! Linux uses the original isolated /work/tmp mount. macOS and Windows require
+//! an explicit fresh root below the canonical system temporary directory.
+mod p3_probe;
+use p3_probe::{absolute, canonical, create_dir, root_identity, write_new, Identity};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf},
     thread, time::{Duration, Instant}};
 use pion_native_dev::{agent_client::ReadOnlyPaths, agent_wire::{AgentMethod as M, Incoming, Response},
     chat_state::{ChatScope, ChatState, EntryId, Role}, history_browser::{HistoryAction, HistoryBrowser, HistoryTarget},
@@ -19,11 +22,7 @@ fn require(ok: bool, error: &'static str) -> Result<()> { if ok { Ok(()) } else 
 #[derive(Debug)]
 struct Args { node: PathBuf, entry: PathBuf, runtime: PathBuf, root: PathBuf,
     profile: PathBuf, sdk: PathBuf, cwd: PathBuf, message: String, abort_message: String }
-fn absolute(path: &Path) -> bool {
-    path.is_absolute() && path.to_str().is_some() && !path.as_os_str().as_encoded_bytes().contains(&0)
-        && path.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
-}
-fn parse(args: Vec<String>) -> Result<Args> {
+fn parse(args: Vec<String>, base: &Path) -> Result<Args> {
     let mut values = BTreeMap::new();
     require(args.len() == 18, "require --node --entry --runtime --root --profile --sdk --cwd --message --abort-message pairs")?;
     for pair in args.chunks_exact(2) {
@@ -31,37 +30,32 @@ fn parse(args: Vec<String>) -> Result<Args> {
         require(values.insert(pair[0].clone(), pair[1].clone()).is_none(), "duplicate argument")?;
     }
     let get = |key: &str| values.get(key).cloned().ok_or("missing argument");
-    let a = Args { node:get("--node")?.into(), entry:get("--entry")?.into(), runtime:get("--runtime")?.into(),
-        root:get("--root")?.into(), profile:get("--profile")?.into(), sdk:get("--sdk")?.into(), cwd:get("--cwd")?.into(),
+    let path = |key: &str| absolute(get(key)?);
+    let a = Args { node:path("--node")?, entry:path("--entry")?, runtime:path("--runtime")?,
+        root:path("--root")?, profile:path("--profile")?, sdk:path("--sdk")?, cwd:path("--cwd")?,
         message:get("--message")?, abort_message:get("--abort-message")? };
-    for p in [&a.node,&a.entry,&a.runtime,&a.root,&a.profile,&a.sdk,&a.cwd] { require(absolute(p), "normalized absolute UTF-8 paths required")?; }
     require(a.profile == a.root.join("profile") && a.sdk == a.root.join("sdk") && a.cwd == a.root.join("project"),
         "profile/sdk/cwd must be explicit root/profile root/sdk root/project")?;
-    require(a.root.starts_with("/work/tmp") && a.root != Path::new("/work/tmp"), "fixture root must be below /work/tmp")?;
+    require(a.root.starts_with(base) && a.root != base, "fixture root must be below the isolated temporary directory")?;
     require(a.message == MESSAGE && a.abort_message == ABORT_MESSAGE, "exact synthetic P3 scenario messages required")?;
     Ok(a)
 }
-fn new_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file=OpenOptions::new().write(true).create_new(true).open(path).map_err(|_|"exclusive fixture create failed")?;
-    file.write_all(bytes).and_then(|_|file.sync_all()).map_err(|_|"fixture write failed")
-}
-fn prepare(a: &Args) -> Result<(u64,u64)> {
+fn prepare(a: &Args) -> Result<Identity> {
     for path in [&a.node,&a.entry,&a.runtime] {
-        require(fs::canonicalize(path).is_ok_and(|p|p==*path)
+        require(canonical(path).is_ok_and(|p|p==*path)
             && fs::symlink_metadata(path).is_ok_and(|m|m.is_file()), "canonical regular executable/bundle required")?;
     }
-    require(a.root.parent().is_some_and(|p|fs::canonicalize(p).is_ok_and(|v|v==p)), "canonical existing root parent required")?;
+    require(a.root.parent().is_some_and(|p|canonical(p).is_ok_and(|v|v==p)), "canonical existing root parent required")?;
     match fs::symlink_metadata(&a.root) {
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{}, _=>return Err("fresh root required; existing roots/markers preserved"),
     }
-    fs::DirBuilder::new().mode(0o700).create(&a.root).map_err(|_|"exclusive root create failed")?;
+    create_dir(&a.root).map_err(|_|"exclusive root create failed")?;
     // From here onward every failure preserves the entire root.
-    for p in [&a.profile,&a.sdk,&a.cwd] { fs::DirBuilder::new().mode(0o700).create(p).map_err(|_|"exclusive fixture directory create failed")?; }
-    new_file(&a.sdk.join("auth.json"), AUTH)?;
-    new_file(&a.sdk.join("settings.json"), SETTINGS)?;
-    new_file(&a.cwd.join("fixture.txt"), b"P3 isolated faux fixture\n")?;
-    let m=fs::symlink_metadata(&a.root).map_err(|_|"root stamp failed")?;
-    Ok((m.dev(),m.ino()))
+    for p in [&a.profile,&a.sdk,&a.cwd] { create_dir(p).map_err(|_|"exclusive fixture directory create failed")?; }
+    write_new(&a.sdk.join("auth.json"), AUTH)?;
+    write_new(&a.sdk.join("settings.json"), SETTINGS)?;
+    write_new(&a.cwd.join("fixture.txt"), b"P3 isolated faux fixture\n")?;
+    root_identity(&a.root).map_err(|_|"root stamp failed")
 }
 struct Probe {
     owner: ReadOnlyOwner, serial:u64, replies:BTreeMap<u64,Response>, events:Vec<Value>,
@@ -173,7 +167,7 @@ impl Probe {
         let bytes=serde_json::to_vec(info).map_err(|_|"STATE evidence encoding failed")?;
         require(bytes.len()<=1024*1024,"STATE evidence byte budget")?;
         if let Some(root)=&self.evidence_root {
-            new_file(&root.join(format!("state-{}.json",self.state_observations)),&bytes)?;
+            write_new(&root.join(format!("state-{}.json",self.state_observations)),&bytes)?;
         }
         let target=self.target.as_ref().ok_or("bound target missing")?;
         require(info["sessionFile"]==target["sessionPath"] && info["sessionId"]==target["sessionId"],"STATE target mismatch")?;
@@ -259,7 +253,7 @@ impl Probe {
         if let (Some(root),Ok(value))=(&self.evidence_root,&response.result) {
             let bytes=serde_json::to_vec(value).map_err(|_|"history evidence encoding failed")?;
             require(bytes.len()<=1024*1024,"history evidence byte budget")?;
-            new_file(&root.join("history-latest.json"),&bytes)?;
+            write_new(&root.join("history-latest.json"),&bytes)?;
         }
         require(browser.receive(response) && browser.error().is_none(),"history browser rejected actual response")?;
         let (_,chat,live)=self.live.as_ref().ok_or("live missing")?;
@@ -300,7 +294,11 @@ fn verify_state_result(result:std::result::Result<(),LiveError>,source:Option<u6
     }
 }
 fn run()->Result<()> {
-    let a=parse(std::env::args().skip(1).collect())?;
+    #[cfg(target_os = "linux")]
+    let base = PathBuf::from("/work/tmp");
+    #[cfg(not(target_os = "linux"))]
+    let base = canonical(&std::env::temp_dir()).map_err(|_|"temporary directory unavailable")?;
+    let a=parse(std::env::args().skip(1).collect(), &base)?;
     let stamp=prepare(&a)?;
     let mut probe=Probe::new();
     probe.evidence_root=Some(a.root.clone());
@@ -314,8 +312,8 @@ fn run()->Result<()> {
     require(probe.owner.state()==OwnerState::Closed && !probe.owner.is_pending(),"clean owner close missing")?;
     require(fs::read(a.sdk.join("auth.json")).is_ok_and(|b|b==AUTH),"auth sentinel changed")?;
     match fs::symlink_metadata(a.profile.join(".pion-profile-writer.lock")) {Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},_=>return Err("profile marker release missing")}
-    let m=fs::symlink_metadata(&a.root).map_err(|_|"root missing")?;
-    require(m.is_dir() && (m.dev(),m.ino())==stamp,"root identity changed")?;
+    let current=root_identity(&a.root).map_err(|_|"root missing")?;
+    require(current==stamp,"root identity changed")?;
     result
 }
 fn main() {if let Err(code)=run() {eprintln!("[p3-conversation] failed: {code}; isolated root preserved");std::process::exit(1);}}
@@ -324,15 +322,19 @@ mod tests {
     use super::*;
     fn args()->Vec<String> { ["--node","/cache/node","--entry","/cache/sidecar.mjs","--runtime","/cache/faux.mjs",
         "--root","/work/tmp/fresh-p3","--profile","/work/tmp/fresh-p3/profile","--sdk","/work/tmp/fresh-p3/sdk","--cwd","/work/tmp/fresh-p3/project",
-        "--message",MESSAGE,"--abort-message",ABORT_MESSAGE].iter().map(|v|v.to_string()).collect() }
+        "--message",MESSAGE,"--abort-message",ABORT_MESSAGE].iter().map(|v| {
+            if cfg!(windows) && v.starts_with('/') { format!("C:{v}") } else { v.to_string() }
+        }).collect() }
     #[test] fn cli_requires_explicit_isolated_paths_and_unique_keys() {
-        assert!(parse(args()).is_ok());
+        let base = Path::new(if cfg!(windows) { r"C:\work\tmp" } else { "/work/tmp" });
+        let parse = |args| super::parse(args, base);
+        assert_eq!(parse(args()).unwrap().cwd, base.join("fresh-p3").join("project"));
         let mut v=args();v[13]="/tmp/other-project".into();assert!(parse(v).is_err());
         let mut v=args();v[0]="--entry".into();assert!(parse(v).is_err());
         let mut v=args();v[5]="relative.mjs".into();assert!(parse(v).is_err());
         let mut v=args();v[15]="arbitrary prompt".into();assert!(parse(v).is_err());
         let v=args().iter().map(|s|s.replace("/work/tmp/fresh-p3","/tmp/fresh-p3")).collect();assert!(parse(v).is_err());
-        assert!(parse(Vec::new()).is_err());assert!(!absolute(Path::new("/tmp/../auth")));
+        assert!(parse(Vec::new()).is_err());assert!(absolute(base.join("..").join("auth")).is_err());
     }
     #[test] fn only_verified_older_initial_state_may_be_rejected_safely() {
         assert!(verify_state_result(Err(LiveError::Stale),Some(2),3,true).is_ok());

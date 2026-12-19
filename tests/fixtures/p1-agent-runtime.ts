@@ -28,7 +28,7 @@ async function createFixtureRuntime() {
     || await realpath(join(root, 'fixture.txt')) !== join(root, 'fixture.txt')) {
     throw new Error('Fixture requires canonical temporary paths')
   }
-  const core = createP1AgentProvider([
+  const core = createP1AgentProvider(process.env.PION_BOT_SESSION === '1' ? [] : [
     { name: 'read', path: 'fixture.txt' },
     { name: 'write', path: 'result.txt', content: 'P1 fixture result\n' },
     { name: 'bash', command: 'cat fixture.txt' }

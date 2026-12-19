@@ -134,13 +134,14 @@ describe('TerminalService shutdown', () => {
   it('retains the original closing cwd while admitting a ninth independent PTY', async () => {
     const { service, processes } = setup()
     const terminals = []
+    const args = process.platform === 'win32' ? ['/d']
+      : process.platform === 'darwin' ? ['-f', '-i'] : ['--noprofile', '--norc', '-i']
     // open() reuses a PTY per owner/real cwd; admit eight distinct projects.
     for (let index = 0; index < 8; index += 1) {
       const cwd = `/project-${index}`
       const terminal = await service.open(1, cwd, 80, 24)
       expect(terminal.cwd).toBe(cwd)
-      expect(mocks.spawn).toHaveBeenNthCalledWith(index + 1, terminal.shell,
-        process.platform === 'win32' ? ['/d'] : ['--noprofile', '--norc', '-i'], expect.objectContaining({ cwd }))
+      expect(mocks.spawn).toHaveBeenNthCalledWith(index + 1, terminal.shell, args, expect.objectContaining({ cwd }))
       terminals.push(terminal)
     }
     expect(new Set(terminals.map(({ id }) => id)).size).toBe(8)

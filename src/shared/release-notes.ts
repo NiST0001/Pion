@@ -8,6 +8,13 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    version: '0.2.8',
+    changes: [
+      '开发版接入 Windows 原生窗口与 Vulkan 渲染、macOS 原生窗口与 Metal 渲染，实机兼容性仍待验证。',
+      '为 Windows 和 macOS 适配文件选择、剪贴板、终端、通知与 Git 操作，新增对应平台的安装包构建脚本。'
+    ]
+  },
+  {
     version: '0.2.7',
     changes: [
       '创作工作台支持永久删除工程。确认前可核对路径、视频和素材数量。删除会清除工程文件和工程内的素材原件，保留外部源文件。',

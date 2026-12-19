@@ -106,7 +106,7 @@ impl ThinkingSlider {
     }
 
     fn clear_hover(&mut self) -> bool {
-        let hovered = self.hover.observed.get() || self.hover.hovered || self.hover.displayed > 0.;
+        let hovered = self.hover.is_lit();
         if hovered { self.hover = Hover::default(); }
         hovered
     }

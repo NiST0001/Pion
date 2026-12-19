@@ -81,7 +81,7 @@ export class NativeAttachmentStore {
   importClipboard(owner: object, input: unknown, profileRoot: string, windowNonce: string, guard: NativeAttachmentGuard, assertProfile: () => Promise<void>): Promise<{ target: NativeConversationTarget; attachment: NativeAttachmentReceipt }> {
     this.check(owner, guard)
     const { target: selected, transfer } = validateNativeAttachmentParams('attachments.importClipboard', input)
-    if (process.platform !== 'linux' || !isNativeClipboardNonce(windowNonce) || transfer.sequence <= this.clipboardSequence) fail()
+    if (!isNativeClipboardNonce(windowNonce) || transfer.sequence <= this.clipboardSequence) fail()
     this.clipboardSequence = transfer.sequence
     const scope = target(selected)
     const directory = join(profileRoot, `.pion-clipboard-${windowNonce}`)

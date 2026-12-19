@@ -7,7 +7,9 @@ import { RpcClient, SessionManager } from '@earendil-works/pi-coding-agent'
 import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
 import { ProviderAuthService } from '../../../../src/main/provider-auth'
 import { openAgentService } from '../../../../src/host/agent-service'
+import { NativeSystemHelperRunner } from '../../../../src/host/native/system/helper-runner'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
+import type { BridgeRuntime } from '../../../../src/main/agent/agent-bridge/runtime'
 import { LiveSessionProjection } from '../../../../src/main/agent/live-session-state'
 import type { BackendRecord } from '../../../../src/main/agent/types'
 import type { NativeConversationTarget } from '../../../../src/shared/desktop-protocol/native-conversation'
@@ -78,9 +80,12 @@ async function openModelRuntime(kind: 'saved' | 'prepared') {
     pendingRunIds: [], localFollowUps: [], startPromise: Promise.resolve() }
   const info = (): SessionInfo => ({ ...state, provider: state.model.provider, modelId: state.model.id, model: state.model.id,
     liveState: live.snapshot(actual.cwd, actual.sessionPath), messageCount: 0 })
-  let bridge: AgentBridge | undefined
-  const install = (instance: AgentBridge) => { bridge = instance; instance['backendPool'].add(backend) }
-  const remove = () => { bridge?.['backendPool'].delete(backend.key) }
+  let bridge: BridgeRuntime | undefined
+  const install = (instance: AgentBridge) => {
+    bridge = instance as BridgeRuntime
+    bridge.backendPool.add(backend)
+  }
+  const remove = () => { bridge?.backendPool.delete(backend.key) }
   const sdkStart = vi.spyOn(RpcClient.prototype, 'start').mockRejectedValue(new Error('No SDK process in model fixture'))
   vi.spyOn(AgentBridge.prototype, 'getProjectTrust').mockReturnValue({ decision: 'trusted' } as never)
   vi.spyOn(AgentBridge.prototype, 'getNativeConversationState').mockImplementation(async scoped => {
@@ -157,7 +162,7 @@ async function prepareSwitches(h: Awaited<ReturnType<typeof openModelRuntime>>) 
   Object.assign(h.client, { prompt, getCommands: async () => [{ name: 'pion-subagents', source: 'extension',
     sourceInfo: { path: '<inline:pion-subagents>', source: 'inline', scope: 'temporary', origin: 'top-level' } }] })
   vi.mocked(AgentBridge.prototype.setYoloMode).mockRestore()
-  await h.bridge['toSessionInfo'](h.backend)
+  await h.bridge.toSessionInfo(h.backend)
   return prompt
 }
 
@@ -194,7 +199,7 @@ it('holds the draft during a switch and retires the command on a new unsent sele
     const next = { ...h.target, selectionRevision: 2 }
     await expect(h.select(next)).resolves.toMatchObject({ phase: 'accepted', target: next })
     await expect(h.modes('mode.get', {}, next)).resolves.toMatchObject({ payload: { supported: false } })
-    expect(h.bridge['backendPool'].get(h.backend.key)).toBe(h.backend)
+    expect(h.bridge.backendPool.get(h.backend.key)).toBe(h.backend)
     release.resolve()
     await expect(writing).rejects.toThrow(/retired|stale-selection/)
     expect(prompt).not.toHaveBeenCalled()
@@ -352,6 +357,8 @@ it('leaves startup background collection disabled for readonly and failed settin
   expect(catalogPorts.read).not.toHaveBeenCalled()
 })
 
+const localBotProvider = { id: 'pion-lmstudio-local', visible: true, configured: 'unknown' }
+
 it('shares one complete catalog snapshot across provider and subagent ports and pages without rereading', async () => {
   const metadata: NativeModelCatalogMetadata = { source: 'fixed-sdk-builtin-and-models-json',
     providers: [{ id: 'new-provider', name: 'New display name', configured: 'unknown' }],
@@ -364,14 +371,14 @@ it('shares one complete catalog snapshot across provider and subagent ports and 
     const request = (operation: string, args: unknown, intentRevision: number) =>
       h.service.request(wire({ domain: 'models', operation, args, target: null, intentRevision }))
     const initial = await request('snapshot', {}, 1) as { payload: { pagination: { snapshotId: string } } }
-    expect(initial).toMatchObject({ payload: { providers: [{ id: 'new-provider', name: 'New display name', visible: true, configured: 'unknown' }],
+    expect(initial).toMatchObject({ payload: { providers: [{ id: 'new-provider', name: 'New display name', visible: true, configured: 'unknown' }, localBotProvider],
       subagentModels: [{ provider: 'new-provider', id: 'new-model' }], models: [] } })
     expect(catalogPorts.read).toHaveBeenCalledOnce()
     await expect(request('pageSnapshot', { snapshotId: initial.payload.pagination.snapshotId, provider: 'new-provider', providerOffset: 0, modelOffset: 0 }, 2))
       .resolves.toMatchObject({ payload: { catalog: { models: [{ provider: 'new-provider', api: 'new-api' }] } } })
     expect(catalogPorts.read).toHaveBeenCalledOnce()
     await expect(request('setProviderVisible', { provider: 'new-provider', visible: false }, 3))
-      .resolves.toMatchObject({ payload: { providers: [{ id: 'new-provider', visible: false }], subagentModels: [{ provider: 'new-provider', id: 'new-model' }] } })
+      .resolves.toMatchObject({ payload: { providers: [{ id: 'new-provider', visible: false }, localBotProvider], subagentModels: [{ provider: 'new-provider', id: 'new-model' }] } })
     expect(JSON.parse(await readFile(join(h.paths.userData, 'pion-provider-visibility.json'), 'utf8')))
       .toEqual({ version: 1, disabledProviderIds: ['new-provider'] })
   } finally { await h.service.shutdown() }
@@ -428,6 +435,7 @@ it('composes all eight domains with cache-only metadata and explicit auth port a
   const authFactory = vi.spyOn(ProviderAuthService, 'forAgentDir').mockImplementation(() => { throw new Error('Auth factory forbidden in metadata fixture') })
   const authLogin = vi.spyOn(AgentBridge.prototype, 'loginModelProvider').mockRejectedValue(new Error('Auth login forbidden in metadata fixture'))
   const authLogout = vi.spyOn(AgentBridge.prototype, 'logoutModelProvider').mockRejectedValue(new Error('Auth logout forbidden in metadata fixture'))
+  const helper = vi.spyOn(NativeSystemHelperRunner.prototype, 'run').mockRejectedValue(new Error('Desktop launch forbidden in metadata fixture'))
   const h = await open()
   expect(background).toHaveBeenCalledExactlyOnceWith(true)
   const target = { cwd: h.root, sessionPath: null, sessionId: null, selectionRevision: 1 }
@@ -448,13 +456,16 @@ it('composes all eight domains with cache-only metadata and explicit auth port a
       subagents: { defaultModel: null }, authentication: 'available'
     } })
     expect(models).toHaveBeenCalledWith(target, expect.any(Function))
-    // Global auth metadata stays lazy; Linux composes the normal system opener
-    // without probing or launching it.
+    const desktop = ['linux', 'darwin', 'win32'].includes(process.platform)
+    await expect(business('notifications', 'settings', {}, false)).resolves.toMatchObject({ payload: {
+      available: desktop, pending: 0, lastDelivery: 'none'
+    } })
     await expect(business('models', 'authState', {}, false)).resolves.toMatchObject({ payload: {
       availability: 'available', scope: 'global', phase: 'idle', actualPending: false,
       operationId: null, providersAvailability: 'unavailable', providers: [], links: [],
-      openUrlAvailability: process.platform === 'linux' ? 'available' : 'unsupported'
+      openUrlAvailability: desktop ? 'available' : 'unsupported'
     } })
+    expect(helper).not.toHaveBeenCalled()
     expect(CommandRunner.prototype.run).not.toHaveBeenCalled()
     await expect(business('models', 'openAuthUrl', { operationId: 'absent-operation', linkId: 'absent-link' }, false))
       .rejects.toThrow()
@@ -501,7 +512,7 @@ it('materializes public model metadata and persists visibility through the real 
     const result = await h.service.request(wire({ domain: 'models', operation: 'setProviderVisible',
       args: { provider: 'fixture', visible: false }, target, intentRevision: 1 }))
     expect(result).toMatchObject({ payload: { models: [{ provider: 'fixture', id: 'exact', visible: false }], providersAvailability: 'available',
-      providers: [{ id: 'fixture', name: 'Fixture display', configured: 'unknown', visible: false }],
+      providers: [{ id: 'fixture', name: 'Fixture display', configured: 'unknown', visible: false }, localBotProvider],
       subagentModels: [{ provider: 'fixture', id: 'exact' }] } })
     expect(JSON.parse(await readFile(join(h.paths.userData, 'pion-provider-visibility.json'), 'utf8'))).toEqual({ version: 1, disabledProviderIds: ['fixture'] })
     expect(read).toHaveBeenCalledTimes(1)
@@ -558,7 +569,7 @@ it('renames a sidebar-selected session without resuming it and refreshes the sav
     const rename = (intentRevision: number, name: string) => service.request(wire({ domain: 'sessions', operation: 'rename',
       args: { name, selectionEpoch: 7, selectionIntent: 1, confirmed: true }, target, intentRevision }))
     await select(1)
-    await expect(snapshot(1)).resolves.toMatchObject({ payload: { mutations: ['copy', 'fork', 'rename'] } })
+    await expect(snapshot(1)).resolves.toMatchObject({ payload: { mutations: ['copy', 'fork', 'rename', 'delete'] } })
     await expect(rename(2, '新标题')).resolves.toMatchObject({ payload: { phase: 'accepted', displayCurrent: true } })
     await expect(snapshot(3)).resolves.toMatchObject({ payload: { sessions: [{ title: '新标题' }] } })
     const command = (message: string) => service.request({ kind: 'request', id: 5, method: 'conversation.send',

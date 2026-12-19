@@ -153,9 +153,32 @@ fn mixed_fields_keep_valid_zero_and_finite_values_while_preserving_opaque_json()
 fn path() -> PathBuf {
     static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
     let p=std::env::temp_dir().join(format!("pion-ui-preferences-{}-{}",std::process::id(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().mode(0o700).create(&p).unwrap(); p.join("settings.json")
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+    }
+    #[cfg(windows)]
+    fs::create_dir(&p).unwrap();
+    p.join("settings.json")
 }
+
+#[test]
+fn preference_identity_tracks_the_open_file_across_rename() {
+    let p = path();
+    fs::write(&p, b"same").unwrap();
+    let file = storage::open(&p).unwrap();
+    let id = Stamp::file(&file).unwrap().id;
+    let moved = p.with_extension("previous");
+    fs::rename(&p, &moved).unwrap();
+    fs::write(&p, b"same").unwrap();
+    assert_eq!(Stamp::file(&file).unwrap().id, id);
+    assert_eq!(Stamp::named(&moved).unwrap().id, id);
+    assert_ne!(Stamp::named(&p).unwrap().id, id);
+    storage::close(file).unwrap();
+    fs::remove_dir_all(p.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn shortcut_bindings_survive_reopen_and_reset() {
     let p = path();
@@ -328,11 +351,12 @@ fn wallpaper_read_does_not_write_and_explicit_save_preserves_opaque_fields() {
     expected["emoji_font"] = json!("Noto Color Emoji");
     assert_eq!(Store::open(Some(p.clone())).font(FontTarget::Emoji).0, "Noto Color Emoji");
 
-    settings.source = WallpaperSource::Svg("/local/color.svg".into());
+    let svg = p.with_file_name("color.svg");
+    settings.source = WallpaperSource::Svg(svg.clone());
     reopened.save_wallpaper(&settings).unwrap();
     assert_eq!(Store::open(Some(p.clone())).wallpaper().unwrap(), settings);
     expected[WALLPAPER_KEY]["animation"] = json!("svg");
-    expected[WALLPAPER_KEY]["svg_path"] = json!("/local/color.svg");
+    expected[WALLPAPER_KEY]["svg_path"] = json!(svg);
     let saved: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
     assert_eq!(saved, expected);
 

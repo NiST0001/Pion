@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { readdirSync, renameSync, writeFileSync } from 'node:fs'
-import { chmod, lstat, mkdtemp, mkdir, readFile, writeFile, rename, rm, realpath } from 'node:fs/promises'
+import { chmod, lstat, mkdtemp, mkdir, readFile, writeFile, rename, rm, realpath, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep, win32 } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CommandChunk, CommandResult, CommandSpec } from '../../../../src/main/command-runner'
 import { runGitBuffer } from '../../../../src/main/git/process'
@@ -23,7 +23,19 @@ async function expectLocallySettled(source: ReturnType<typeof createNativeP4GitS
 }
 
 const dirs: string[] = []
-afterEach(async () => { await Promise.all(dirs.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
+afterEach(async () => {
+  vi.unstubAllGlobals(); vi.unstubAllEnvs()
+  await Promise.all(dirs.splice(0).map(path => rm(path, { recursive: true, force: true })))
+})
+const gitPath = (path: string) => path.split(sep).join('/')
+const withFs = it.runIf(process.platform === 'linux' || process.env.PION_GIT_FS_HELPER)
+// The Linux helper fixture exercises the same openat transaction and actual stdio
+// protocol as Darwin. Without the fixture Linux keeps its normal procfs path.
+function useHelper() {
+  if (process.platform === 'linux' && process.env.PION_GIT_FS_HELPER) {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+  }
+}
 async function fixture(writes = false) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'pion-p4-git-source-')))
   dirs.push(cwd)
@@ -32,15 +44,14 @@ async function fixture(writes = false) {
   await writeFile(join(cwd, 'tracked'), 'tracked contents')
   await writeFile(join(cwd, 'ignored'), 'ignored contents')
   let statusExtra = ''
-  let cached = 'tracked'
-  let registration = `worktree ${cwd}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0\0`
+  let registration = `worktree ${gitPath(cwd)}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0\0`
   let receipt = true
   const runner = { run: vi.fn(async (_id: string, spec: CommandSpec, emit: (chunk: CommandChunk) => void, raw?: (chunk: Buffer) => void): Promise<CommandResult> => {
     const start = spec.args.findIndex(arg => ['rev-parse', 'status', 'ls-files', 'for-each-ref', 'worktree', 'diff', 'config', 'symbolic-ref', 'show-ref', 'cat-file', 'log', 'add', 'restore', 'rm', 'commit', 'apply', 'show', 'checkout-index', 'merge'].includes(arg))
     const args = spec.args.slice(start)
     let text = ''
-    if (args[0] === 'rev-parse') text = (args.includes('--git-path') ? join(cwd, '.git', args.at(-1)!)
-      : args.includes('--absolute-git-dir') ? join(cwd, '.git') : args.includes('--verify') ? 'a'.repeat(40) : cwd) + '\n'
+    if (args[0] === 'rev-parse') text = gitPath(args.includes('--git-path') ? join(cwd, '.git', args.at(-1)!)
+      : args.includes('--absolute-git-dir') ? join(cwd, '.git') : args.includes('--verify') ? 'a'.repeat(40) : cwd) + (sep === '\\' ? '\r\n' : '\n')
     else if (args[0] === 'show') raw?.(Buffer.from([0x00, 0xff, 0x61]))
     else if (args[0] === 'symbolic-ref') text = 'refs/heads/main\n'
     else if (args[0] === 'show-ref') text = ''
@@ -55,7 +66,7 @@ async function fixture(writes = false) {
     else if (args[0] === 'status') text = '# branch.oid ' + 'a'.repeat(40) + '\0# branch.head main\0! ignored\0' + statusExtra
     else if (args.includes('--stage')) text = `100644 ${'a'.repeat(40)} 0\ttracked\0`
     else if (args.includes('--ignored')) text = 'ignored\0'
-    else if (args[0] === 'ls-files') text = `${cached}\0`
+    else if (args[0] === 'ls-files') text = 'tracked\0'
     else if (args[0] === 'diff') text = 'diff result'
     if (text) emit({ stream: 'stdout', text })
     return { exitCode: 0, durationMs: 1, cancelled: false, timedOut: false,
@@ -90,9 +101,13 @@ async function fixture(writes = false) {
   const assertCurrent = vi.fn(() => {})
   const assertTrusted = vi.fn(() => {})
   const assertMutationReady = vi.fn(() => {})
-  const source = createNativeP4GitSource({ git: selectionGit, runner, assertCurrent, ...(writes ? { assertTrusted, assertMutationReady } : {}) })
-  return { cwd, source, git, applySelection, runner, assertCurrent, assertTrusted, assertMutationReady,
-    setCached: (path: string) => { cached = path }, registerTarget: (target: string, branch: string) => { registration += `worktree ${target}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/${branch}\0\0` }, invalidRegistry: () => { registration = 'bad\0\0' }, loseReceipt: () => { receipt = false }, ignoredDirectory: () => { statusExtra = '! cache/\0' } }
+  const options = { runner, assertCurrent, gitFsHelper: process.env.PION_GIT_FS_HELPER, ...(writes ? { assertTrusted, assertMutationReady } : {}) }
+  const source = createNativeP4GitSource({ ...options, git: selectionGit })
+  const withConflict = (resolveConflict: GitService['resolveConflict']) => createNativeP4GitSource({ ...options, git: { ...git, resolveConflict } })
+  return { cwd, source, git, withConflict, applySelection, runner, assertCurrent, assertTrusted, assertMutationReady,
+    setConflict: (path: string) => { statusExtra = `u UU N... 100644 100644 100644 100644 base ours theirs ${path}\0` },
+    registerTarget: (target: string, branch: string) => { registration += `worktree ${gitPath(target)}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/${branch}\0\0` },
+    invalidRegistry: () => { registration = 'bad\0\0' }, loseReceipt: () => { receipt = false }, ignoredDirectory: () => { statusExtra = '! cache/\0' } }
 }
 
 describe('native P4 owner-guarded offline Git source (mock runner only)', () => {
@@ -134,7 +149,9 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     await source.shutdown()
     await f.source.shutdown()
   })
-  it.skipIf(process.platform !== 'linux')('anchors the original service filesystem seam and then stages the chosen path', async () => {
+  withFs('anchors the original service filesystem seam and then stages the chosen path', async () => {
+    const windows = process.platform === 'win32'
+    useHelper()
     const f = await fixture(true)
     const resolveConflict: import('../../../../src/main/git-service').GitService['resolveConflict'] = async (root, _id, path, strategy, content, filesystem) => {
       if (strategy === 'content') await filesystem!.writeContent(root, path, content!)
@@ -142,23 +159,30 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
       await runGitBuffer(root, ['add', '-A', '--', path])
       return { root, snapshotId: 'new' } as Awaited<ReturnType<typeof resolveConflict>>
     }
-    const source = createNativeP4GitSource({ git: { ...f.git, resolveConflict }, runner: f.runner,
-      assertCurrent: f.assertCurrent, assertTrusted: f.assertTrusted, assertMutationReady: f.assertMutationReady })
-    const flags = { confirmed: true, sideEffectsConfirmed: true, snapshotId: 'old', path: 'tracked' } as const
-    await chmod(join(f.cwd, 'tracked'), 0o755)
-    const content = { ...await source.captureSource(f.cwd), ...flags, strategy: 'content', content: '', reviewReceipt: 'issued' } as const
-    await expect(source.mutateConflict!(f.cwd, { operation: 'resolveConflict', args: content }, () => {}))
-      .resolves.toMatchObject({ outcome: 'completed' })
-    await expect(readFile(join(f.cwd, 'tracked'), 'utf8')).resolves.toBe('')
-    expect((await lstat(join(f.cwd, 'tracked'))).mode & 0o777).toBe(0o755)
+    const source = f.withConflict(resolveConflict)
+    const flags = { confirmed: true, sideEffectsConfirmed: true, snapshotId: 'old', path: 'src/文 件' } as const
+    const target = join(f.cwd, flags.path)
+    await mkdir(join(f.cwd, 'src'))
+    await rename(join(f.cwd, 'tracked'), target)
+    f.setConflict(flags.path)
+    if (!windows) await chmod(target, 0o755)
+    const mode = (await lstat(target)).mode & 0o777
+    for (const content of ['', '解决\0\r\n']) {
+      const args = { ...await source.captureSource(f.cwd), ...flags, strategy: 'content', content, reviewReceipt: 'issued' } as const
+      await expect(source.mutateConflict!(f.cwd, { operation: 'resolveConflict', args }, () => {}))
+        .resolves.toMatchObject({ outcome: 'completed' })
+      await expect(readFile(target, 'utf8')).resolves.toBe(content)
+      expect((await lstat(target)).mode & 0o777).toBe(mode)
+    }
     const ours = { ...await source.captureSource(f.cwd), ...flags, strategy: 'ours', content: null } as const
     await expect(source.mutateConflict!(f.cwd, { operation: 'resolveConflict', args: ours }, () => {}))
       .resolves.toMatchObject({ outcome: 'completed' })
-    await expect(readFile(join(f.cwd, 'tracked'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
     await source.shutdown()
     await f.source.shutdown()
   })
-  it.skipIf(process.platform !== 'linux')('refuses add after a resolved file is edited or a deleted side is recreated', async () => {
+  withFs('refuses add after a resolved file is edited or a deleted side is recreated', async () => {
+    useHelper()
     const f = await fixture(true)
     const resolveConflict: GitService['resolveConflict'] = async (root, _id, path, strategy, content, filesystem) => {
       if (strategy === 'content') await filesystem!.writeContent(root, path, content!)
@@ -168,8 +192,7 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
       await runGitBuffer(root, ['add', '-A', '--', path])
       throw new Error('unexpected add')
     }
-    const source = createNativeP4GitSource({ git: { ...f.git, resolveConflict }, runner: f.runner,
-      assertCurrent: f.assertCurrent, assertTrusted: f.assertTrusted, assertMutationReady: f.assertMutationReady })
+    const source = f.withConflict(resolveConflict)
     for (const choice of [{ strategy: 'content', content: 'chosen\n', reviewReceipt: 'issued' }, { strategy: 'ours', content: null }] as const) {
       const args = { ...await source.captureSource(f.cwd), snapshotId: 'old', path: 'tracked',
         confirmed: true, sideEffectsConfirmed: true, ...choice } as const
@@ -180,7 +203,8 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     await source.shutdown()
     await f.source.shutdown()
   })
-  it.skipIf(process.platform !== 'linux')('reports a replaced temp entry without deleting it', async () => {
+  withFs('reports a replaced temp entry without deleting it', async () => {
+    useHelper()
     const f = await fixture(true)
     const resolveConflict: GitService['resolveConflict'] = async (root, _id, path, _strategy, content, filesystem) => {
       await filesystem!.writeContent(root, path, content!)
@@ -195,8 +219,7 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
       renameSync(moved, join(f.cwd, 'original-temp'))
       writeFileSync(moved, 'replacement entry')
     })
-    const source = createNativeP4GitSource({ git: { ...f.git, resolveConflict }, runner: f.runner,
-      assertCurrent: f.assertCurrent, assertTrusted: f.assertTrusted, assertMutationReady: f.assertMutationReady })
+    const source = f.withConflict(resolveConflict)
     const args = { ...await source.captureSource(f.cwd), snapshotId: 'old', path: 'tracked',
       confirmed: true, sideEffectsConfirmed: true, strategy: 'content', content: 'chosen\n', reviewReceipt: 'issued' } as const
     await expect(source.mutateConflict!(f.cwd, { operation: 'resolveConflict', args }, () => {}))
@@ -207,14 +230,14 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     await source.shutdown()
     await f.source.shutdown()
   })
-  it.skipIf(process.platform !== 'linux')('reads captured preview bytes and rejects a temporarily replaced ordinary parent', async () => {
+  it('reads captured preview bytes and rejects a temporarily replaced ordinary parent', async () => {
     const f = await fixture()
     const path = 'parent/tracked'
     const parent = join(f.cwd, 'parent'), saved = join(f.cwd, 'saved'), alternate = join(f.cwd, 'alternate')
     await mkdir(parent); await mkdir(alternate)
     await rename(join(f.cwd, 'tracked'), join(f.cwd, path))
     await writeFile(join(alternate, 'tracked'), 'not the source!')
-    f.setCached(path)
+    f.setConflict(path)
     let swap = false
     const readConflict: GitService['readConflict'] = async (root, path, readWorking) => {
       if (swap) { await rename(parent, saved); await rename(alternate, parent) }
@@ -232,6 +255,68 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     await expect(readFile(join(f.cwd, path), 'utf8')).resolves.toBe('tracked contents')
     await source.shutdown()
     await f.source.shutdown()
+  })
+  it('reads ordinary conflicts without procfs, refusing linked parents and unavailable helpers', async () => {
+    vi.stubEnv('PION_GIT_FS_HELPER', undefined)
+    const f = await fixture()
+    if (process.platform === 'linux') vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+    const folder = join(f.cwd, 'folder')
+    await mkdir(folder)
+    await writeFile(join(folder, 'file'), 'first')
+    f.setConflict('folder/file')
+    const first = await f.source.captureSource(f.cwd)
+    await writeFile(join(folder, 'file'), 'second')
+    expect((await f.source.captureSource(f.cwd)).revision).not.toBe(first.revision)
+    await symlink(folder, join(f.cwd, 'linked'), 'junction')
+    f.setConflict('linked/file')
+    await expect(f.source.captureSource(f.cwd)).rejects.toThrow('symlink ancestor')
+    f.setConflict('folder/file')
+    await mkdir(join(f.cwd, '.git/rebase-merge'))
+    await expect(f.source.captureSource(f.cwd)).rejects.toThrow('handle-relative filesystem helper unavailable')
+    expect(f.assertTrusted).not.toHaveBeenCalled()
+    await f.source.shutdown()
+  })
+  withFs('captures nested operation directories, link entries and conflict directories by identity', async () => {
+    useHelper()
+    const f = await fixture()
+    const admin = join(f.cwd, '.git', 'rebase-merge')
+    await mkdir(join(admin, '子目录'), { recursive: true })
+    const todo = join(admin, '子目录', 'todo')
+    await writeFile(todo, 'abc')
+    const work = join(f.cwd, 'work')
+    await mkdir(work)
+    await symlink(f.cwd, join(work, 'loop'), 'junction')
+    f.setConflict('work')
+    const first = await f.source.captureSource(f.cwd)
+    expect(await f.source.captureSource(f.cwd)).toEqual(first)
+    await writeFile(todo, 'xyz')
+    const changed = await f.source.captureSource(f.cwd)
+    expect(changed.revision).not.toBe(first.revision)
+    await mkdir(join(work, 'empty'))
+    expect((await f.source.captureSource(f.cwd)).revision).not.toBe(changed.revision)
+    await f.source.shutdown()
+  })
+  withFs('rechecks policy with the temporary file held, then removes only its own staging entry', async () => {
+    useHelper()
+    const f = await fixture(true)
+    const file = 'sub/文 件'
+    await mkdir(join(f.cwd, 'sub'))
+    await writeFile(join(f.cwd, file), 'original')
+    f.setConflict(file)
+    const resolveConflict: GitService['resolveConflict'] = async (root, _id, path, _strategy, content, filesystem) => {
+      await filesystem!.writeContent(root, path, content!)
+      throw new Error('unexpected publication')
+    }
+    const source = f.withConflict(resolveConflict)
+    const args = { ...await source.captureSource(f.cwd), snapshotId: 'old', path: file, confirmed: true,
+      sideEffectsConfirmed: true, strategy: 'content', content: '解决\0\n', reviewReceipt: 'issued' } as const
+    f.assertTrusted.mockImplementation(() => {
+      if (readdirSync(join(f.cwd, 'sub')).some(name => name.startsWith('.pion-merge-'))) throw new Error('policy tightened')
+    })
+    await expect(source.mutateConflict!(f.cwd, { operation: 'resolveConflict', args }, () => {})).rejects.toThrow('policy tightened')
+    expect(readdirSync(join(f.cwd, 'sub'))).toEqual(['文 件'])
+    expect(await readFile(join(f.cwd, file), 'utf8')).toBe('original')
+    await source.shutdown(); await f.source.shutdown()
   })
   it('reuses original selected-patch service through guarded fixed check/apply argv and actual close', async () => {
     const f = await fixture(true)
@@ -576,6 +661,39 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     f.invalidRegistry()
     await expect(f.source.listWorktrees(f.cwd)).rejects.toThrow('Malformed')
     await f.source.shutdown()
+  })
+  it('maps Git for Windows drive and UNC paths, keeping the selected HEAD and slash-separated ref', async () => {
+    const f = await fixture(true)
+    const root = 'C:\\Repo One', linked = '\\\\server\\share\\工作树'
+    const registration = `worktree C:/Repo One\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0\0`
+      + `worktree //server/share/工作树\0HEAD ${'b'.repeat(40)}\0branch refs/heads/topic/new\0\0`
+    f.runner.run.mockImplementation(async (_id, spec, emit) => {
+      expect(spec.args.slice(-4)).toEqual(['worktree', 'list', '--porcelain', '-z'])
+      emit({ stream: 'stdout', text: registration })
+      return { exitCode: 0, durationMs: 1, cancelled: false, timedOut: false,
+        closeReceipt: { version: 1, boundary: 'child-and-stdio-closed' } }
+    })
+    vi.resetModules()
+    vi.doMock('node:path', () => ({ ...win32, default: win32 }))
+    try {
+      const { createNativeP4GitSource } = await import('../../../../src/host/native/business/git-source')
+      const run = vi.fn<NativeWorktreeLifecyclePort['run']>().mockRejectedValue(new Error('stop before write'))
+      const source = createNativeP4GitSource({ git: f.git, runner: f.runner, assertCurrent() {}, assertTrusted() {}, assertMutationReady() {},
+        worktreeLifecycle: { terminal: { kind: 'disabled' }, assertReady() {}, run } })
+      await expect(source.listWorktrees(linked)).resolves.toEqual([
+        { cwd: root, name: 'main', gitBranch: 'main', isMain: true },
+        { cwd: linked, name: 'topic/new', gitBranch: 'topic/new', isMain: false }
+      ])
+      await expect(source.listWorktrees('C:\\Repo One\\sub')).rejects.toThrow('registration missing')
+      const args = { root: linked, snapshotId: 's', stamp: 't', revision: 'r', confirmed: true, sideEffectsConfirmed: true, cwd: null, branch: 'next' } as const
+      await expect(source.mutateWorktree!('createWorktree', args, 1, () => {})).rejects.toThrow('stop before write')
+      expect(run).toHaveBeenCalledWith(expect.objectContaining({ mainRoot: root, expectedHead: 'b'.repeat(40) }))
+      await source.shutdown()
+    } finally {
+      vi.doUnmock('node:path')
+      vi.resetModules()
+      await f.source.shutdown()
+    }
   })
   it('settles missing close receipts without a synthetic shutdown slot', async () => {
     const f = await fixture()

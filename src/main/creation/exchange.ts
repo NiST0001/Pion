@@ -182,9 +182,12 @@ function resolver(open: OpenProject, file: string, notes: Set<string>) {
   }
   return (ref: AssetLink) => {
     if (!ref.target_url) throw new Error('OTIO 外部素材缺少路径')
-    const url = new URL(ref.target_url, pathToFileURL(file))
+    // Keep a foreign desktop's path usable for the ID/name lookup, even without a local drive letter.
+    const url = /^[a-z]:[\\/]/i.test(ref.target_url) ? pathToFileURL(ref.target_url, { windows: true })
+      : new URL(ref.target_url, pathToFileURL(file))
     if (url.protocol !== 'file:') throw new Error(`OTIO 仅支持本机素材路径：${ref.target_url}`)
-    const path = fileURLToPath(url)
+    const windows = process.platform === 'win32' && (!!url.hostname || /^\/[a-z]:\//i.test(url.pathname))
+    const path = fileURLToPath(url, { windows })
     const id = ref.metadata?.oneiron?.assetId
     const exact = paths.get(path) ?? (id && ids.get(id))
     if (exact) return exact

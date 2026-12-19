@@ -1,6 +1,6 @@
 [package]
 name = "oneiron-files"
-description = "Local file browser model and Linux desktop operations"
+description = "Local file browser model and desktop operations for Oneiron"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"

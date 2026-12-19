@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, rename, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { sessionFileParts } from '../agent/agent-bridge/session-source'
 import { isDeepStrictEqual } from 'node:util'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { botSettings, dailyDefault, type Bot, type BotDraft, type DailyCollection, type Embedding, type RoleProfile } from '../../shared/bots'
@@ -166,7 +167,27 @@ export class BotRepository {
   async open() {
     const bot = await this.read()
     if (bot.status === 'archived') throw new Error('请先恢复智能体')
-    if (!bot.sessionPath) {
+    if (bot.sessionPath && dirname(bot.sessionPath) !== this.paths.sessions) {
+      // A copied profile retains the old absolute paths in PostgreSQL and the SDK header.
+      // Work exclusively on the local copy, even when the source still exists.
+      const path = join(this.paths.sessions, basename(bot.sessionPath))
+      const { header, body } = sessionFileParts(await readFile(path))
+      const previous = join(dirname(dirname(bot.sessionPath)), 'files')
+      if (header.type !== 'session' || header.id !== bot.sessionId || (header.cwd !== previous && header.cwd !== bot.cwd)) {
+        throw new Error('迁移后的智能体会话身份与登记信息不符')
+      }
+      // A retry after an interrupted database commit can reuse the published header.
+      if (header.cwd !== bot.cwd) {
+        const staged = path + '.' + randomUUID() + '.tmp'
+        await writeFile(staged, [JSON.stringify({ ...header, cwd: bot.cwd }), body], { flag: 'wx' })
+        await rename(staged, path)
+      }
+      await this.pg.use('pion_core', db => transaction(db, async () => {
+        await db.query('UPDATE pion.workspace_bindings SET canonical_cwd=$1 WHERE id=$2', [bot.cwd, bot.workspaceBindingId])
+        await db.query('UPDATE pion.bot_conversations SET session_path=$1 WHERE bot_id=$2', [path, bot.botId])
+      }))
+      bot.sessionPath = path
+    } else if (!bot.sessionPath) {
       // Materialize the SDK header for GPUI selection, history and drafts before the first send.
       const manager = SessionManager.create(bot.cwd, this.paths.sessions)
       bot.sessionPath = manager.getSessionFile()!

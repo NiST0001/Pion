@@ -1,7 +1,13 @@
 //! A worker owns a batch; UI hosts sample its progress and answer conflicts.
 use chrono::Local;
-use std::{ffi::CString, fs::{self, File}, io::{self, Read, Write},
-    os::unix::{ffi::OsStrExt, fs::{MetadataExt, symlink}}, path::{Component, Path, PathBuf}, process::{Command, Stdio},
+#[cfg(unix)]
+use std::{ffi::CString, os::unix::{ffi::OsStrExt, fs::{MetadataExt, symlink}}};
+#[cfg(windows)]
+use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+#[cfg(windows)]
+use crate::windows::{identity, publish, set_modified};
+use std::{fs::{self, File}, io::{self, Read, Write},
+    path::{Component, Path, PathBuf}, process::{Command, Stdio},
     sync::{Mutex, Condvar, atomic::{AtomicU64, Ordering}}, time::Duration};
 use url::Url;
 
@@ -70,8 +76,8 @@ impl Batch {
         }))
     }
     fn inverse(&mut self, step: Step) -> Result<()> {
-        let meta = step.source().symlink_metadata()?;
-        self.0.push((step, Some((meta.dev(), meta.ino()))));
+        let id = identity(step.source())?;
+        self.0.push((step, Some(id)));
         Ok(())
     }
 }
@@ -95,9 +101,16 @@ pub fn renamed(src: &Path, pattern: &str, number: usize, folder: bool) -> Result
 }
 
 pub fn trash_root() -> io::Result<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
-        .or_else(|| std::env::home_dir().map(|p| p.join(".local/share")))
-        .map(|p| p.join("Trash")).ok_or_else(|| error("回收站路径未配置"))
+    #[cfg(target_os = "linux")]
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+        .or_else(|| std::env::home_dir().map(|p| p.join(".local/share")));
+    #[cfg(target_os = "macos")]
+    let data = std::env::home_dir().map(|p| p.join("Library/Application Support/oneiron"));
+    #[cfg(windows)]
+    let data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute())
+        .or_else(|| std::env::home_dir().map(|p| p.join("AppData").join("Local")))
+        .map(|p| p.join("oneiron"));
+    data.map(|p| p.join("Trash")).ok_or_else(|| error("回收站路径未配置"))
 }
 
 fn info_file(root: &Path, file: &Path) -> PathBuf {
@@ -109,7 +122,7 @@ fn info_file(root: &Path, file: &Path) -> PathBuf {
 pub fn original(root: &Path, file: &Path) -> Result<PathBuf> {
     let info = fs::read_to_string(info_file(root, file))?;
     info.lines().find_map(|s| s.strip_prefix("Path=/"))
-        .and_then(|s| Url::parse(&format!("file:///{s}")).ok()?.to_file_path().ok())
+        .and_then(|s| Url::parse(&format!("file:/{s}")).ok()?.to_file_path().ok())
         .ok_or_else(|| error("缺少回收站原路径"))
 }
 
@@ -120,17 +133,30 @@ fn numbered(path: &Path, i: usize, folder: bool) -> PathBuf {
     path.with_file_name(name)
 }
 
+#[cfg(unix)]
+fn identity(path: &Path) -> Result<(u64, u64)> {
+    let meta = path.symlink_metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
 // Atomic publication with the same no-clobber semantics as create_new().
+#[cfg(unix)]
 fn publish(from: &Path, to: &Path) -> Result<()> {
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
+    #[cfg(target_os = "linux")]
     let result = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
     if result != 0 { return Err(io::Error::last_os_error()); }
     Ok(())
 }
 
 fn remove(path: &Path) -> Result<()> {
-    if path.symlink_metadata()?.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
+    let kind = path.symlink_metadata()?.file_type();
+    #[cfg(windows)]
+    if kind.is_symlink_dir() { return fs::remove_dir(path); }
+    if kind.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
 }
 
 fn size(path: &Path, control: &Control) -> Result<u64> {
@@ -145,7 +171,13 @@ fn size(path: &Path, control: &Control) -> Result<u64> {
 fn copy(src: &Path, dst: &Path, control: &Control) -> Result<()> {
     control.tick(0)?;
     let meta = src.symlink_metadata()?;
-    if meta.is_symlink() { return symlink(fs::read_link(src)?, dst); }
+    if meta.is_symlink() {
+        let target = fs::read_link(src)?;
+        #[cfg(unix)]
+        return symlink(target, dst);
+        #[cfg(windows)]
+        return if meta.file_type().is_symlink_dir() { symlink_dir(target, dst) } else { symlink_file(target, dst) };
+    }
     if meta.is_dir() {
         fs::create_dir(dst)?;
         for item in fs::read_dir(src)? {
@@ -163,7 +195,10 @@ fn copy(src: &Path, dst: &Path, control: &Control) -> Result<()> {
             control.tick(n as u64)?;
         }
     } else { return Err(error("特殊文件无法复制")); }
+    #[cfg(unix)]
     File::open(dst)?.set_modified(meta.modified()?)?;
+    #[cfg(windows)]
+    set_modified(dst, meta.modified()?)?;
     fs::set_permissions(dst, meta.permissions())
 }
 
@@ -189,7 +224,7 @@ fn check_tree(src: &Path, dst: &Path) -> Result<()> {
 
 fn relocate(src: &Path, dst: &Path, control: &Control) -> Result<()> {
     match publish(src, dst) {
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
             let stage = Stage::new(dst.parent().unwrap())?;
             let out = stage.0.join("data");
             let bytes = size(src, control)?;
@@ -209,7 +244,9 @@ fn trash(src: &Path, root: &Path, control: &Control) -> Result<PathBuf> {
     fs::create_dir_all(&files)?;
     fs::create_dir_all(root.join("info"))?;
     let url = Url::from_file_path(src).map_err(|_| error("路径无效"))?;
-    let data = format!("[Trash Info]\nPath={}\nDeletionDate={}\n", url.path(), Local::now().format("%Y-%m-%dT%H:%M:%S"));
+    // Preserve the server in UNC paths as //server/share/... .
+    let path = if url.has_host() { url.as_str().strip_prefix("file:").unwrap() } else { url.path() };
+    let data = format!("[Trash Info]\nPath={path}\nDeletionDate={}\n", Local::now().format("%Y-%m-%dT%H:%M:%S"));
     let mut dst = base.clone();
     for i in 1.. {
         let info = info_file(root, &dst);
@@ -239,8 +276,10 @@ fn archive(cmd: &mut Command, control: &Control) -> Result<()> {
         if cancel { let _ = child.kill(); child.wait()?; return Err(error("任务已取消")); }
         if paused {
             // The child is still owned (unreaped) while paused.
+            #[cfg(unix)]
             unsafe { libc::kill(child.id() as i32, libc::SIGSTOP); }
             let _ = control.tick(0);
+            #[cfg(unix)]
             unsafe { libc::kill(child.id() as i32, libc::SIGCONT); }
         }
         std::thread::sleep(Duration::from_millis(60));
@@ -272,16 +311,24 @@ fn execute(step: Step, root: &Path, control: &Control, report: &mut Report) -> R
     let parent = dst.parent().ok_or_else(|| error("缺少目标目录"))?.to_owned();
     let mut replace = false;
     if dst.symlink_metadata().is_ok() {
-        if moving && dst == src { report.skipped += 1; return Ok(()); }
-        let decision = if matches!(step, Copy(..)) && src == dst { Decision::KeepBoth } else { control.decide(&dst)? };
-        match decision {
-            Decision::Skip => { report.skipped += 1; return Ok(()); }
-            Decision::KeepBoth => {
-                let folder = dst.is_dir();
-                let base = dst.clone();
-                for i in 1.. { dst = numbered(&base, i, folder); if dst.symlink_metadata().is_err() { break; } }
+        let copying = matches!(step, Copy(..));
+        // Case-insensitive volumes can expose the source under the requested spelling.
+        let same = src == dst || cfg!(any(windows, target_os = "macos")) && (moving || copying)
+            && identity(&src)? == identity(&dst)?;
+        if moving && same {
+            if src == dst { report.skipped += 1; return Ok(()); }
+            // Let the filesystem perform a case-only rename, without trashing the source.
+        } else {
+            let decision = if copying && same { Decision::KeepBoth } else { control.decide(&dst)? };
+            match decision {
+                Decision::Skip => { report.skipped += 1; return Ok(()); }
+                Decision::KeepBoth => {
+                    let folder = dst.is_dir();
+                    let base = dst.clone();
+                    for i in 1.. { dst = numbered(&base, i, folder); if dst.symlink_metadata().is_err() { break; } }
+                }
+                Decision::Replace => replace = true,
             }
-            Decision::Replace => replace = true,
         }
     }
     if matches!(step, Copy(..) | Move(..) | Restore(_)) { check_tree(&src, &dst)?; }
@@ -291,7 +338,7 @@ fn execute(step: Step, root: &Path, control: &Control, report: &mut Report) -> R
         Create(_, true) => fs::create_dir(&ready)?, Create(_, false) => { File::create_new(&ready)?; }
         Copy(from, _) => copy(&from, &ready, control)?,
         Pack(paths, _) => {
-            let mut cmd = Command::new("bsdtar");
+            let mut cmd = Command::new(crate::BSDTAR);
             cmd.args(["--format", "zip", "-cf"]).arg(&ready).arg("--");
             for path in paths {
                 check_tree(&path, &dst)?;
@@ -301,7 +348,7 @@ fn execute(step: Step, root: &Path, control: &Control, report: &mut Report) -> R
         }
         Unpack(from, _) => {
             fs::create_dir(&ready)?;
-            archive(Command::new("bsdtar").arg("-xf").arg(from).arg("-C").arg(&ready), control)?;
+            archive(Command::new(crate::BSDTAR).arg("-xf").arg(from).arg("-C").arg(&ready), control)?;
         }
         _ => ()
     }
@@ -326,11 +373,11 @@ pub fn run(batch: Batch, root: &Path, control: &Control) -> Report {
             control.state.lock().unwrap().total += bytes;
         }
     }
-    for (step, identity) in batch.0 {
+    for (step, expected) in batch.0 {
         if control.tick(0).is_err() { break; }
         let path = step.source().to_owned();
         control.state.lock().unwrap().current = path.clone();
-        let result = if identity.is_some_and(|id| path.symlink_metadata().map(|m| (m.dev(), m.ino())).ok() != Some(id)) {
+        let result = if expected.is_some_and(|id| identity(&path).ok() != Some(id)) {
             Err(error("原操作目标已变更"))
         } else { execute(step, root, control, &mut report) };
         if let Err(e) = result { report.errors.push(format!("{} · {e}", path.display())); }

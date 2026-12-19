@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Usage } from '@earendil-works/pi-ai'
 import type { RunToolTiming, TokenUsage } from '../../../src/shared/operations'
 import { AgentBridge } from '../../../src/main/agent/agent-bridge'
+import type { BridgeRuntime } from '../../../src/main/agent/agent-bridge/runtime'
+import { SUBAGENT_SESSION_WIDGET_KEY } from '../../../src/shared/subagent-sessions'
 import type { BackendRecord } from '../../../src/main/agent/types'
 import { applyBackendEvent } from '../../../src/main/agent/backend-events'
 import type { ToolReceiptArchive } from '../../../src/main/agent/tool-receipt-archive'
@@ -17,7 +19,7 @@ function setup() {
     activeKey: 'a', win: { webContents: { id: 1 } }, desiredModes: new Map(),
     backendPool: { get: (key: string) => key === backend.key ? backend : undefined },
     getActiveBackend: () => backend, pushSessionInfo: push, clearSubagentPermissions: vi.fn()
-  }) as AgentBridge
+  }) as BridgeRuntime
   return { backend, bridge, push }
 }
 
@@ -48,14 +50,14 @@ it('toggles subagents on the running build session through turn changes and keep
   h.backend.busy = true
   const state = await h.backend.client.getState()
   vi.mocked(h.backend.client.getState).mockImplementation(async () => {
-    h.bridge['dispatchLifecycle'](h.backend).generation++
+    h.bridge.dispatchLifecycle(h.backend).generation++
     return { ...state, isStreaming: true }
   })
   await h.bridge.setSubagentsMode(true, 'a', 1)
   expect(h.backend.subagentsEnabled).toBe(true)
   await h.bridge.setSubagentsMode(false, 'a', 1)
   expect(h.backend.subagentsEnabled).toBe(false)
-  h.bridge['desiredModes'].set('a', 'plan')
+  h.bridge.desiredModes.set('a', 'plan')
   await expect(h.bridge.setSubagentsMode(true, 'a', 1)).rejects.toThrow('计划模式')
   expect(vi.mocked(h.backend.client.prompt).mock.calls).toEqual([['/pion-subagents on'], ['/pion-subagents off']])
   expect(h.backend.busy).toBe(true)
@@ -225,11 +227,7 @@ function billingHarness() {
     activeKey: backend.key, backendPool: pool, desiredModes: new Map(),
     runStore: { update, get: (id: string) => runs.get(id), recordUsageEntry }, win: { webContents: { send } },
     clearSubagentPermissions, pushSessionInfo: vi.fn(), refreshSidebarSessions: vi.fn()
-  }) as {
-    trackBackendEvent: (backend: BackendRecord, event: unknown, type: string) => void
-    attachBackendEvents: (backend: BackendRecord) => void
-    configureToolReceiptArchive: (archive: ToolReceiptArchive) => void
-  }
+  }) as BridgeRuntime
   bridge.attachBackendEvents(backend)
   const emit = (type: string, fields: Record<string, unknown> = {}) => listener({ type, ...fields })
   return { bridge, backend, pool, run, runs, update, send, clearSubagentPermissions, recordUsageEntry, emit }
@@ -268,9 +266,14 @@ describe('completed native receipt recycling', () => {
     expect(next.usage.total).toBe(0)
     expect(next.tools).toEqual([])
     h.emit('tool_execution_start', { toolCallId: 'fresh-batch', toolName: 'oneiron_subagents' })
-    const source = AgentBridge.prototype as unknown as { getSubagentSourceReceipt(backend: BackendRecord, id: string): unknown }
-    expect(source.getSubagentSourceReceipt.call(h.bridge, h.backend, 'fresh-batch')).toBe(h.backend.nativeToolReceipts!.get('fresh-batch'))
-    expect(h.backend.nativeToolReceipts!.has('fresh-batch')).toBe(true)
+    h.backend.subagentViewNonce = 'nonce'
+    const consume = vi.spyOn(h.bridge.subagentSessions(), 'consume')
+    h.emit('extension_ui_request', { method: 'setWidget', widgetKey: SUBAGENT_SESSION_WIDGET_KEY })
+    const getSource = consume.mock.calls[0][2]
+    const receipt = h.backend.nativeToolReceipts!.get('fresh-batch')
+    expect(receipt).toMatchObject({ state: 'running', runId: 'next' })
+    expect(getSource('fresh-batch')).toBe(receipt)
+    expect(getSource('paid-0')).toBeUndefined()
   })
 
   it('recycles 800 completed nested leaves while retaining their running root and once-only usage', () => {

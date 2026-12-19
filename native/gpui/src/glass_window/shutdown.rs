@@ -24,7 +24,7 @@ fn retire_window(owner: &Graphics, cx: &mut App) -> Result<Option<gpui::Task<()>
     let handle = owner.borrow().window;
     let Some(handle) = handle else { return Ok(None); };
     handle.update(cx, |_, window, cx| {
-        if let Some(toplevel) = gpui_linux::startup_toplevel(window) { toplevel.park(); }
+        if let Some(toplevel) = crate::desktop::startup_toplevel(window) { toplevel.park(); }
         window.disable_focus(cx);
         window.set_input_region(Some(&[]));
         let root = RootView::for_window(window, cx)?;

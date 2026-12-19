@@ -95,6 +95,9 @@ it('cancellation joins the same original child instead of substituting a synthet
   const process = child(); mocks.spawn.mockReturnValue(process)
   const runner = new NativeSystemHelperRunner()
   const work = runner.run('one', { executable: '/fixture/helper', args: [], cwd: '/', timeoutMs: 0, captureOutput: false }, () => {})
+  expect(mocks.spawn).toHaveBeenCalledWith('/fixture/helper', [], expect.objectContaining({
+    shell: false, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore']
+  }))
   let cancelled = false
   const stopping = runner.cancel('one').then(() => { cancelled = true })
   await tick()

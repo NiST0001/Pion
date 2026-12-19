@@ -2,6 +2,7 @@
 use serde_json::{json, Value};
 use crate::agent_wire::AgentMethod;
 use crate::agent_wire::SAFE_INTEGER as SAFE;
+use crate::native_paths::is_absolute;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraftKey { pub cwd: String, pub session_path: Option<String>, pub session_id: Option<String>, pub local_draft_id: Option<String> }
 impl DraftKey {
@@ -9,19 +10,23 @@ impl DraftKey {
         let o = v.as_object()?;
         if o.len() != 4 || !["cwd", "sessionPath", "sessionId", "localDraftId"].iter().all(|k| o.contains_key(*k)) { return None; }
         let cwd = v["cwd"].as_str()?.to_owned();
-        let nullable = |k: &str| if v[k].is_null() { Some(None) } else { v[k].as_str().filter(|s| !s.is_empty() && (k != "sessionPath" || !s.contains('\0'))).map(|s| Some(s.to_owned())) };
+        let nullable = |k: &str| if v[k].is_null() { Some(None) } else { v[k].as_str().filter(|s| !s.is_empty()).map(|s| Some(s.to_owned())) };
         let key = Self { cwd, session_path: nullable("sessionPath")?, session_id: nullable("sessionId")?, local_draft_id: nullable("localDraftId")? };
-        if !key.cwd.starts_with('/') || key.cwd.contains('\0') { return None; }
+        if !is_absolute(&key.cwd) { return None; }
         match &key.session_path {
-            Some(p) if p.starts_with('/') && key.session_id.is_some() && key.local_draft_id.is_none() => Some(key),
+            Some(p) if is_absolute(p) && key.session_id.is_some() && key.local_draft_id.is_none() => Some(key),
             None if key.session_id.is_none() && key.local_draft_id.as_deref().is_some_and(uuid_v4) => Some(key), _ => None,
         }
     }
     pub fn wire(&self) -> Value { json!({"cwd":self.cwd,"sessionPath":self.session_path,"sessionId":self.session_id,"localDraftId":self.local_draft_id}) }
 }
 pub use crate::agent_wire::uuid_v4;
-/// Linux kernel UUID source, invoked only by an explicit new-draft action.
-pub fn new_local_id() -> Option<String> { let s = std::fs::read_to_string("/proc/sys/kernel/random/uuid").ok()?.trim().to_owned(); uuid_v4(&s).then_some(s) }
+/// Set the UUID v4 version and variant bits on the platform's 128 random bits.
+pub fn new_local_id() -> Option<String> {
+    let hex = crate::clipboard_transfer::nonce().ok()?;
+    let variant = (u16::from_str_radix(&hex[16..20], 16).ok()? & 0x3fff) | 0x8000;
+    Some(format!("{}-{}-4{}-{variant:04x}-{}", &hex[..8], &hex[8..12], &hex[13..16], &hex[20..]))
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Content { pub revision: u64, pub text: String, pub attachments: Vec<String>, pub references: Vec<String> }
 impl Content { pub fn empty(&self) -> bool { self.text.is_empty() && self.attachments.is_empty() && self.references.is_empty() } }
@@ -129,7 +134,7 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
     if !t.as_object().is_some_and(|o| o.len() == 4 && ["cwd", "sessionPath", "sessionId", "selectionRevision"].iter().all(|k| o.contains_key(*k)))
         || t["cwd"] != key.cwd || !t["selectionRevision"].as_u64().is_some_and(|n| n > 0 && n <= SAFE) { return false; }
     let target_identity_valid = (t["sessionPath"].is_null() && t["sessionId"].is_null())
-        || (t["sessionPath"].as_str().is_some_and(|p| p.starts_with('/') && !p.contains('\0'))
+        || (t["sessionPath"].as_str().is_some_and(is_absolute)
             && t["sessionId"].as_str().is_some_and(|s| !s.is_empty()));
     if !target_identity_valid || (method != AgentMethod::DraftsClear
         && (t["sessionPath"] != json!(key.session_path) || t["sessionId"] != json!(key.session_id))) { return false; }
@@ -139,17 +144,32 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
 }
 #[cfg(test)] mod tests {
     use super::*;
+    const CWD: &str = if cfg!(windows) { r"C:\项目" } else { "/x" };
+    const SESSION: &str = if cfg!(windows) { r"\\server\share\a.jsonl" } else { "/x/a.jsonl" };
+
+    #[test] fn saved_drafts_keep_native_paths_and_reject_relative_identity() {
+        let mut p = json!({"key":{"cwd":CWD,"sessionPath":SESSION,"sessionId":"a","localDraftId":null},
+            "target":{"cwd":CWD,"sessionPath":SESSION,"sessionId":"a","selectionRevision":1},
+            "expectedRevision":0,"text":"draft","attachmentIds":[],"referenceIds":[]});
+        assert!(valid_params(AgentMethod::DraftsSave, &p));
+        assert_eq!(DraftKey::parse(&p["key"]).unwrap().wire(), p["key"]);
+        for path in ["relative.jsonl", "C:relative.jsonl", "a\0b"] {
+            p["key"]["sessionPath"] = json!(path);
+            p["target"]["sessionPath"] = json!(path);
+            assert!(!valid_params(AgentMethod::DraftsSave, &p));
+        }
+    }
     #[test] fn draft_text_has_no_independent_character_cap() {
-        let mut p = json!({"key":{"cwd":"/x","sessionPath":null,"sessionId":null,
+        let mut p = json!({"key":{"cwd":CWD,"sessionPath":null,"sessionId":null,
             "localDraftId":"d80d353f-08d4-44f4-9c17-06f376b33c45"},
-            "target":{"cwd":"/x","sessionPath":null,"sessionId":null,"selectionRevision":1},
+            "target":{"cwd":CWD,"sessionPath":null,"sessionId":null,"selectionRevision":1},
             "expectedRevision":0,"text":"界".repeat(17_000),"attachmentIds":[],"referenceIds":[]});
         assert!(valid_params(AgentMethod::DraftsSave, &p));
         p["text"] = json!("invalid\0text");
         assert!(valid_params(AgentMethod::DraftsSave, &p));
     }
     #[test] fn consumers_final_drafts_keep_actual_ids_paths_and_cas() {
-        let path = format!("/{}", "x".repeat(5000));
+        let path = format!("{CWD}{}", "x".repeat(5000));
         let mut p = json!({"key":{"cwd":path,"sessionPath":null,"sessionId":null,
             "localDraftId":"d80d353f-08d4-44f4-9c17-06f376b33c45"},
             "target":{"cwd":path,"sessionPath":null,"sessionId":null,"selectionRevision":1},
@@ -162,8 +182,8 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
         p["expectedRevision"] = json!(SAFE + 1);
         assert!(!valid_params(AgentMethod::DraftsSave, &p));
         p["expectedRevision"] = json!(0);
-        p["key"]["cwd"] = json!("/x\0y");
-        p["target"]["cwd"] = json!("/x\0y");
+        p["key"]["cwd"] = json!(format!("{CWD}\0y"));
+        p["target"]["cwd"] = p["key"]["cwd"].clone();
         assert!(!valid_params(AgentMethod::DraftsSave, &p));
     }
     #[test] fn list_pages_are_strict_transactional_and_reject_cursor_loops() {
@@ -171,7 +191,7 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
         assert!(valid_params(AgentMethod::DraftsList, &json!({"cursor":cursor})));
         assert!(!valid_params(AgentMethod::DraftsList, &json!({"cursor":cursor,"offset":1})));
         assert!(!valid_params(AgentMethod::DraftsList, &json!({"cursor":null})));
-        let row = json!({"key":{"cwd":"/x","sessionPath":null,"sessionId":null,
+        let row = json!({"key":{"cwd":CWD,"sessionPath":null,"sessionId":null,
             "localDraftId":"d80d353f-08d4-44f4-9c17-06f376b33c45"},"revision":2,"present":true});
         let mut pages = ListPages::default();
         assert!(pages.accept(&json!({"drafts":[row.clone(),{}],"nextCursor":cursor})).is_none());
@@ -187,32 +207,32 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
         p.failed = true; assert!(!p.drained(&c));
     }
     #[test] fn private_ids_and_exact_target_are_required_by_journal_wire() {
-        let key = json!({"cwd":"/x","sessionPath":null,"sessionId":null,"localDraftId":"d80d353f-08d4-44f4-9c17-06f376b33c45"});
-        let mut p = json!({"key":key,"target":{"cwd":"/x","sessionPath":null,"sessionId":null,"selectionRevision":4},
+        let key = json!({"cwd":CWD,"sessionPath":null,"sessionId":null,"localDraftId":"d80d353f-08d4-44f4-9c17-06f376b33c45"});
+        let mut p = json!({"key":key,"target":{"cwd":CWD,"sessionPath":null,"sessionId":null,"selectionRevision":4},
             "expectedRevision":7,"text":"draft","attachmentIds":["attachment-d80d353f-08d4-44f4-9c17-06f376b33c45"],"referenceIds":[]});
         assert!(valid_params(AgentMethod::DraftsSave, &p));
         assert!(crate::agent_wire::validate_request(crate::agent_wire::AgentMode::ReadOnly, AgentMethod::DraftsSave, &p).is_err());
         p["target"]["cwd"] = json!("/other"); assert!(!valid_params(AgentMethod::DraftsSave, &p));
-        p["target"]["cwd"] = json!("/x"); p["attachmentIds"][0] = json!("d80d353f-08d4-44f4-9c17-06f376b33c45");
+        p["target"]["cwd"] = json!(CWD); p["attachmentIds"][0] = json!("d80d353f-08d4-44f4-9c17-06f376b33c45");
         assert!(!valid_params(AgentMethod::DraftsSave, &p));
         assert!(valid_params(AgentMethod::DraftsList, &Value::Null));
         assert!(!valid_params(AgentMethod::DraftsList, &json!({})));
     }
     #[test] fn clear_retains_original_key_but_uses_adopted_target_only_in_same_cwd() {
-        let key = json!({"cwd":"/x","sessionPath":null,"sessionId":null,"localDraftId":"d80d353f-08d4-44f4-9c17-06f376b33c45"});
-        let mut p = json!({"key":key,"target":{"cwd":"/x","sessionPath":"/sdk/session.jsonl","sessionId":"actual","selectionRevision":8},"expectedRevision":3});
+        let key = json!({"cwd":CWD,"sessionPath":null,"sessionId":null,"localDraftId":"d80d353f-08d4-44f4-9c17-06f376b33c45"});
+        let mut p = json!({"key":key,"target":{"cwd":CWD,"sessionPath":SESSION,"sessionId":"actual","selectionRevision":8},"expectedRevision":3});
         assert!(valid_params(AgentMethod::DraftsClear, &p));
         let load = json!({"key":p["key"],"target":p["target"]});
         assert!(!valid_params(AgentMethod::DraftsLoad, &load));
         let save = json!({"key":p["key"],"target":p["target"],"expectedRevision":3,"text":"draft","attachmentIds":[],"referenceIds":[]});
         assert!(!valid_params(AgentMethod::DraftsSave, &save));
         p["target"]["cwd"] = json!("/other"); assert!(!valid_params(AgentMethod::DraftsClear, &p));
-        p["target"]["cwd"] = json!("/x"); p["target"]["sessionId"] = Value::Null;
+        p["target"]["cwd"] = json!(CWD); p["target"]["sessionId"] = Value::Null;
         assert!(!valid_params(AgentMethod::DraftsClear, &p));
     }
     #[test] fn fresh_bind_is_metadata_only_and_keeps_hidden_loaded_source() {
-        let key = json!({"cwd":"/x","sessionPath":"/x/a.jsonl","sessionId":"a","localDraftId":null});
-        let old = json!({"cwd":"/x","sessionPath":"/x/a.jsonl","sessionId":"a","selectionRevision":1});
+        let key = json!({"cwd":CWD,"sessionPath":SESSION,"sessionId":"a","localDraftId":null});
+        let old = json!({"cwd":CWD,"sessionPath":SESSION,"sessionId":"a","selectionRevision":1});
         let mut fresh = old.clone(); fresh["selectionRevision"] = json!(3);
         let bind = json!({"key":key,"target":fresh});
         assert!(valid_params(AgentMethod::DraftsBind, &bind));
@@ -225,7 +245,7 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
         assert!(p.can_bind(0, false)); assert!(!p.can_bind(1, true));
     }
     #[test] fn uncertain_write_requires_bound_cas_and_preserves_captured_content() {
-        let key = DraftKey::parse(&json!({"cwd":"/x","sessionPath":"/x/a.jsonl","sessionId":"a","localDraftId":null})).unwrap();
+        let key = DraftKey::parse(&json!({"cwd":CWD,"sessionPath":SESSION,"sessionId":"a","localDraftId":null})).unwrap();
         let c = Content { revision: 7, text: "captured".into(), attachments: vec!["owned-id".into()], references: vec![] };
         let mut p = Persistence::default(); p.revision = 4;
         p.uncertain = Some(Flight { ticket: 1, epoch: 1, selection: 1, method: AgentMethod::DraftsSave,
@@ -236,8 +256,8 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
         assert_eq!(p.uncertain.as_ref().unwrap().captured, c);
     }
     fn saved_with_metadata() -> (Persistence, Content) {
-        let key = DraftKey::parse(&json!({"cwd":"/x","sessionPath":"/x/a.jsonl","sessionId":"a","localDraftId":null})).unwrap();
-        let target = json!({"cwd":"/x","sessionPath":"/x/a.jsonl","sessionId":"a","selectionRevision":3});
+        let key = DraftKey::parse(&json!({"cwd":CWD,"sessionPath":SESSION,"sessionId":"a","localDraftId":null})).unwrap();
+        let target = json!({"cwd":CWD,"sessionPath":SESSION,"sessionId":"a","selectionRevision":3});
         let c = Content { revision: 9, text: "draft".into(), attachments: vec!["jpeg-metadata".into()], references: vec!["reference-metadata".into()] };
         let mut p = Persistence::default(); p.loaded = true; p.revision = 4; p.key = Some(key);
         p.loaded_target = Some(target); p.saved = Some(c.clone()); (p, c)
@@ -280,7 +300,10 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
         assert!(!p.drained_or_untouched(&empty));
     }
     #[test] fn local_identity_requires_real_uuid_and_excludes_session_identity() {
-        let mut k = json!({"cwd":"/x","sessionPath":null,"sessionId":null,"localDraftId":"d80d353f-08d4-44f4-9c17-06f376b33c45"});
+        let id = new_local_id().unwrap();
+        assert!(uuid_v4(&id));
+        assert_ne!(id, new_local_id().unwrap());
+        let mut k = json!({"cwd":CWD,"sessionPath":null,"sessionId":null,"localDraftId":id});
         assert!(DraftKey::parse(&k).is_some()); k["sessionId"] = json!("guessed"); assert!(DraftKey::parse(&k).is_none());
     }
 }

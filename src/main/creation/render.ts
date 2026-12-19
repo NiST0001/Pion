@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import type { Asset, Clip, OpenProject, Sequence, Track } from '../../shared/creation'
-import { CommandRunner } from '../command-runner'
+import { runMedia } from './programs'
 import { activeLutId, isHaldLut } from './assets'
 import { captionFilters } from './captions'
 import { animated, compositeFilter, effectFilters, hasAnimatedEffects, transitionFilters, transitionX } from './effects'
@@ -13,8 +13,6 @@ import { decoderArgs, outputColor, sourceColorFilters } from './color'
 import { localFrames, sources } from './lanes'
 import { compose, trackClips } from './compositions'
 import { framesToSeconds, secondsToFrames } from './timeline'
-
-const runner = new CommandRunner()
 
 function sequenceFor(open: OpenProject, id: string): Sequence {
   const sequence = open.project.sequences.find(item => item.id === id)
@@ -255,10 +253,7 @@ async function render({ cwd, args, total }: Pick<ReturnType<typeof filePlan>, 'c
   const progress = onProgress ? ['-nostats', '-progress', 'pipe:1'] : []
   let pending = '', stderr = '', frame = 0
   onProgress?.(frame, total)
-  const result = await runner.run(randomUUID(), {
-    executable: process.env.PION_CREATION_FFMPEG || '/usr/bin/ffmpeg', args: [...progress, ...args, `file:${output}`],
-    cwd, inheritEnv: false, env: { LC_ALL: 'C' }
-  }, ({ stream, text }) => {
+  const result = await runMedia('ffmpeg', cwd, [...progress, ...args, `file:${output}`], ({ stream, text }) => {
     if (stream === 'stderr') { stderr += text; return }
     if (!onProgress) return
     const lines = (pending + text).split('\n')
@@ -270,7 +265,7 @@ async function render({ cwd, args, total }: Pick<ReturnType<typeof filePlan>, 'c
       if (frame < total) onProgress(frame, total)
     }
   })
-  if (result.spawnNotExecuted) throw new Error(`${action}需要本机 FFmpeg`)
+  if (!result || result.spawnNotExecuted) throw new Error(`${action}需要本机 FFmpeg`)
   if (result.spawnError || result.exitCode !== 0) throw new Error(`FFmpeg ${action}失败：${file}\n${stderr.trim()}`.trimEnd())
   // FFmpeg may report its last frame and progress=end before the muxer and pipes close.
   if (onProgress) {

@@ -1,9 +1,11 @@
 import { accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, posix, resolve, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
 
+const windows = process.platform === 'win32'
+const executableSuffix = windows ? '.exe' : ''
 const keys = ['CARGO_HOME', 'RUSTUP_HOME', 'CARGO_TARGET_DIR']
 const catalogKeys = ['catalogCodingRoot', 'catalogAiRoot']
 const systemKeys = ['nodePtyRoot', 'notificationExecutable']
@@ -227,14 +229,18 @@ export function nativeNodeOutputs(buildDir) {
   })
 }
 
-/** Resolve the existing Linux Oneiron profile and the SDK's actual agent root. */
-export function nativePionDirectories(getAgentDir) {
-  const override = process.env.PION_USER_DATA_DIR?.trim()
-  const config = process.env.XDG_CONFIG_HOME
-  const userData = override ? resolve(override) : join(config && isAbsolute(config) ? config : join(homedir(), '.config'), 'oneiron')
+/** The desktop profile follows the host; the SDK owns its separate agent directory. */
+export function nativePionDirectories(getAgentDir, { platform = process.platform, env = process.env, home = homedir() } = {}) {
+  const path = platform === 'win32' ? win32 : posix
+  const override = env.PION_USER_DATA_DIR?.trim()
+  let config
+  if (platform === 'win32') config = path.isAbsolute(env.APPDATA ?? '') ? env.APPDATA : path.join(home, 'AppData', 'Roaming')
+  else if (platform === 'darwin') config = path.join(home, 'Library', 'Application Support')
+  else config = path.isAbsolute(env.XDG_CONFIG_HOME ?? '') ? env.XDG_CONFIG_HOME : path.join(home, '.config')
+  const userData = override ? path.resolve(override) : path.join(config, 'oneiron')
   const agentDir = getAgentDir()
-  if (!agentDir || agentDir.includes('\0') || !isAbsolute(userData)) throw new Error('Invalid Oneiron workspace directories')
-  return { userData, sdkAgentDir: isAbsolute(agentDir) ? agentDir : resolve(agentDir) }
+  if (!agentDir || agentDir.includes('\0') || !path.isAbsolute(userData)) throw new Error('Invalid Oneiron workspace directories')
+  return { userData, sdkAgentDir: path.isAbsolute(agentDir) ? agentDir : path.resolve(agentDir) }
 }
 
 export function nativeDefaultWorkspace([entry, runtime], { userData, sdkAgentDir }) {
@@ -329,7 +335,7 @@ export function nativeWindowConfig(runtimeConfig, uiPreferences) {
 export function nativeBotRuntimeRoot(root, env = process.env) {
   if (env.PION_BOT_RUNTIME_ROOT) return resolve(env.PION_BOT_RUNTIME_ROOT)
   return [root, join(root, '.pion-worktrees/Pion-feature-bot')].find(base =>
-    existsSync(join(base, 'runtime-assets/stage2/postgres/bin/initdb')))
+    existsSync(join(base, `runtime-assets/stage2/postgres/bin/initdb${executableSuffix}`)))
 }
 
 // Called only by the default launchers, before either GPUI or its sidecar opens the profile.
@@ -361,9 +367,18 @@ function migrateProfile(profile) {
   }
 }
 
+// A plain object loses process.env's case-insensitive Windows lookups. Normalize only launcher-owned keys.
+function copyEnvironment(source, managed) {
+  if (!windows) return { ...source }
+  return Object.fromEntries(Object.entries(source).map(([key, value]) => {
+    const upper = key.toUpperCase()
+    return [managed.includes(upper) ? upper : key, value]
+  }))
+}
+
 export function nativeWindowEnvironment(launch, directories) {
   if (launch.mode === 'interactive') {
-    const env = { ...process.env }
+    const env = copyEnvironment(process.env, ['PION_NATIVE_PROFILE_MIGRATION', 'PION_USER_DATA_DIR', 'PION_BOT_RUNTIME_ROOT'])
     delete env.PION_NATIVE_PROFILE_MIGRATION
     if (directories && !env.PION_USER_DATA_DIR?.trim()) {
       env.PION_NATIVE_PROFILE_MIGRATION = migrateProfile(directories.userData)
@@ -372,13 +387,28 @@ export function nativeWindowEnvironment(launch, directories) {
     if (root) env.PION_BOT_RUNTIME_ROOT = root
     return env
   }
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) => [
-    'HOME', 'PATH', 'LANG', 'LC_ALL', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR',
-    'XDG_DATA_DIRS', 'XDG_CONFIG_DIRS', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE',
-    'VK_ICD_FILENAMES', 'VK_DRIVER_FILES', 'DRI_PRIME', 'LIBGL_DRIVERS_PATH',
+  const hostKeys = windows ? ['SystemRoot', 'windir', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP']
+    : process.platform === 'darwin' ? ['TMPDIR']
+      : ['WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_DATA_DIRS', 'XDG_CONFIG_DIRS', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE', 'DRI_PRIME', 'LIBGL_DRIVERS_PATH']
+  const allowed = ['HOME', 'PATH', 'LANG', 'LC_ALL', ...hostKeys,
+    ...(process.platform === 'darwin' ? [] : ['VK_ICD_FILENAMES', 'VK_DRIVER_FILES']),
     'PION_NATIVE_REDUCED_MOTION', 'PION_NATIVE_FORCED_COLORS', 'PION_FRAME_PROFILE',
-    ...(!launch.probe ? ['PION_NATIVE_UI_LIGHTS', 'PION_NATIVE_GLASS_REFLECTIONS'] : [])
-  ].includes(key)))
+    ...(!launch.probe ? ['PION_NATIVE_UI_LIGHTS', 'PION_NATIVE_GLASS_REFLECTIONS'] : [])]
+  // Read from process.env directly so Windows also finds Path, SYSTEMROOT, etc.
+  return Object.fromEntries(allowed.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]))
+}
+
+/** Keep Vite/esbuild isolated from the interactive profile and credentials. */
+export function nativeNodeBuildEnvironment(stage, creation, esbuild) {
+  const env = { HOME: stage, TMPDIR: stage, NODE_ENV: 'production', npm_config_offline: 'true',
+    PION_NATIVE_DEV_CREATION: creation ? '1' : '0' }
+  if (windows) {
+    const system = process.env.SystemRoot ?? process.env.windir
+    Object.assign(env, { SystemRoot: system, windir: system, PATH: join(system, 'System32'),
+      USERPROFILE: stage, APPDATA: stage, LOCALAPPDATA: stage, TEMP: stage, TMP: stage })
+  } else env.PATH = '/usr/bin:/bin'
+  if (esbuild) env.ESBUILD_BINARY_PATH = esbuild
+  return env
 }
 
 export function nativeCargoArguments(manifest, { creation = true } = {}) {
@@ -394,7 +424,9 @@ export function nativeCargoReport(manifest) {
     try { message = JSON.parse(line) } catch { console.error(line); return }
     if (message?.reason === 'compiler-message' && message.message?.rendered) process.stderr.write(message.message.rendered)
     if (message?.reason === 'build-finished') finished = message.success === true
-    if (message?.reason === 'compiler-artifact' && message.manifest_path === manifest &&
+    if (message?.reason === 'compiler-artifact' && typeof message.manifest_path === 'string' &&
+        (windows ? win32.relative(win32.toNamespacedPath(message.manifest_path), win32.toNamespacedPath(manifest)) === ''
+          : message.manifest_path === manifest) &&
         message.target?.name === 'pion-native-dev' && Array.isArray(message.target.kind) && message.target.kind.includes('bin') &&
         typeof message.executable === 'string' && isAbsolute(message.executable)) {
       ambiguous ||= !!artifact
@@ -415,11 +447,13 @@ export function nativeBuildRuntime(root, inherited = process.env, config = nativ
   nativeCatalogArguments(config)
   nativeSystemArguments(config)
   const local = Object.fromEntries(keys.filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]]))
-  const env = { ...local, ...inherited, RUSTUP_AUTO_INSTALL: '0', CARGO_NET_OFFLINE: 'true' }
+  const env = { ...local, ...copyEnvironment(inherited, [...keys, 'RUSTUP_AUTO_INSTALL', 'CARGO_NET_OFFLINE']),
+    RUSTUP_AUTO_INSTALL: '0', CARGO_NET_OFFLINE: 'true' }
   for (const key of keys) {
     if (env[key]) env[key] = resolve(root, env[key])
   }
   env.CARGO_TARGET_DIR ||= join(root, 'native/gpui/target')
-  const cachedCargo = env.CARGO_HOME && join(env.CARGO_HOME, 'bin/cargo')
-  return { env, cargo: cachedCargo && existsSync(cachedCargo) ? cachedCargo : 'cargo', target: env.CARGO_TARGET_DIR }
+  const binary = `cargo${executableSuffix}`
+  const cachedCargo = env.CARGO_HOME && join(env.CARGO_HOME, 'bin', binary)
+  return { env, cargo: cachedCargo && existsSync(cachedCargo) ? cachedCargo : binary, target: env.CARGO_TARGET_DIR }
 }

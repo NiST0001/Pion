@@ -1,5 +1,7 @@
 //! On-demand local previews. Formatting is independent of the window toolkit.
-use std::{path::{Path, PathBuf}, fs, os::unix::fs::MetadataExt};
+use std::{path::{Path, PathBuf}, fs};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use chrono::{DateTime, Local};
 
 pub fn archive(path: &Path) -> bool {
@@ -24,8 +26,11 @@ pub fn properties(paths: &[PathBuf]) -> String {
         let time = |v| DateTime::<Local>::from(v).format("%Y-%m-%d %H:%M:%S").to_string();
         let modified = m.modified().map(time).unwrap_or_default();
         let created = m.created().map(|t| format!("创建 {}　", time(t))).unwrap_or_default();
-        format!("{}\n{kind}　{size}\n{created}修改 {modified}\n权限 {:04o}　用户 {}　组 {}",
-            p.display(), m.mode() & 0o7777, m.uid(), m.gid())
+        #[cfg(unix)]
+        let permissions = format!("权限 {:04o}　用户 {}　组 {}", m.mode() & 0o7777, m.uid(), m.gid());
+        #[cfg(windows)]
+        let permissions = if m.permissions().readonly() { "只读属性：是" } else { "只读属性：否" };
+        format!("{}\n{kind}　{size}\n{created}修改 {modified}\n{permissions}", p.display())
     }).collect::<Vec<_>>().join("\n\n")
 }
 
@@ -56,7 +61,7 @@ pub fn inspect(path: &Path, page: usize, hidden: bool) -> Result<Document, Strin
         return Ok(Document::text(Directory, format!("{} 项\n{}", entries.len(), entries.join("\n"))));
     }
     if archive(path) {
-        let data = output(Command::new("bsdtar").arg("-tf").arg(path))?;
+        let data = output(Command::new(crate::BSDTAR).arg("-tf").arg(path))?;
         return Ok(Document::text(Archive, String::from_utf8_lossy(&data).into_owned()));
     }
     let read = || fs::read(path).map_err(|e| e.to_string());
@@ -70,7 +75,7 @@ pub fn inspect(path: &Path, page: usize, hidden: bool) -> Result<Document, Strin
                 "docx" => "word/document.xml", "pptx" => "ppt/slides/slide*.xml",
                 "xlsx" => "xl/sharedStrings.xml", _ => "content.xml",
             };
-            let data = output(Command::new("bsdtar").arg("-xOf").arg(path).arg(inner))?;
+            let data = output(Command::new(crate::BSDTAR).arg("-xOf").arg(path).arg(inner))?;
             let xml = String::from_utf8_lossy(&data);
             let mut text = vec![];
             for part in xml.split("<?xml").filter(|s| !s.trim().is_empty()) {

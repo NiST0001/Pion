@@ -35,6 +35,12 @@ async function sql(db: Client, { text, values }: Sql) {
   } finally { connection.off('commandComplete', complete) }
 }
 
+// A Windows named pipe has no socket half-close. Release our unused read end
+// after the last write so dev4's control and response readers both see EOF.
+function finishPipe(sink: Writable) {
+  sink.end(() => { if (process.platform === 'win32') sink.destroy() })
+}
+
 async function serve(source: Readable, sink: Writable, pg: PostgresRuntime, callModel: CallModel, permit?: PermitBatch) {
   const slots = new Map<string, Client>()
   async function execute({ operation, payload }: Rpc) {
@@ -68,24 +74,27 @@ async function serve(source: Readable, sink: Writable, pg: PostgresRuntime, call
         sink.write(Buffer.concat([header, bytes]))
       }
     }
-  } finally { sink.end(); await Promise.all([...slots.values()].map(db => db.end())) }
+  } finally {
+    finishPipe(sink)
+    await Promise.all([...slots.values()].map(db => db.end()))
+  }
 }
 
 export async function invokeHindsight(pg: PostgresRuntime, configuration: object, callModel: CallModel, permit?: PermitBatch) {
   const cwd = join(pg.paths.runtime, 'hindsight')
-  const { python, entry, env } = hindsightLaunch(cwd)
+  const { python, args, env } = hindsightLaunch(cwd)
   await Promise.all([env.HOME, env.TMPDIR].map(path => mkdir(path, { recursive: true })))
-  const child = spawn(python, ['-I', '-S', '-B', entry], { cwd, env, stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe'] })
+  const child = spawn(python, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe'] })
   const closed = once(child, 'close')
   const rpc = serve(child.stdio[3] as Readable, child.stdio[4] as Writable, pg, callModel, permit)
   let reply: { ok: boolean; result: unknown } | undefined
   const lines = createInterface({ input: child.stdout! })
   lines.on('line', line => {
     const message = JSON.parse(line)
-    if (message.type === 'operation-result') { reply = message; child.stdin!.end() }
+    if (message.type === 'operation-result') { reply = message; finishPipe(child.stdin!) }
   })
   child.stdin!.write(JSON.stringify({ version: 1, type: 'run', configuration }) + '\n')
   const [[code]] = await Promise.all([closed, rpc])
-  if (code || !reply?.ok) throw new Error('Hindsight 操作失败，请检查本机运行包和嵌入模型。')
+  if (code !== 0 || !reply?.ok) throw new Error('Hindsight 操作失败，请检查本机运行包和嵌入模型。')
   return reply.result
 }

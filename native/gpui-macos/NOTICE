@@ -1,0 +1,10 @@
+GPUI macOS platform — gpui-pre-macos 0.3.10
+
+This distribution includes the GPUI macOS implementation from Zed,
+https://github.com/zed-industries/zed at 08cbb88a152c3751a43e853425a70e9f631a5918,
+as published in gpui-pre-macos 0.3.10 under the Apache License, Version 2.0.
+See LICENSE-APACHE for the license text.
+
+Oneiron modified the manifest, platform and window modules to use the shared
+WGPU renderer and text system, and added an AppKit surface bridge for same-frame
+composition, original-device handoff and asynchronous shutdown.

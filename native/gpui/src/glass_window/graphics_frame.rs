@@ -13,7 +13,7 @@ pub(super) fn register(window: &Window, cx: &mut App, window_state: &Graphics,
     registration: &RefCell<Option<UnderlayRegistration>>, startup_probe: Option<Instant>,
 ) {
     // Capture the original device even if underlay registration fails.
-    if let Some((device, errors)) = gpui_linux::startup_toplevel(window).and_then(|t| t.shared_gpu()) {
+    if let Some((device, errors)) = crate::desktop::startup_toplevel(window).and_then(|t| t.shared_gpu()) {
         let mut state = window_state.borrow_mut();
         state.gpu_watch = Some(startup::watch_gpu(&errors, Rc::downgrade(window_state), cx.to_async()));
         state.gpu_device = Some(device);

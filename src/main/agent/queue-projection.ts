@@ -1,13 +1,8 @@
-import { projectQueueAdmissionErrors, type QueuedMessageAdmissionError } from '../../shared/types'
+import { projectQueueAdmissionErrors, type QueuedMessageAdmissionError, type QueuedMessagesSnapshot } from '../../shared/types'
 
-export interface QueueSnapshot {
-  steering: string[]
-  followUp: string[]
-  /** Leading followUp entries owned by Pi's native queue (not Oneiron-editable). */
-  nativeFollowUpCount?: number
-  followUpRunIds?: (string | null)[]
-  admissionErrors?: QueuedMessageAdmissionError[]
-}
+/** The raw SDK queue has no required Oneiron metadata. */
+export type QueueSnapshot = Pick<QueuedMessagesSnapshot, 'steering' | 'followUp'>
+  & Partial<Pick<QueuedMessagesSnapshot, 'nativeFollowUpCount' | 'followUpRunIds' | 'admissionErrors'>>
 
 /**
  * Project Pi's raw queue together with Oneiron-owned follow-ups. Direct steering
@@ -20,43 +15,33 @@ export function projectQueueSnapshot(
   localFollowUps: string[],
   localFollowUpRunIds: (string | null)[] = [],
   localAdmissionErrors: QueuedMessageAdmissionError[] = []
-): { queue: QueueSnapshot; directSteering: string[] } {
-  const hiddenCounts = new Map<string, number>()
+): { queue: QueuedMessagesSnapshot; directSteering: string[] } {
+  const counts = new Map<string, { total: number; hidden: number }>()
   for (const message of directSteering) {
-    hiddenCounts.set(message, (hiddenCounts.get(message) ?? 0) + 1)
+    const count = counts.get(message)
+    if (count) count.total++
+    else counts.set(message, { total: 1, hidden: 0 })
   }
 
-  const rawCounts = new Map<string, number>()
-  for (const message of raw.steering) rawCounts.set(message, (rawCounts.get(message) ?? 0) + 1)
-  const retainedHidden = new Map<string, number>()
-  for (const [message, count] of hiddenCounts) {
-    const retained = Math.min(count, rawCounts.get(message) ?? 0)
-    if (retained > 0) retainedHidden.set(message, retained)
-  }
-
-  const hiddenForSnapshot = new Map(retainedHidden)
-  const steering = raw.steering.filter((message) => {
-    const count = hiddenForSnapshot.get(message) ?? 0
-    if (count <= 0) return true
-    if (count === 1) hiddenForSnapshot.delete(message)
-    else hiddenForSnapshot.set(message, count - 1)
+  const steering = raw.steering.filter(message => {
+    const count = counts.get(message)
+    if (!count || count.hidden === count.total) return true
+    count.hidden++
     return false
   })
-  const retainedDirectSteering = [...retainedHidden.entries()].flatMap(([message, count]) => (
-    Array.from({ length: count }, () => message)
-  ))
+  const retainedDirectSteering: string[] = []
+  for (const [message, { hidden }] of counts) {
+    for (let i = 0; i < hidden; i++) retainedDirectSteering.push(message)
+  }
+  const localIds = localFollowUps.map((_, index) => localFollowUpRunIds[index] ?? null)
 
   return {
     queue: {
       steering,
       followUp: [...raw.followUp, ...localFollowUps],
       nativeFollowUpCount: raw.followUp.length,
-      ...(localAdmissionErrors.length > 0 ? { admissionErrors: projectQueueAdmissionErrors(localAdmissionErrors,
-        localFollowUps.map((_, index) => localFollowUpRunIds[index] ?? null)) } : {}),
-      followUpRunIds: [
-        ...raw.followUp.map(() => null),
-        ...localFollowUps.map((_, index) => localFollowUpRunIds[index] ?? null)
-      ]
+      ...(localAdmissionErrors.length > 0 ? { admissionErrors: projectQueueAdmissionErrors(localAdmissionErrors, localIds) } : {}),
+      followUpRunIds: [...raw.followUp.map(() => null), ...localIds]
     },
     directSteering: retainedDirectSteering
   }

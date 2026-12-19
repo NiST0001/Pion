@@ -1,11 +1,14 @@
 //! The monitor follows ffplay's audio master while audible. Silent playback uses
 //! the host clock from the same position; neither clock accumulates rounded frames.
 use super::*;
-use crate::background_video::{CompositeInput, nonblocking, read_pipe};
+use crate::background_video::{CompositeInput, read_pipe};
+#[cfg(unix)]
+use crate::background_video::nonblocking;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 
-fn player() -> Command {
-    let mut command = Command::new(helper("PION_CREATION_FFPLAY", "/usr/bin/ffplay"));
+fn player(ffplay: PathBuf) -> Command {
+    let mut command = Command::new(ffplay);
     command.args(["-nodisp", "-vn", "-autoexit", "-hide_banner", "-stats", "-sync", "audio"])
         .env("LC_ALL", "C").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     #[cfg(test)]
@@ -19,8 +22,8 @@ fn trim_filter(pts: f64, until: Option<f64>) -> String {
     trim
 }
 
-pub(super) fn audio_command(file: &str, pts: f64, until: Option<f64>) -> Command {
-    let mut command = player();
+pub(super) fn audio_command(ffplay: PathBuf, file: &str, pts: f64, until: Option<f64>) -> Command {
+    let mut command = player(ffplay);
     // The demux seek lands on an earlier video keyframe, even with -vn. Trim
     // decoded samples by absolute PTS, keeping that clock for the monitor.
     if let Some(end) = until { command.arg("-t").arg(format!("{:.6}", end - pts)); }
@@ -75,9 +78,9 @@ impl Audio {
     }
     fn start_live(input: &CompositeInput, pts: f64, until: Option<f64>, retained: Retained) -> Result<Self, String> {
         let tail = format!(",{},asetpts=N/SR/TB", trim_filter(pts, until));
-        let mut mix = input.command(&helper("PION_CREATION_FFMPEG", "/usr/bin/ffmpeg"), &tail);
+        let mut mix = input.command(&helper("ffmpeg")?, &tail);
         mix.args(["-c:a", "pcm_s16le", "-f", "wav", "pipe:1"]).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut play = player();
+        let mut play = player(helper("ffplay")?);
         let mut audio = Self::new(retained);
         // WAV starts at zero on each seek or unmute. Restore the timeline PTS once.
         audio.reports.origin = pts;
@@ -88,6 +91,7 @@ impl Audio {
     }
     fn launch(mut self, command: &mut Command) -> Result<Self, String> {
         self.child = Some(command.spawn().map_err(|e| format!("无法启动 ffplay：{e}"))?);
+        #[cfg(unix)]
         nonblocking(self.child.as_ref().unwrap().stderr.as_ref().unwrap().as_raw_fd())?;
         Ok(self)
     }
@@ -122,7 +126,7 @@ impl Drop for Audio {
 
 pub(super) async fn listen<F: Future>(file: &str, output: &Visit, wait: impl Fn() -> F) -> Result<(), String> {
     let retained = output.lock().unwrap().retained.clone();
-    let mut audio = Audio::start(&mut audio_command(file, 0., None), retained)?;
+    let mut audio = Audio::start(&mut audio_command(helper("ffplay")?, file, 0., None), retained)?;
     let start = Instant::now();
     while !output.lock().unwrap().stop && audio.poll(start.elapsed())? { wait().await; }
     Ok(())
@@ -146,7 +150,7 @@ impl Transport {
         self.position
     }
     pub(super) fn tick(&mut self, file: &str, now: Duration, sound: bool, until: Option<f64>) -> Result<f64, String> {
-        self.advance(now, sound, |pts, retained| Audio::start(&mut audio_command(file, pts, until), retained))
+        self.advance(now, sound, |pts, retained| Audio::start(&mut audio_command(helper("ffplay")?, file, pts, until), retained))
     }
     pub(super) fn tick_live(&mut self, input: &CompositeInput, now: Duration, sound: bool, until: Option<f64>) -> Result<f64, String> {
         self.advance(now, sound, |pts, retained| Audio::start_live(input, pts, until, retained))
@@ -191,13 +195,13 @@ mod tests {
     fn creation_monitor_drift_with_virtual_output() {
         let path = PathBuf::from(std::env::var_os("PION_CREATION_CLOCK_FIXTURE").unwrap());
         let mut video = VideoSource::start_monitor(VideoConfig { path: path.clone(),
-            ffmpeg_path: "/usr/bin/ffmpeg".into(), ffprobe_path: "/usr/bin/ffprobe".into() }, 0.).unwrap();
+            ffmpeg_path: helper("ffmpeg").unwrap(), ffprobe_path: helper("ffprobe").unwrap() }, 0.).unwrap();
         let began = Instant::now();
         while video.poll_frame(Duration::ZERO, true).unwrap().is_none() {
             assert!(began.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(2));
         }
-        let mut cmd = audio_command(path.to_str().unwrap(), 0., None);
+        let mut cmd = audio_command(helper("ffplay").unwrap(), path.to_str().unwrap(), 0., None);
         cmd.env_clear().env("SDL_AUDIODRIVER", "dummy").env("SDL_VIDEODRIVER", "dummy").env("LC_ALL", "C");
         let mut bus = Transport::new(0., Duration::ZERO, Retained::default());
         bus.audio = Some(Audio::start(&mut cmd, bus.retained.clone()).unwrap());
@@ -260,7 +264,7 @@ mod tests {
     fn creation_monitor_local_audio_starts_inside_the_gop_without_opening_a_device() {
         let file = std::env::var("PION_CREATION_SEEK_FIXTURE").unwrap();
         let start = 54. * 1001. / 30_000.;
-        let mut cmd = audio_command(&file, start, Some(start + 0.7));
+        let mut cmd = audio_command(helper("ffplay").unwrap(), &file, start, Some(start + 0.7));
         cmd.env_clear().env("SDL_AUDIODRIVER", "dummy").env("SDL_VIDEODRIVER", "dummy").env("LC_ALL", "C");
         let mut audio = Audio::start(&mut cmd, Retained::default()).unwrap();
         let began = Instant::now();

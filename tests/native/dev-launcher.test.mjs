@@ -38,8 +38,9 @@ linuxTest('dev.sh defaults to GPUI and preserves argument spaces', async () => {
     assert.deepEqual((await readFile(record, 'utf8')).trimEnd().split('\n'), [
       root, 'development', 'scripts/dev-native.mjs', '--binary', '/fixture/path with spaces/native', '--probe-only'
     ])
+    await copyScript(root, 'dev.mjs')
     for (const args of [[], ['--native']]) {
-      await exec('/bin/bash', [join(root, 'dev.sh'), ...args], { env })
+      await exec(process.execPath, [join(root, 'scripts/dev.mjs'), ...args], { env })
       assert.deepEqual((await readFile(record, 'utf8')).trimEnd().split('\n'), [root, 'development', 'scripts/dev-native.mjs'])
     }
     await rm(record)
@@ -53,6 +54,40 @@ linuxTest('dev.sh defaults to GPUI and preserves argument spaces', async () => {
     await assert.rejects(exec('/bin/bash', [join(root, 'dev.sh'), '--binary', '/fixture/native'], { env }), /尚无原生开发入口/)
     await assert.rejects(lstat(record), { code: 'ENOENT' })
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+// Exercise the same Node-only dispatch on Unix CI as on Windows, without a product binary.
+const portableEntry = ['--import', 'data:text/javascript,process.execve=undefined', 'scripts/dev.mjs']
+
+test('npm portable entry selects only an existing native worktree and forwards public arguments', async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'oneiron-branch-')))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const root = join(home, 'main'), target = join(home, '开发 with spaces'), branch = 'feature/desktop'
+  const env = { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'gitconfig'),
+    ...(process.platform === 'win32' && { USERPROFILE: home, SystemRoot: process.env.SystemRoot }) }
+  const git = (...args) => exec('git', ['-c', `core.hooksPath=${join(home, 'no-hooks')}`, ...args], { cwd: root, env })
+  const launch = (...args) => exec(process.execPath, [...portableEntry, ...args], { cwd: root, env })
+  await mkdir(join(root, 'scripts'), { recursive: true })
+  await copyScript(root, 'dev.mjs')
+  await git('init', '--quiet', '-b', 'main')
+  await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@invalid', 'commit', '--allow-empty', '-m', 'fixture')
+  await git('worktree', 'add', '--quiet', '-b', branch, target)
+  await git('branch', 'no-worktree')
+  await assert.rejects(launch('--branch', branch), /尚无原生开发入口/)
+  await nativeTree(target)
+  await writeFile(join(target, 'scripts/dev-native.mjs'), `console.log(JSON.stringify([process.cwd(), process.env.NODE_ENV, ...process.argv.slice(2)]))`)
+  const binary = join(home, '本机 exe', 'native.exe')
+  for (const choice of [['-b', branch], [`--branch=${branch}`], ['--branch', branch]]) {
+    const { stdout } = await launch('--native', '--binary', binary, ...choice, '--probe-only')
+    assert.deepEqual(JSON.parse(stdout.trimEnd().split('\n').at(-1)), [target, 'development', '--binary', binary, '--probe-only'])
+  }
+  await assert.rejects(launch('--branch', 'no-worktree'), /没有唯一的已检出工作树/)
+  await assert.rejects(launch('--branch', 'missing'), /本地分支不存在/)
+  await assert.rejects(launch('--branch'), /非交互终端/)
+  await assert.rejects(launch('--branch', branch, '-b', 'main'), /只能指定一次/)
+  await assert.rejects(launch('--binary', 'relative'), /--binary 需要绝对路径/)
+  await assert.rejects(launch('--x11'), /已移除 Electron 参数/)
+  assert.equal((await git('branch', '--show-current')).stdout.trim(), 'main')
 })
 
 const vitePath = 'node_modules/vite/dist/node/index.js'
@@ -74,7 +109,7 @@ const nodeEntries = entryFiles(devInputs)
 const sharedChunk = 'pion-chunk-fixture.mjs'
 const freshNodeBytes = '// fresh fixture\n'
 
-async function recordingLauncher(root, home = root, { appExit = 0, sdkPatchError, externalOpener, cargoMode, overrides, actualSdkConfig = false, runBackend = false } = {}) {
+async function developmentTree(root, actualSdkConfig = false) {
   await nativeTree(root)
   for (const name of ['dev-native.mjs', 'native-dev-runtime.mjs', 'native-dev-cache.mjs']) await copyScript(root, name)
   await mkdir(join(root, sdkPath, 'dist/modes/rpc'), { recursive: true })
@@ -88,6 +123,10 @@ async function recordingLauncher(root, home = root, { appExit = 0, sdkPatchError
     : `import { join } from 'node:path'
 export const getAgentDir = () => process.env.PI_CODING_AGENT_DIR || join(process.env.HOME, '.pi', 'agent')
 `)
+}
+
+async function recordingLauncher(root, home = root, { appExit = 0, sdkPatchError, externalOpener, cargoMode, overrides, actualSdkConfig = false, runBackend = false } = {}) {
+  await developmentTree(root, actualSdkConfig)
   await writeFile(join(root, 'scripts/apply-sdk-patches.mjs'), `
 export async function checkSdkPatch(path) {
   if (path !== ${JSON.stringify(join(await realpath(root), sdkPath))}) throw new Error('wrong SDK directory: ' + path)
@@ -172,7 +211,7 @@ export async function build(config) {
   const fallbackBase = ${JSON.stringify(fallbackBase)}
   if (fallbackBase) {
     assert.equal(dirname(dirname(stage)), fallbackBase)
-    for (const path of [stage, dirname(stage)]) {
+    if (process.platform !== 'win32') for (const path of [stage, dirname(stage)]) {
       const info = lstatSync(path)
       assert.equal(info.mode & 0o777, 0o700)
       assert.equal(info.uid, process.geteuid())
@@ -187,6 +226,11 @@ export async function build(config) {
   if (!${production}) {
     assert.deepEqual(config.envPrefix, [])
     assert.equal(process.env.HOME, stage)
+    assert.equal(process.env.TMPDIR, stage)
+    if (process.platform === 'win32') {
+      assert.equal(process.env.PATH, join(process.env.SystemRoot, 'System32'))
+      for (const key of ['USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TMP', 'TEMP']) assert.equal(process.env[key], stage)
+    }
     for (const key of ['OPENAI_API_KEY', 'CUSTOM_PROVIDER_TOKEN', 'VITE_FAKE_SECRET']) {
       assert.equal(Object.hasOwn(process.env, key), false)
     }
@@ -365,6 +409,53 @@ test('node-only build publishes six service entries and shared ESM without Cargo
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
+test('desktop launcher uses the host profile and an isolated worker without a shell or symlink privileges', async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'oneiron-desktop-')))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const root = join(home, '工作树 with spaces'), temp = join(home, 'temp')
+  await developmentTree(root)
+  await copyScript(root, 'dev.mjs')
+  await mkdir(temp)
+  await writeFile(join(root, 'out'), 'use fallback')
+  const build = await stubBundler(root, { fallbackBase: temp, moduleCode: {
+    'agent-sidecar.mjs': `import '@earendil-works/pi-coding-agent/dist/config.js'`
+  } })
+  // Only replace the GPUI executable with a Node recorder. The Vite worker uses the real launcher path.
+  const mock = join(home, 'record.mjs')
+  await writeFile(mock, `import cp from 'node:child_process'
+import { syncBuiltinESMExports } from 'node:module'
+const spawn = cp.spawn
+cp.spawn = (file, args, options) => spawn(file, args[0] === '--node' ? ['capture.mjs', ...args] : args, options)
+syncBuiltinESMExports()`)
+  await writeFile(join(root, 'capture.mjs'), `import { pathToFileURL } from 'node:url'
+const argv = process.argv.slice(2)
+if (argv.includes('--interactive')) await import(pathToFileURL(argv[argv.indexOf('--read-only-entry') + 1]))
+console.log(JSON.stringify({ argv, mode: process.env.NODE_ENV, token: process.env.CUSTOM_PROVIDER_TOKEN, system: process.env.SystemRoot,
+  temp: process.env.TMPDIR, path: process.env.PATH, display: process.env.WAYLAND_DISPLAY }))`)
+  const windows = process.platform === 'win32'
+  const env = { HOME: home, TMPDIR: temp, CUSTOM_PROVIDER_TOKEN: 'fixture', WAYLAND_DISPLAY: 'fixture',
+    ...(windows ? { USERPROFILE: home, APPDATA: join(home, 'roaming'), TEMP: temp, TMP: temp, SystemRoot: process.env.SystemRoot, Path: home } : { PATH: home }) }
+  const launch = async (...args) => JSON.parse((await exec(process.execPath, ['--import', pathToFileURL(mock).href,
+    ...portableEntry, '--binary', process.execPath, ...args], { cwd: root, env })).stdout)
+  const app = await launch()
+  const [stage] = await stagedBuilds(root, build, temp)
+  const config = windows ? 'roaming' : process.platform === 'darwin' ? 'Library/Application Support' : '.config'
+  assert.deepEqual(app.argv.slice(4), ['--interactive', ...workspace(join(stage, 'main/agent-sidecar.mjs'),
+    join(home, config, 'oneiron'), join(home, '.pi/agent'), join(stage, 'main/agent-runtime.mjs')),
+    '--ui-preferences', join(root, 'native/gpui/ui-preferences.local.json')])
+  assert.equal(app.mode, 'development')
+  assert.equal(app.token, 'fixture')
+  await assert.rejects(lstat(stage), { code: 'ENOENT' })
+  const probe = await launch('--probe-only')
+  assert.deepEqual(probe.argv.slice(4), ['--probe-only'])
+  assert.equal(probe.path, home)
+  assert.equal(probe.token, undefined)
+  if (windows) assert.equal(probe.system, env.SystemRoot)
+  if (process.platform === 'darwin') assert.equal(probe.temp, temp)
+  assert.equal(probe.display, process.platform === 'linux' ? 'fixture' : undefined)
+  assert.equal((await stagedBuilds(root, build, temp)).length, 1)
+})
+
 linuxTest('default launches warm reuse per checkout, with distinct stages and unchanged Oneiron and SDK roots', async () => {
   const fixtureRoot = await mkdtemp(join(tmpdir(), 'pion-native-default-'))
   try {
@@ -499,15 +590,17 @@ syncBuiltinESMExports()
     delete env.NODE_OPTIONS
     assert.match((await launch()).stderr, /cache hit/)
     assert.equal((await stagedBuilds(root, builds, cache)).length, 1)
-    // An unsafe XDG symlink must be left intact; a new ~/.cache is created under the checked HOME.
-    const rejected = join(home, 'linked-cache'), fallback = join(home, '.cache')
-    await symlink(cache, rejected)
-    env.XDG_CACHE_HOME = rejected
+    // A linked cache base remains usable. Fall back to ~/.cache when XDG cannot host a directory.
+    const linked = join(home, 'linked-cache'), fallback = join(home, '.cache')
+    await symlink(cache, linked)
+    env.XDG_CACHE_HOME = linked
+    assert.match((await launch()).stderr, /cache hit/)
+    assert.equal(await readlink(linked), cache)
+    env.XDG_CACHE_HOME = join(root, 'out') // occupied by a regular file
     await stubBundler(root, { fallbackBase: fallback })
     assert.match((await launch()).stderr, /built and cached/)
     const stage = dirname(dirname((await recorded())[2]))
     assert.equal(dirname(stage), join(fallback, basename(parent)))
-    assert.equal(await readlink(rejected), cache)
     env.XDG_CACHE_HOME = '/tmp'
     assert.match((await launch()).stderr, /cache hit/) // still uses the verified ~/.cache bundle
   } finally { await rm(home, { recursive: true, force: true }) }
@@ -650,10 +743,10 @@ linuxTest('explicit esbuild override is validated, narrowly forwarded and never 
     await chmod(path, 0o600)
     for (const value of ['./tool with spaces', root, 'missing-esbuild']) {
       env.ESBUILD_BINARY_PATH = value
-      await assert.rejects(launch(), { code: 1, stderr: /Invalid ESBUILD_BINARY_PATH.*Set it to a local executable file or unset it/ })
+      assert.match((await launch()).stderr, /Invalid ESBUILD_BINARY_PATH.*using the installed esbuild[\s\S]*cache hit/)
     }
     assert.equal((await stagedBuilds(root, build)).length, 3)
-    await assert.rejects(lstat(record), { code: 'ENOENT' })
+    assert.ok((await lstat(record)).isFile())
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 

@@ -13,6 +13,16 @@ describe('queue projection', () => {
     expect(result.directSteering).toEqual(['same'])
   })
 
+  it('groups matched direct occurrences by first insertion across interleaved duplicates', () => {
+    const result = projectQueueSnapshot(
+      { steering: ['b', 'a', 'b', 'a', 'visible'], followUp: [] },
+      ['a', 'b', 'a', 'consumed'],
+      []
+    )
+    expect(result.queue.steering).toEqual(['b', 'visible'])
+    expect(result.directSteering).toEqual(['a', 'a', 'b'])
+  })
+
   it('keeps local follow-ups after Pi native follow-ups', () => {
     const result = projectQueueSnapshot(
       { steering: [], followUp: ['native'] },

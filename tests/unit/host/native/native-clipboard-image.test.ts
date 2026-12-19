@@ -1,13 +1,14 @@
 import * as fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { NativeAttachmentStore } from '../../../../src/host/native/media/attachments'
+import { NativeAttachmentPreviewService } from '../../../../src/host/native/media/attachment-preview'
 import { NativeDraftStore } from '../../../../src/host/native/conversation/draft-store'
 import { parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
 import { makeStaticPng } from '../../../fixtures/static-png'
 
-const target = { cwd: '/project', sessionPath: null, sessionId: null, selectionRevision: 1 }
+const target = { cwd: resolve(tmpdir(), '剪贴板 project'), sessionPath: null, sessionId: null, selectionRevision: 1 }
 const key = { cwd: target.cwd, sessionPath: null, sessionId: null, localDraftId: '11111111-1111-4111-8111-111111111111' }
 const window = 'a'.repeat(32), nonce = 'b'.repeat(32)
 const guard = () => {}
@@ -43,7 +44,7 @@ describe('private clipboard handoff', () => {
     }
   })
 
-  it.skipIf(process.platform !== 'linux')('preserves PNG/JPEG through receipt, draft reopen, and ordinary send inputs', async () => {
+  it('preserves PNG/JPEG through private preview, draft reopen, and ordinary send inputs', async () => {
     for (const [mime, bytes] of [['image/png', makeStaticPng()], ['image/jpeg', jpeg]] as const) {
       await fixture(async (root, _, path) => {
         await fs.writeFile(path, bytes, { flag: 'wx', mode: 0o400 })
@@ -56,6 +57,21 @@ describe('private clipboard handoff', () => {
         expect(() => store.importClipboard(owner, params, root, window, guard, owned)).toThrow()
         expect(() => store.resolve({}, [receipt.attachment.id], [target], guard)).toThrow()
         await fs.unlink(path) // Guardian-side cleanup; subsequent consumers use the private snapshot.
+        const thumbnail = makeStaticPng(2, 1)
+        const preview = new NativeAttachmentPreviewService(owner,
+          (scope, id, check) => store.snapshot(owner, [id], scope, check)[0], undefined, {
+            async encode(client, source, check) {
+              check()
+              expect(client).toBe(owner)
+              expect(Buffer.from(source)).toEqual(bytes)
+              return thumbnail
+            },
+            retire() {}, async shutdown() {}
+          })
+        const id = receipt.attachment.id
+        await expect(preview.preview(owner, { target, id }, guard)).resolves.toEqual({ target, id,
+          thumbnail: { mimeType: 'image/png', width: 2, height: 1, data: thumbnail.toString('base64') } })
+        await preview.shutdown()
         const draft = new NativeDraftStore(root)
         await draft.save({ key, expectedRevision: 0, text: '', attachmentIds: [receipt.attachment.id], referenceIds: [] },
           p => ({ attachments: store.snapshot(owner, p.attachmentIds, target, guard), references: [] }), guard)
@@ -70,7 +86,7 @@ describe('private clipboard handoff', () => {
     }
   })
 
-  it.skipIf(process.platform !== 'linux')('reads through the original window namespace and leaves file cleanup to its owner', async () => {
+  it('reads through the original window namespace and leaves file cleanup to its owner', async () => {
     await fixture(async (root, directory, path) => {
       const bytes = makeStaticPng(), external = join(root, 'untouched.png')
       await fs.writeFile(external, bytes, { flag: 'wx', mode: 0o400 })
@@ -81,9 +97,11 @@ describe('private clipboard handoff', () => {
       const linked = await transferFor(path, 'image/png')
       await expect(run(linked)).resolves.toMatchObject({ attachment: { byteLength: bytes.length } })
       await fs.unlink(path)
-      await fs.symlink(external, path)
-      await expect(run({ ...linked, sequence: 2 })).resolves.toMatchObject({ attachment: { byteLength: bytes.length } })
-      await fs.unlink(path)
+      if (process.platform !== 'win32') { // Windows symlink creation can require a privileged account.
+        await fs.symlink(external, path)
+        await expect(run({ ...linked, sequence: 2 })).resolves.toMatchObject({ attachment: { byteLength: bytes.length } })
+        await fs.unlink(path)
+      }
       await fs.writeFile(path, bytes, { flag: 'wx', mode: 0o400 })
       const transfer = await transferFor(path, 'image/png')
       await expect(run({ ...transfer, sequence: 3 }, 'c'.repeat(32))).rejects.toThrow()

@@ -28,7 +28,7 @@ export class NativeJpegPreviewWorker implements NativeAttachmentJpegPreviewEncod
   }
   encode(owner: object, bytes: Uint8Array, guard: () => void): Promise<Uint8Array> {
     this.check(owner, guard)
-    if (!this.executablePath || process.platform !== 'linux') throw new Error('Native attachment preview unsupported: JPEG helper unavailable')
+    if (!this.executablePath) throw new Error('Native attachment preview unsupported: JPEG helper unavailable')
     if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > 0xffffffff) throw new Error('Invalid JPEG preview source budget')
     const source = Buffer.from(bytes)
     const executable = this.executablePath

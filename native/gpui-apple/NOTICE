@@ -1,0 +1,7 @@
+GPUI Apple system services — gpui-pre-apple 0.3.10
+Zed https://github.com/zed-industries/zed at 08cbb88a152c3751a43e853425a70e9f631a5918
+Crate SHA-256: e97cd068d8134b4e073321b946491760aa1e4511e486084a92e73b9174bff78a
+Apache License 2.0; see LICENSE-APACHE.
+
+Oneiron retains dispatch, keychain and thermal services. The manifest and crate
+root omit the legacy Metal renderer, text system and shader build script.

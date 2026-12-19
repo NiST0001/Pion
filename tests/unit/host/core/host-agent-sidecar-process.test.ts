@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
@@ -91,18 +91,20 @@ class AgentPeer {
   }
 }
 
-it.each(['legacy', 'scoped'] as const)('runs the actual Agent sidecar and SDK child through a %s send, permissions, tools and clean restart', async (kind) => {
+const botCases = process.env.PION_BOT_RUNTIME_ROOT ? ['direct', 'cognition'] as const : []
+it.each(['legacy', 'scoped', ...botCases] as const)('runs the actual Agent sidecar and SDK child across restart (%s)', async (kind) => {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'pion-agent-g1-'))
   const children: { child: ChildProcessWithoutNullStreams; closed: Promise<number | null>; isClosed: () => boolean; stderr: () => string }[] = []
   let failed = true
   const project = join(root, 'project'), sdk = join(root, 'sdk'), profile = join(root, 'profile')
   const auth = '{"pion-sentinel":{"type":"api_key","key":"synthetic-fixture-only"}}\n'
-  const start = () => {
-    const child = spawn(process.execPath, [join(root, 'agent-sidecar.mjs'), '--user-data', profile, '--sdk-agent-dir', sdk,
+  const start = (userData = profile) => {
+    const child = spawn(process.execPath, [join(root, 'agent-sidecar.mjs'), '--user-data', userData, '--sdk-agent-dir', sdk,
       '--node', process.execPath, '--runtime-entry', join(root, 'p1-agent-runtime.mjs')], {
       stdio: ['pipe', 'pipe', 'pipe'], detached: true,
       // Both runs inherit no real HOME, provider keys, shell hooks or Node overrides.
-      cwd: project, env: { HOME: root, TMPDIR: root, PATH: '/usr/bin:/bin' }
+      cwd: project, env: { HOME: root, TMPDIR: root, PATH: '/usr/bin:/bin',
+        PION_BOT_RUNTIME_ROOT: process.env.PION_BOT_RUNTIME_ROOT }
     })
     let stderr = ''
     child.stderr.on('data', chunk => { stderr += String(chunk).slice(0, Math.max(0, 64 * 1024 - stderr.length)) })
@@ -112,13 +114,13 @@ it.each(['legacy', 'scoped'] as const)('runs the actual Agent sidecar and SDK ch
     })
     void closed.catch(() => {})
     const fixture = { child, closed, isClosed: () => didClose, stderr: () => stderr }; children.push(fixture)
-    return { ...fixture, peer: new AgentPeer(child) }
+    return { ...fixture, userData, peer: new AgentPeer(child) }
   }
   const stop = async (sidecar: ReturnType<typeof start>, label: string) => {
     await sidecar.peer.wire.send({ kind: 'shutdown' })
     await sidecar.peer.take(m => m.kind === 'stopped', label)
     expect(await sidecar.closed).toBe(0)
-    await expect(lstat(join(profile, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(join(sidecar.userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(join(sdk, 'auth.json'), 'utf8')).toBe(auth)
   }
   try {
@@ -128,7 +130,8 @@ it.each(['legacy', 'scoped'] as const)('runs the actual Agent sidecar and SDK ch
     await writeFile(join(sdk, 'auth.json'), auth)
     await writeFile(join(sdk, 'settings.json'), JSON.stringify({ defaultProvider: 'pion-p1-fixture', defaultModel: 'pion-p1-fixture',
       defaultTools: ['read', 'write', 'bash'], enabledModels: ['pion-p1-fixture/pion-p1-fixture'], cacheWarming: 'off' }))
-    await build({ entryPoints: { 'agent-sidecar': resolve('src/host/agent-sidecar.ts'), 'p1-agent-runtime': resolve('tests/fixtures/p1-agent-runtime.ts'),
+    await build({ define: { __PION_APP_VERSION__: JSON.stringify(JSON.parse(await readFile('package.json', 'utf8')).version) },
+      entryPoints: { 'agent-sidecar': resolve('src/host/agent-sidecar.ts'), 'p1-agent-runtime': resolve('tests/fixtures/p1-agent-runtime.ts'),
       'policy-client': resolve('src/host/policy-client.ts') }, outdir: root, outExtension: { '.js': '.mjs' }, splitting: true,
       bundle: true, packages: 'external', platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent' })
     const first = start(); await first.peer.handshake()
@@ -136,6 +139,51 @@ it.each(['legacy', 'scoped'] as const)('runs the actual Agent sidecar and SDK ch
     expect((await readdir(sdk)).sort()).toEqual(['auth.json', 'settings.json'])
     await first.peer.request('project.trust.set', { cwd: project, trusted: true })
     await first.peer.request('permission.policy.set', { cwd: project, updates: { read: 'allow', write: 'ask', shell: 'ask', network: 'deny', external: 'deny' } })
+    if (kind === 'direct' || kind === 'cognition') {
+      let revision = 0, sidecar = first
+      const bots = async (operation: string, args = {}) => {
+        const { payload } = await sidecar.peer.request('business.request', { domain: 'bots', operation, target: null, intentRevision: ++revision, args })
+        expect(payload.error).toBeUndefined()
+        return payload
+      }
+      const { draft } = await bots('list')
+      draft.settings.mode = kind
+      const { bot } = await bots('create', { draft: { ...draft, name: 'Test', model: { provider: fixtureModel.provider, id: fixtureModel.id } } })
+      const original = await bots('open', { botId: bot.botId })
+      await writeFile(join(original.cwd, 'fixture.txt'), 'P1 fixture input\n')
+      await stop(first, 'before profile migration')
+      const migrated = join(root, 'oneiron')
+      const history = JSON.stringify({ type: 'custom', customType: 'fixture', id: 'abcd1234', parentId: null,
+        timestamp: new Date().toISOString(), data: '迁移前的记录' }) + '\n'
+      await appendFile(original.sessionPath, history)
+      const source = await readFile(original.sessionPath)
+      await cp(profile, migrated, { recursive: true })
+      sidecar = start(migrated)
+      await sidecar.peer.handshake()
+      const { cwd, sessionPath, sessionId } = await bots('open', { botId: bot.botId })
+      expect((await readFile(sessionPath, 'utf8')).split('\n').slice(1).join('\n')).toBe(history)
+      const target = { cwd, sessionPath, sessionId, selectionRevision: 1 }
+      expect(await sidecar.peer.request('conversation.select', { target })).toMatchObject({ phase: 'accepted' })
+      const resumed = await sidecar.peer.request('conversation.resume', { target })
+      expect(resumed).toMatchObject({ phase: 'accepted', info: { sessionId, sessionFile: sessionPath } })
+      expect(sessionId).toBe(original.sessionId)
+      expect(sessionPath).toBe(original.sessionPath.replace(profile, migrated))
+      const backendId = resumed.info.liveState.backendId
+      const current = { availability: 'available', backendId, selected: fixtureModel }
+      expect(await sidecar.peer.models('snapshot', target)).toMatchObject(current)
+      expect(await sidecar.peer.models('setModel', target, { backendId, ...fixtureModel })).toMatchObject(current)
+      expect(await bots('open', { botId: bot.botId })).toMatchObject({ cwd, sessionPath, sessionId })
+      if (kind === 'direct') {
+        const sent = await sidecar.peer.request('conversation.send', { target, message: 'Reply to the migrated Bot.', kind: 'send', mode: 'build' })
+        expect(sent).toMatchObject({ phase: 'accepted', target })
+        await sidecar.peer.event('pion:agent-event', value => value?.type === 'message_end' && value.message?.role === 'assistant'
+          && JSON.stringify(value.message.content).includes('P1 fixture complete'), 'Bot reply')
+      }
+      await stop(sidecar, 'stopped after Bot resume')
+      expect(await readFile(original.sessionPath)).toEqual(source)
+      failed = false
+      return
+    }
     const preRuntimeSdkFiles = (await readdir(sdk)).sort()
     const key = { cwd: project, sessionPath: null, sessionId: null, localDraftId: randomUUID() }
     const target = { cwd: project, sessionPath: null, sessionId: null, selectionRevision: 2 }
@@ -161,15 +209,17 @@ it.each(['legacy', 'scoped'] as const)('runs the actual Agent sidecar and SDK ch
       expect(cold).toMatchObject({ availability: 'unavailable', backendId: null, selected: null,
         models: [], thinking: null, thinkingLevels: [], catalogAvailability: 'available',
         catalog: { source: 'fixed-sdk-builtin-and-models-json' },
-        pagination: { snapshotId: expect.any(String), providerOffset: 0, modelOffset: 0, pageSize: 2, runtimeModelTotal: 0 } })
+        pagination: { snapshotId: expect.any(String), providerOffset: 0, modelOffset: 0, runtimeModelTotal: 0 } })
       const { snapshotId, catalogModelTotal } = cold.pagination
       expect(catalogModelTotal).toBeGreaterThan(2)
       const next = await active.peer.models('pageSnapshot', target, { snapshotId, provider: null, providerOffset: 0, modelOffset: 2 })
       expect(next).toMatchObject({ availability: 'unavailable', backendId: null, models: [],
         pagination: { snapshotId, modelOffset: 2, catalogModelTotal, runtimeModelTotal: 0 } })
       for (const page of [cold, next]) {
-        expect(page.catalog!.providers.map(provider => provider.configured)).toEqual(['unknown', 'unknown'])
-        expect(page.catalog!.models).toHaveLength(2)
+        const { pageSize, providerTotal, modelOffset } = page.pagination
+        expect(pageSize).toBeGreaterThan(0)
+        expect(page.catalog!.providers.map(provider => provider.configured)).toEqual(Array(Math.min(providerTotal, pageSize)).fill('unknown'))
+        expect(page.catalog!.models).toHaveLength(Math.min(catalogModelTotal - modelOffset, pageSize))
         expect(JSON.stringify(page)).not.toContain('synthetic-fixture-only')
       }
       expect(next.catalog!.models).not.toEqual(cold.catalog!.models)
@@ -266,7 +316,7 @@ it.each(['legacy', 'scoped'] as const)('runs the actual Agent sidecar and SDK ch
       // The local fixture has one non-reasoning model; both supported applies reselect its current value.
       const modelApplied = await peer.models('setModel', allocated, { backendId, ...fixtureModel })
       expect(modelApplied).toMatchObject(currentModel)
-      await expect(peer.models('setThinking', allocated, { backendId, level: 'high' })).rejects.toThrow('operation-failed')
+      expect(await peer.models('setThinking', allocated, { backendId, level: 'high' })).toMatchObject({ ...currentModel, thinking: 'off' })
       const thinkingApplied = await peer.models('setThinking', allocated, { backendId, level: 'off' })
       expect(thinkingApplied).toMatchObject({ ...currentModel, thinking: 'off' })
     }

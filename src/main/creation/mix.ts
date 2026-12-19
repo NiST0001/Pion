@@ -1,12 +1,10 @@
-import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import type { Clip, Sequence } from '../../shared/creation'
-import { CommandRunner } from '../command-runner'
+import { runMedia } from './programs'
 import { animated } from './effects'
 import { fadeClock } from './fades'
 import { audioRetime } from './retime'
 
-const runner = new CommandRunner()
 const loudness = 'loudnorm=I=-16:TP=-1.5:LRA=11'
 
 // Playback and export share the same stereo bus. Round absolute edit boundaries
@@ -54,13 +52,11 @@ export function mixAudio(sequence: Pick<Sequence, 'sampleRate' | 'fps' | 'fpsDen
 // metrics describe that file; loudnorm's proposed output is sent to the null muxer.
 export async function analyzeBus(file: string) {
   let report = ''
-  const result = await runner.run(randomUUID(), {
-    executable: process.env.PION_CREATION_FFMPEG || '/usr/bin/ffmpeg',
-    cwd: dirname(file), inheritEnv: false, env: { LC_ALL: 'C' },
-    args: ['-nostdin', '-hide_banner', '-nostats', '-v', 'info', '-protocol_whitelist', 'file', '-i', `file:${file}`,
-      '-map', '0:a:0', '-af', `${loudness}:print_format=json`, '-f', 'null', '-']
-  }, chunk => { if (chunk.stream === 'stderr') report += chunk.text })
-  if (result.spawnNotExecuted) throw new Error('分析响度需要本机 FFmpeg')
+  const result = await runMedia('ffmpeg', dirname(file), [
+    '-nostdin', '-hide_banner', '-nostats', '-v', 'info', '-protocol_whitelist', 'file', '-i', `file:${file}`,
+    '-map', '0:a:0', '-af', `${loudness}:print_format=json`, '-f', 'null', '-'
+  ], chunk => { if (chunk.stream === 'stderr') report += chunk.text })
+  if (!result || result.spawnNotExecuted) throw new Error('分析响度需要本机 FFmpeg')
   const stats = report.match(/\{[^{}]*"input_i"[^{}]*\}/)?.[0]
   if (result.spawnError || result.exitCode !== 0 || !stats) throw new Error('混音分析失败，请确认播放文件含有音轨')
   const levels = JSON.parse(stats)

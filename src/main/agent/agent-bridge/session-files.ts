@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { constants as fsConstants } from 'node:fs'
-import { link, mkdir, open, realpath, stat, unlink, type FileHandle } from 'node:fs/promises'
+import { constants as fsConstants, type BigIntStats } from 'node:fs'
+import { link, lstat, mkdir, open, realpath, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { NativeP4SessionCoreHooks } from '../../../shared/desktop-protocol/native-p4-sessions'
 import type { UsageLedgerCollector } from '../../../shared/usage-overview'
@@ -29,7 +29,12 @@ interface Resources {
   stageClose?: Promise<void>
 }
 
-const stamp = (s: Awaited<ReturnType<typeof stat>>) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`
+// Win32 has no O_NOFOLLOW. Compare the named entry with the held handle,
+// keeping the complete file index even on volumes with IDs above 2^53.
+const stamp = (s: BigIntStats) => `${s.dev}:${s.ino}:${s.nlink}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`
+const namedStamp = async (path: string) => stamp(await lstat(path, { bigint: true }))
+const matches = async (path: string, expected: string | undefined) =>
+  await realpath(path) === path && await namedStamp(path) === expected
 
 async function closeStage(resources: Resources) {
   resources.stageClose = resources.stage!.close()
@@ -49,6 +54,8 @@ export async function mutateSessionFile({
   source, target, parentPaths, hooks, ledger, preferences, assertDestinationFree, forgetSource, retain
 }: FileMutation): Promise<void> {
   const resources: Resources = {}
+  const windows = process.platform === 'win32'
+  const noFollow = windows ? 0 : fsConstants.O_NOFOLLOW
   const targetPath = target?.path
   let publishedStamp: string | undefined
   const captureUsage = (path: string, warning: string) => ledger.captureSession(path).catch(error => {
@@ -58,15 +65,16 @@ export async function mutateSessionFile({
   try {
     hooks.assertCurrent()
     if (await realpath(source) !== source) throw new Error('Native source path rebound')
-    resources.source = await open(source, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
-    const before = await resources.source.stat()
-    if (!before.isFile() || stamp(before) !== stamp(await stat(source))) throw new Error('Native source stamp changed')
+    resources.source = await open(source, fsConstants.O_RDONLY | noFollow)
+    const before = await resources.source.stat({ bigint: true })
+    const sourceStamp = stamp(before)
+    if (!before.isFile() || sourceStamp !== await namedStamp(source)) throw new Error('Native source stamp changed')
     const { header, body } = sessionFileParts(await resources.source.readFile())
     if (header.type !== 'session' || header.id !== hooks.source.sessionId || header.cwd !== hooks.source.cwd) throw new Error('Native source header changed')
     const sourceCurrent = async () => {
       hooks.assertCurrent()
-      if (stamp(before) !== stamp(await resources.source!.stat()) || stamp(before) !== stamp(await stat(source))
-        || await realpath(source) !== source) throw new Error('Native source stamp retired')
+      if (stamp(await resources.source!.stat({ bigint: true })) !== sourceStamp
+        || !await matches(source, sourceStamp)) throw new Error('Native source stamp retired')
       hooks.assertCurrent()
     }
     await captureUsage(source, '用量采集失败，本次操作继续；原账本保留。')
@@ -80,12 +88,12 @@ export async function mutateSessionFile({
       hooks.assertCurrent()
       if (await realpath(targetDir) !== targetDir) throw new Error('Native destination directory rebound')
       const staged = join(targetDir, `.${basename(source)}.${randomUUID()}.tmp`)
-      resources.stage = await open(staged, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600)
+      resources.stage = await open(staged, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow, 0o600)
       const parent = header.parentSession && parentPaths?.get(header.parentSession)
       const targetHeader = Buffer.from(JSON.stringify({ ...header, cwd: target.cwd, ...(parent && { parentSession: parent }) }))
       await resources.stage.writeFile([targetHeader, body])
       await resources.stage.sync()
-      const stagedIdentity = await resources.stage.stat()
+      const stagedIdentity = await resources.stage.stat({ bigint: true })
       await closeStage(resources)
       await sourceCurrent()
       await link(staged, targetPath)
@@ -93,28 +101,30 @@ export async function mutateSessionFile({
       // Retire our extra hard link before capturing the destination stamp:
       // unlink changes this inode's ctime, even while its bytes stay unchanged.
       await unlink(staged)
-      await syncDirectory(resources, targetDir)
-      // Destination is the exact privately written bytes, with the original SDK ID.
-      resources.stage = await open(targetPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
-      const actual = await resources.stage.stat()
+      // Node on Windows has no directory fsync. Flush the published file via
+      // its existing writable handle, as for SDK fork publication.
+      if (!windows) await syncDirectory(resources, targetDir)
+      resources.stage = await open(targetPath, windows ? fsConstants.O_RDWR : fsConstants.O_RDONLY | noFollow)
+      const actual = await resources.stage.stat({ bigint: true })
       publishedStamp = stamp(actual)
+      if (!actual.isFile() || actual.dev !== stagedIdentity.dev || actual.ino !== stagedIdentity.ino || actual.nlink !== 1n
+        || (windows && !await matches(targetPath, publishedStamp))) throw new Error('Published native session changed')
+      if (windows) await resources.stage.sync()
       const published = await resources.stage.readFile()
-      if (!actual.isFile() || actual.dev !== stagedIdentity.dev || actual.ino !== stagedIdentity.ino || actual.nlink !== 1
-        || !published.subarray(0, targetHeader.length).equals(targetHeader) || !published.subarray(targetHeader.length).equals(body)
-        || await realpath(targetPath) !== targetPath
-        || stamp(await resources.stage.stat()) !== publishedStamp || stamp(await stat(targetPath)) !== publishedStamp) throw new Error('Published native session changed')
+      if (!published.subarray(0, targetHeader.length).equals(targetHeader) || !published.subarray(targetHeader.length).equals(body)
+        || stamp(await resources.stage.stat({ bigint: true })) !== publishedStamp || !await matches(targetPath, publishedStamp)) throw new Error('Published native session changed')
       // Keep this exact verified destination FD through ledger and preferences.
       await captureUsage(targetPath, '目标用量采集失败，本次操作继续；原账本保留。')
       await sourceCurrent()
       const preference = preferences?.getSessionModel(source)
       if (preference) await preferences!.setSessionModel(targetPath, preference)
       await sourceCurrent()
-      if (stamp(await resources.stage.stat()) !== publishedStamp
-        || await realpath(targetPath) !== targetPath || stamp(await stat(targetPath)) !== publishedStamp) throw new Error('Native destination stamp retired')
+      if (stamp(await resources.stage.stat({ bigint: true })) !== publishedStamp
+        || !await matches(targetPath, publishedStamp)) throw new Error('Native destination stamp retired')
       await closeStage(resources)
     } else { hooks.beforeMutation() }
     await sourceCurrent()
-    if (targetPath && (await realpath(targetPath) !== targetPath || stamp(await stat(targetPath)) !== publishedStamp)) throw new Error('Native destination stamp retired')
+    if (targetPath && !await matches(targetPath, publishedStamp)) throw new Error('Native destination stamp retired')
     hooks.assertCurrent()
     await unlink(source)
     forgetSource(source)
@@ -122,7 +132,7 @@ export async function mutateSessionFile({
     resources.sourceClose = resources.source.close()
     await resources.sourceClose
     resources.source = undefined
-    await syncDirectory(resources, dirname(source))
+    if (!windows) await syncDirectory(resources, dirname(source))
     if (target) hooks.realTarget?.({ cwd: target.cwd, sessionPath: target.path, sessionId: header.id! }, '', [])
     else hooks.newDraft?.(hooks.source.cwd)
   } catch (error) {

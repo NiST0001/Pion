@@ -10,7 +10,8 @@ fn arguments()->Result<(ReadOnlyPaths,Option<String>),&'static str> {
     let paths=ReadOnlyPaths {node:PathBuf::from(&args[1]),entry:PathBuf::from(&args[3]),user_data:PathBuf::from(&args[5]),
         sdk_agent_dir:PathBuf::from(&args[7]),runtime_entry:PathBuf::from(&args[9]),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener: None, node_pty_root: None, notification_executable: None};
     paths.validate()?;
-    let cwd=if args.len()==12 {if !PathBuf::from(&args[11]).is_absolute(){return Err("cwd must be explicit absolute path");}Some(args[11].clone())}else{None};
+    let cwd = args.get(11).map(|path| pion_native_dev::native_paths::normalize_cwd(path)
+        .ok_or("cwd must be explicit absolute path")).transpose()?;
     Ok((paths,cwd))
 }
 fn exercise(client:&ReadOnlyClient,cwd:Option<String>)->Result<(),&'static str> {

@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
 import { NativeHistoryReader, NATIVE_HISTORY_RESPONSE_BYTES, type NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
 import { encodedHistoryPages } from '../../../../src/host/native/conversation/history-transfer'
@@ -39,21 +40,23 @@ const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:
 const roots: string[] = []
 const readers: NativeHistoryReader[] = []
 const leakedForCleanup: FileHandle[] = []
-const header = { type: 'session', version: 3, id: 'session-real', timestamp: '2026-01-01T00:00:00.000Z', cwd: '/workspace' }
+const header = { type: 'session', version: 3, id: 'session-real', timestamp: '2026-01-01T00:00:00.000Z', cwd: resolve('/workspace') }
+const isHistoryFile = (path: unknown) => basename(String(path)) === 'history.jsonl'
+const directoryLink = process.platform === 'win32' ? 'junction' : 'dir'
 const entry = (id: string, parentId: string | null, role = 'user', content: unknown = id) => ({
   type: 'message', id, parentId, timestamp: '2026-01-01T00:00:01.000Z',
   message: { role, content, timestamp: 1767225601000.5, usage: { cost: { total: 0.0123 } }, source: 'private' }
 })
 async function fixture(lines: unknown[] = [header, entry('u1', null)]) {
-  const root = await fs.mkdtemp(join(tmpdir(), 'pion-native-history-'))
+  const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'pion-native-history-')))
   roots.push(root)
-  const bucket = sessionDiscoveryDirectory('/workspace', root)
+  const bucket = sessionDiscoveryDirectory(header.cwd, root)
   await fs.mkdir(bucket, { recursive: true })
   const path = join(bucket, 'history.jsonl')
   await fs.writeFile(path, lines.map(line => JSON.stringify(line)).join('\n'))
   const reader = new NativeHistoryReader(root)
   readers.push(reader)
-  const target = { cwd: '/workspace', sessionPath: path, sessionId: 'session-real', selectionRevision: 1 }
+  const target = { cwd: header.cwd, sessionPath: path, sessionId: header.id, selectionRevision: 1 }
   const params = { target, before: null, limit: 200, sourceRevision: null }
   return { root, bucket, path, reader, target, params }
 }
@@ -298,7 +301,61 @@ describe('NativeHistoryReader ordinary Node source', () => {
   })
 })
 
-describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
+describe.skipIf(!['linux', 'darwin', 'win32'].includes(process.platform))('NativeHistoryReader', () => {
+  // On Linux exercise both non-procfs strategies with real fixture files. The
+  // same suite below uses native paths, flags and junctions on the target OS.
+  it.skipIf(process.platform !== 'linux').each(['darwin', 'win32'])('reads a named %s source without procfs, writes or linked buckets', async platform => {
+    const f = await fixture()
+    const before = await fs.readFile(f.path)
+    vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }))
+    try {
+      vi.mocked(fs.open).mockImplementation(async (path, flags, mode) => {
+        // Linux lacks Darwin O_NOFOLLOW_ANY. Check the real requested flag and
+        // translate only at the fixture's syscall boundary.
+        if (platform === 'darwin') flags = ((flags as number) & ~0x20000000) | constants.O_NOFOLLOW
+        return actualFs.open(path, flags, mode)
+      })
+      const page = requireHistoryPage(await f.reader.page(f.params, () => {}))
+      expect(page.page.leafId).toBe('u1')
+      const index = requireHistoryIndex(await f.reader.index({ target: f.target, sourceRevision: page.sourceRevision }, () => {}))
+      expect(index.index.landmarks[0]!.entryId).toBe('u1')
+      expect(memory).toHaveBeenCalledTimes(1)
+      expect(await fs.readFile(f.path)).toEqual(before)
+      const calls = vi.mocked(fs.open).mock.calls
+      if (platform === 'win32') expect(calls).toEqual([[f.path, constants.O_RDONLY], [f.path, constants.O_RDONLY]])
+      else for (const [path, flags] of calls) {
+        expect(String(path)).not.toContain('/proc/')
+        expect((flags as number) & 0x20000000).toBe(0x20000000)
+      }
+      await fs.rename(f.bucket, `${f.bucket}-target`)
+      await fs.symlink(`${f.bucket}-target`, f.bucket, 'dir')
+      await expect(f.reader.page(f.params, () => {})).rejects.toThrow('Native history unavailable')
+      expect(memory).toHaveBeenCalledTimes(1)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it.skipIf(process.platform === 'darwin')('rechecks Windows parents before consuming bytes from an already open file', async () => {
+    const f = await fixture()
+    const moved = `${f.bucket}-moved`
+    if (process.platform === 'linux') vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+    try {
+      let read = false
+      let opened: FileHandle | undefined
+      vi.mocked(fs.open).mockImplementation(async (...args) => {
+        // Keep the exact same file identity behind a redirected bucket.
+        await fs.rename(f.bucket, moved)
+        await fs.symlink(moved, f.bucket, directoryLink)
+        opened = await actualFs.open(...args)
+        vi.spyOn(opened, 'read').mockImplementation(async () => { read = true; throw new Error('unexpected read') })
+        return opened
+      })
+      await expect(f.reader.page(f.params, () => {})).rejects.toThrow('Native history unavailable')
+      expect(opened?.fd).toBe(-1)
+      expect(read).toBe(false)
+      expect(memory).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('pages a giant jump index by actual G1 budget without clipping IDs or total membership', async () => {
     const count = 6000
     const lines = Array.from({ length: count }, (_, index) => entry(`user-${index}`,
@@ -423,7 +480,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const closes = vi.fn()
     vi.mocked(fs.open).mockImplementation(async (...args) => {
       const handle = await actualFs.open(...args)
-      if (!String(args[0]).endsWith('/history.jsonl')) return handle
+      if (!isHistoryFile(args[0])) return handle
       return new Proxy(handle, { get(target, property) {
         const value: unknown = Reflect.get(target, property, target)
         if (typeof value !== 'function') return value
@@ -551,7 +608,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     requireHistoryPage(await f.reader.page(f.params, () => {}))
     vi.mocked(fs.open).mockImplementation(async (...args) => {
       const handle = await actualFs.open(...args)
-      if (!String(args[0]).endsWith('/history.jsonl')) return handle
+      if (!isHistoryFile(args[0])) return handle
       leakedForCleanup.push(handle)
       return new Proxy(handle, { get(target, property) {
         if (property === 'close') return async () => { throw Error('unknown close') }
@@ -575,7 +632,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const release = deferred()
     vi.mocked(fs.open).mockImplementation(async (...args) => {
       const handle = await actualFs.open(...args)
-      if (String(args[0]).endsWith('/history.jsonl')) {
+      if (isHistoryFile(args[0])) {
         const close = handle.close.bind(handle)
         handle.close = async () => { entered.resolve(); await release.promise; return close() }
       }
@@ -814,7 +871,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const entered = deferred(); const released = deferred()
     vi.mocked(fs.open).mockImplementation(async (...args: Parameters<typeof fs.open>) => {
       const handle = await actualFs.open(...args)
-      if (String(args[0]).endsWith('/history.jsonl')) {
+      if (isHistoryFile(args[0])) {
         const close = handle.close.bind(handle)
         handle.close = async () => { entered.resolve(); await released.promise; return close() }
       }
@@ -988,15 +1045,17 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     await fs.unlink(f.path)
     const other = join(f.root, 'other.jsonl')
     await fs.writeFile(other, JSON.stringify(header))
-    await fs.symlink(other, f.path)
-    await expect(f.reader.page(f.params, () => {})).rejects.toThrow()
-    await expect(f.reader.page({ ...f.params, target: { ...f.target, sessionPath: other } }, () => {})).rejects.toThrow()
-    await fs.unlink(f.path)
-    await fs.rmdir(f.bucket)
     const external = join(f.root, 'external')
     await fs.mkdir(external)
+    // Windows file symlinks require developer mode or an elevated token.
+    if (process.platform === 'win32') await fs.symlink(external, f.path, 'junction')
+    else await fs.symlink(other, f.path)
+    await expect(f.reader.page(f.params, () => {})).rejects.toThrow()
+    await expect(f.reader.page({ ...f.params, target: { ...f.target, sessionPath: other } }, () => {})).rejects.toThrow()
+    await fs.rm(f.path)
+    await fs.rmdir(f.bucket)
     await fs.writeFile(join(external, 'history.jsonl'), JSON.stringify(header))
-    await fs.symlink(external, f.bucket)
+    await fs.symlink(external, f.bucket, directoryLink)
     await expect(f.reader.page(f.params, () => {})).rejects.toThrow()
   })
 
@@ -1022,7 +1081,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const f = await fixture()
     const ancestor = join(f.root, 'ancestor')
     const root = join(ancestor, 'agent')
-    const bucket = sessionDiscoveryDirectory('/workspace', root)
+    const bucket = sessionDiscoveryDirectory(header.cwd, root)
     await fs.mkdir(bucket, { recursive: true })
     const path = join(bucket, 'history.jsonl')
     await fs.writeFile(path, [header, entry('u1', null)].map(line => JSON.stringify(line)).join('\n'))
@@ -1044,7 +1103,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       const handle = await actualFs.open(...args)
       opened.add(handle)
       return new Proxy(handle, { get(target, property) {
-        if (property === 'read' && String(args[0]).endsWith('/history.jsonl')) return async (...readArgs: unknown[]) => {
+        if (property === 'read' && isHistoryFile(args[0])) return async (...readArgs: unknown[]) => {
           const result = await Reflect.apply(target.read, target, readArgs)
           if (!result.bytesRead && !finalPass) {
             finalPass = true
@@ -1080,13 +1139,13 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const f = await fixture()
     const alias = `${f.root}-alias`
     roots.push(alias)
-    await fs.symlink(f.root, alias)
+    await fs.symlink(f.root, alias, directoryLink)
     const root = join(alias, 'nested', 'agent')
-    const bucket = sessionDiscoveryDirectory('/workspace', root)
+    const bucket = sessionDiscoveryDirectory(header.cwd, root)
     await fs.mkdir(bucket, { recursive: true })
     const path = join(bucket, 'history.jsonl')
     await fs.writeFile(path, JSON.stringify(header))
-    const reader = new NativeHistoryReader(root)
+    const reader = new NativeHistoryReader(process.platform === 'win32' ? root.replaceAll('\\', '/') : root)
     readers.push(reader)
     const before = await fs.readFile(path)
     const result = requireHistoryPage(await reader.page({ ...f.params, target: { ...f.target, sessionPath: path } }, () => {}))
@@ -1102,7 +1161,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const metadata = { type: 'session_info', id: 'info1', parentId: 'u1', timestamp: header.timestamp, name: 'renamed' }
     vi.mocked(fs.open).mockImplementation(async (...args) => {
       const handle = await actualFs.open(...args)
-      if (!String(args[0]).endsWith('/history.jsonl')) return handle
+      if (!isHistoryFile(args[0])) return handle
       return new Proxy(handle, { get(target, property) {
         if (property === 'read') return async (...readArgs: unknown[]) => {
           const result = await Reflect.apply(target.read, target, readArgs)
@@ -1171,7 +1230,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(memory.mock.calls[0]![2][1].opaque).toEqual({ a: 2 })
   })
 
-  it('holds ancestor descriptor closes after owner retirement', async () => {
+  it.skipIf(process.platform === 'win32')('holds ancestor descriptor closes after owner retirement', async () => {
     const f = await fixture()
     const entered = deferred()
     const release = deferred()
@@ -1208,7 +1267,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const release = deferred()
     vi.mocked(fs.open).mockImplementation(async (...args) => {
       const handle = await actualFs.open(...args)
-      if (!String(args[0]).endsWith('/history.jsonl')) return handle
+      if (!isHistoryFile(args[0])) return handle
       return new Proxy(handle, { get(target, property) {
         if (property === 'read') return async (...readArgs: unknown[]) => {
           const result = await Reflect.apply(target.read, target, readArgs)
@@ -1233,11 +1292,11 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     await expect(f.reader.page(f.params, () => {})).rejects.toThrow()
   })
 
-  it.each(['source', 'ancestor'])('quarantines unknown %s close, retaining the descriptor and rejecting clean shutdown', async kind => {
+  it.each(process.platform === 'win32' ? ['source'] : ['source', 'ancestor'])('quarantines unknown %s close, retaining the descriptor and rejecting clean shutdown', async kind => {
     const f = await fixture()
     vi.mocked(fs.open).mockImplementation(async (...args) => {
       const handle = await actualFs.open(...args)
-      if (kind === 'ancestor' ? String(args[0]) !== '/' : !String(args[0]).endsWith('/history.jsonl')) return handle
+      if (kind === 'ancestor' ? String(args[0]) !== '/' : !isHistoryFile(args[0])) return handle
       leakedForCleanup.push(handle)
       return new Proxy(handle, { get(target, property) {
         if (property === 'close') return async () => { throw new Error('unknown close') }

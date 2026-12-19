@@ -177,7 +177,7 @@ impl InitialOrganization {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink, time::{SystemTime, UNIX_EPOCH}};
+    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
 
     #[test]
     fn organizer_startup_reads_complete_metadata_and_restores_exact_worktree() {
@@ -207,7 +207,10 @@ mod tests {
         assert!(org.projection(2, "/work-other").archived_paths.is_empty());
         assert_eq!(fs::read(&path).unwrap(), json);
         fs::rename(&path, root.join("elsewhere.json")).unwrap();
-        symlink(root.join("elsewhere.json"), &path).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("elsewhere.json"), &path).unwrap();
+        #[cfg(windows)]
+        fs::hard_link(root.join("elsewhere.json"), &path).unwrap();
         assert!(InitialOrganization::read(&root).is_some());
         let mut large = json.to_vec();
         large.extend(std::iter::repeat_n(b' ', 2 * 1024 * 1024));

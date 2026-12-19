@@ -3,7 +3,7 @@ import { link, mkdir, mkdtemp, open, realpath, rm, unlink, type FileHandle } fro
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { PACKAGE_EXT, PROJECT_EXT, type Asset, type CreationProject, type OpenProject } from '../../shared/creation'
 import { writeAtomicJson } from '../atomic-json-file'
-import { assetDirectories, primary } from './folders'
+import { assetDirectories, diskName, primary } from './folders'
 import { availableName, copyContents, createDirectories, original, reportItem, type ItemProgress } from './assets'
 
 // V1: signature, UTF-8 project JSON, then originals in first-use order.
@@ -105,7 +105,7 @@ export async function unpackProject(file: string, directory: string, progress?: 
     const json = await readExactly(source, Buffer.allocUnsafe(length))
     const { project, files } = portableProject(JSON.parse(json.toString('utf8')))
     project.id = randomUUID()
-    const name = basename(project.name) || 'Oneiron'
+    const name = diskName(basename(project.name)) || 'Oneiron'
     await mkdir(directory, { recursive: true })
     const root = await mkdtemp(join(resolve(directory), `${name}-`))
     try {

@@ -33,28 +33,62 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
     (
         "编辑与终端",
         &[
-            ("ctrl-a", "全选"),
+            ("ctrl-a", if cfg!(target_os = "macos") { "移至行首 / 全选文件" } else { "全选" }),
             ("ctrl-c", "复制 / 终端中断"),
             ("ctrl-x", "剪切"),
             ("ctrl-v", "粘贴"),
             ("ctrl-shift-c", "终端复制 / 复制文件路径"),
             ("ctrl-shift-v", "终端粘贴"),
-            ("ctrl-z", "撤销"),
-            ("ctrl-y", "重做"),
+            ("ctrl-z", if cfg!(target_os = "macos") { "文件与创作撤销" } else { "撤销" }),
+            ("ctrl-y", if cfg!(target_os = "macos") { "创作重做" } else { "重做" }),
             ("ctrl-shift-z", "文件与创作重做"),
-            ("ctrl-f", "查找"),
-            ("ctrl-h", "替换 / 显示隐藏文件"),
+            ("ctrl-f", if cfg!(target_os = "macos") { "查找文件" } else { "查找" }),
+            ("ctrl-h", if cfg!(target_os = "macos") { "显示隐藏文件" } else { "替换 / 显示隐藏文件" }),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-[", "减少缩进"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-]", "增加缩进"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-.", "代码操作"),
             ("backspace", "向前删除 / 上级目录 / 移除片段"),
             ("delete", "向后删除 / 回收站 / 波纹删除 / 清除参数"),
             ("shift-backspace", "向前删除（备用）"),
             ("shift-delete", "删除文字 / 永久删除文件"),
-            ("ctrl-backspace", "删除至词首"),
+            ("ctrl-backspace", if cfg!(target_os = "macos") { "向前删除（备用）" } else { "删除至词首" }),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-delete", "删除至词尾"),
             ("alt-backspace", "删除至词首（备用）"),
             ("alt-delete", "删除至词尾（备用）"),
+        ],
+    ),
+    #[cfg(target_os = "macos")]
+    (
+        "Mac 编辑",
+        &[
+            ("cmd-a", "全选"),
+            ("cmd-c", "复制 / 终端复制"),
+            ("cmd-x", "剪切"),
+            ("cmd-v", "粘贴 / 终端粘贴"),
+            ("cmd-z", "撤销"),
+            ("shift-cmd-z", "重做"),
+            ("cmd-f", "查找"),
+            ("shift-cmd-f", "替换"),
+            ("cmd-enter", "确认输入"),
+            ("cmd-[", "减少缩进"),
+            ("cmd-]", "增加缩进"),
+            ("cmd-.", "代码操作"),
+            ("cmd-backspace", "删除至行首"),
+            ("cmd-delete", "删除至行尾"),
+            ("cmd-left", "行首"),
+            ("cmd-right", "行尾"),
+            ("cmd-up", "文首"),
+            ("cmd-down", "文尾"),
+            ("shift-cmd-left", "选至行首"),
+            ("shift-cmd-right", "选至行尾"),
+            ("shift-cmd-up", "选至文首"),
+            ("shift-cmd-down", "选至文尾"),
+            ("alt-cmd-up", "上方添加光标"),
+            ("alt-cmd-down", "下方添加光标"),
         ],
     ),
     (
@@ -68,9 +102,13 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("end", "行尾 / 终点 / 最大值"),
             ("pageup", "向上翻页"),
             ("pagedown", "向下翻页"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-home", "文首"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-end", "文尾"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-left", "上一词"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-right", "下一词"),
             ("shift-up", "向上选取"),
             ("shift-down", "向下选取"),
@@ -78,16 +116,22 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("shift-right", "向右选取 / 前进一秒"),
             ("shift-home", "选至行首"),
             ("shift-end", "选至行尾"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-shift-home", "选至文首"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-shift-end", "选至文尾"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-shift-left", "选至上一词"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-shift-right", "选至下一词"),
             ("alt-shift-left", "选至上一词（备用）"),
             ("alt-shift-right", "选至下一词（备用）"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-alt-up", "上方添加光标"),
+            #[cfg(not(target_os = "macos"))]
             ("ctrl-alt-down", "下方添加光标"),
-            ("alt-shift-up", "上方添加光标（备用）"),
-            ("alt-shift-down", "下方添加光标（备用）"),
+            ("alt-shift-up", if cfg!(target_os = "linux") { "上方添加光标 / 向上分栏" } else { "向上分栏" }),
+            ("alt-shift-down", if cfg!(target_os = "linux") { "下方添加光标 / 向下分栏" } else { "向下分栏" }),
         ],
     ),
     (
@@ -167,14 +211,16 @@ pub fn install(bindings: Bindings, save: impl Fn(&Bindings) -> Result<(), String
     });
     #[cfg(target_os = "linux")]
     gpui_linux::set_keymap(|key| {
-        MAP.with_borrow(|map| {
-            if map.recording.is_none() && !map.bindings.is_empty() {
-                if let Some(mapped) = translate(&map.bindings, key, false) {
-                    *key = mapped;
-                }
-            }
-        })
+        if let Some(mapped) = global_key(key) { *key = mapped; }
     });
+}
+
+/// Wayland translates at offer dispatch; the other desktop hosts use GPUI's input events.
+pub fn global_key(key: &Keystroke) -> Option<Keystroke> {
+    MAP.with_borrow(|map| {
+        if map.recording.is_some() || map.bindings.is_empty() { return None; }
+        translate(&map.bindings, key, false)
+    })
 }
 
 fn name(key: &Keystroke) -> String {
@@ -185,6 +231,7 @@ fn name(key: &Keystroke) -> String {
         (m.alt, "alt-"),
         (m.shift || key.key == "+", "shift-"),
         (m.platform, "cmd-"),
+        (m.function, "fn-"),
     ] {
         if on {
             s.push_str(prefix);
@@ -200,17 +247,16 @@ fn local(id: &str) -> bool {
 }
 fn translate(bindings: &Bindings, key: &Keystroke, printable: bool) -> Option<Keystroke> {
     let pressed = name(key);
-    if let Some((id, _)) = bindings
-        .iter()
-        .find(|(id, value)| **value == pressed && local(id) == printable)
+    // Preferences may also contain bindings for another desktop's catalogue.
+    let known = |id: &str| GROUPS.iter().flat_map(|(_, rows)| *rows)
+        .find(|&&(key, _)| key == id).map(|&(key, _)| key);
+    if let Some(default) = bindings.iter()
+        .filter(|(id, value)| **value == pressed && local(id) == printable)
+        .find_map(|(id, _)| known(id))
     {
-        let &(default, _) = GROUPS
-            .iter()
-            .flat_map(|(_, rows)| *rows)
-            .find(|&&(key, _)| key == id)?;
         return Keystroke::parse(default).ok();
     }
-    if local(&pressed) == printable && bindings.contains_key(&pressed) {
+    if local(&pressed) == printable && bindings.contains_key(&pressed) && known(&pressed).is_some() {
         return Some(Keystroke {
             key: "unbound".into(),
             key_char: None,
@@ -282,6 +328,11 @@ pub(crate) fn change(id: Option<&str>, value: Option<String>) -> Result<(), Stri
     })
 }
 pub fn capture(key: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
+    // GPUI synthesizes a keystroke for a modifier released on its own. The
+    // desktop remapper needs an actual KeyDown packet for the recorded chord.
+    if matches!(key.key.as_str(), "control" | "alt" | "shift" | "platform" | "function") {
+        return false;
+    }
     let Some((owner, id)) = MAP.with_borrow_mut(|map| map.recording.take()) else {
         return false;
     };
@@ -324,6 +375,21 @@ mod tests {
         assert_eq!(mapped("f12", false).as_deref(), Some("unbound"));
         assert_eq!(mapped("g", false), None);
         assert_eq!(mapped("g", true).as_deref(), Some("n"));
+        let mut shared = bindings.clone();
+        shared.insert("cmd-other".into(), "ctrl-k".into());
+        assert_eq!(translate(&shared, &Keystroke::parse("ctrl-k").unwrap(), false).unwrap().key, "f12");
+        assert!(translate(&shared, &Keystroke::parse("cmd-other").unwrap(), false).is_none());
+        assert!(global_key(&Keystroke::parse("g").unwrap()).is_none());
+        change(Some("ctrl-v"), Some("ctrl-p".into())).unwrap();
+        assert_eq!(name(&global_key(&Keystroke::parse("ctrl-p").unwrap()).unwrap()), "ctrl-v");
+        assert_eq!(name(&global_key(&Keystroke::parse("ctrl-v").unwrap()).unwrap()), "unbound");
+        assert!(global_key(&Keystroke::parse("fn-ctrl-p").unwrap()).is_none());
+        #[cfg(target_os = "macos")]
+        {
+            assert!(change(Some("cmd-v"), Some("cmd-left".into())).is_err());
+            change(Some("cmd-v"), Some("cmd-p".into())).unwrap();
+            assert_eq!(name(&global_key(&Keystroke::parse("cmd-p").unwrap()).unwrap()), "cmd-v");
+        }
         change(Some("ctrl-enter"), Some("ctrl-j".into())).unwrap();
         change(Some("enter"), Some("ctrl-enter".into())).unwrap();
         assert!(change(Some("ctrl-enter"), None).is_err());

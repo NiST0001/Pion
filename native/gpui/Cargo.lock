@@ -1846,6 +1846,27 @@ dependencies = [
 [[package]]
 name = "gpui-pre-apple"
 version = "0.3.10"
+dependencies = [
+ "anyhow",
+ "async-task",
+ "block2 0.6.2",
+ "dispatch2",
+ "futures",
+ "gpui-pre",
+ "gpui-pre-util",
+ "libc",
+ "log",
+ "mach2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-security",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "gpui-pre-apple"
+version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e97cd068d8134b4e073321b946491760aa1e4511e486084a92e73b9174bff78a"
 dependencies = [
@@ -1936,7 +1957,7 @@ dependencies = [
  "block2 0.6.2",
  "futures",
  "gpui-pre",
- "gpui-pre-apple",
+ "gpui-pre-apple 0.3.10 (registry+https://github.com/rust-lang/crates.io-index)",
  "log",
  "objc2 0.6.5",
  "objc2-core-foundation",
@@ -1990,8 +2011,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-macos"
 version = "0.3.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e07a5e5c84f0b2160c194a1c852cc89d1942db66867938ceabcd7f763cb4386"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2005,10 +2024,11 @@ dependencies = [
  "foreign-types",
  "futures",
  "gpui-pre",
- "gpui-pre-apple",
+ "gpui-pre-apple 0.3.10",
  "gpui-pre-collections",
  "gpui-pre-scheduler",
  "gpui-pre-util",
+ "gpui-pre-wgpu",
  "image",
  "itertools 0.14.0",
  "log",
@@ -2173,19 +2193,17 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80670f987b920fba019917b2e222ecf2b377f2a6d77872010c7d284c235837b3"
 dependencies = [
  "accesskit",
  "accesskit_windows",
  "anyhow",
  "dunce",
- "etagere",
  "futures",
  "gpui-pre",
  "gpui-pre-collections",
  "gpui-pre-scheduler",
  "gpui-pre-util",
+ "gpui-pre-wgpu",
  "image",
  "itertools 0.14.0",
  "log",
@@ -2196,7 +2214,6 @@ dependencies = [
  "uuid",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-numerics 0.3.1",
  "windows-registry",
 ]
 
@@ -3912,8 +3929,10 @@ dependencies = [
  "gpui-base",
  "gpui-pre",
  "gpui-pre-linux",
+ "gpui-pre-macos",
  "gpui-pre-platform",
  "gpui-pre-wgpu",
+ "gpui-pre-windows",
  "image",
  "libc",
  "libloading",

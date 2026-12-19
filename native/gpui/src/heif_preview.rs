@@ -13,6 +13,24 @@ impl Drop for Owned {
     fn drop(&mut self) { unsafe { (self.1)(self.0) } }
 }
 
+#[cfg(windows)]
+fn library() -> Option<libloading::Library> {
+    use libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS};
+    // MSVC/vcpkg and MinGW use different DLL names. The worker has no inherited PATH.
+    ["heif.dll", "libheif.dll", "libheif-1.dll"].into_iter().find_map(|name| unsafe {
+        Library::load_with_flags(name, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS).ok().map(Into::into)
+    })
+}
+
+#[cfg(not(windows))]
+fn library() -> Option<libloading::Library> {
+    #[cfg(target_os = "macos")]
+    let names = ["libheif.1.dylib", "/opt/homebrew/lib/libheif.1.dylib", "/usr/local/lib/libheif.1.dylib", "libheif.dylib"];
+    #[cfg(not(target_os = "macos"))]
+    let names = ["libheif.so.1"];
+    names.into_iter().find_map(|name| unsafe { libloading::Library::new(name).ok() })
+}
+
 pub(super) fn decode(bytes: &[u8]) -> Result<image::DynamicImage> {
     const RGB: c_int = 1;
     const RGBA: c_int = 11;
@@ -20,7 +38,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<image::DynamicImage> {
     // The source slice and library outlive all three handles. Copy the decoded
     // interleaved plane row by row: the codec may pad each row independently.
     unsafe {
-        let lib = libloading::Library::new("libheif.so.1").map_err(|_| "HEIF unavailable")?;
+        let lib = library().ok_or("HEIF unavailable")?;
         macro_rules! api {
             ($name:ident, ($($arg:ty),*) -> $ret:ty) => {
                 *lib.get::<unsafe extern "C" fn($($arg),*) -> $ret>(stringify!($name).as_bytes()).map_err(|_| "HEIF ABI")?

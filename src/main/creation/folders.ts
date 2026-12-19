@@ -21,19 +21,30 @@ export function assetFolders(project: CreationProject) {
   return folders
 }
 
+// Keep display titles intact when translating generated names and imported packages to disk.
+export function diskName(name: string) {
+  if (process.platform !== 'win32') return name
+  return name.replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '_')
+    .replace(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?=\.|$)/i, '_$1')
+}
+
+export function diskKey(name: string) {
+  return process.platform === 'win32' || process.platform === 'darwin' ? name.normalize().toLowerCase() : name
+}
+
 // One mapping for disk writes, project edits and the library breadcrumb.
 export function assetDirectories(project: CreationProject) {
   const paths = new Map<string, string>()
   const used = new Set<string>()
-  const component = (name: string) => name.replace(/[\\/<>:"|?*\x00-\x1f]/g, '_').trim().replace(/^\.{1,2}$/, '_') || '_'
+  const component = (name: string) => diskName(name.replace(/[\\/<>:"|?*\x00-\x1f]/g, '_').trim().replace(/^\.{1,2}$/, '_') || '_')
   for (const [id, title] of assetFolders(project)) {
     const base = id === 'image' ? 'assets/图像'
       : id.startsWith('video:') ? 'assets/视频/' + component(title.slice('视频/'.length))
       : id.startsWith('canvas:') ? 'assets/画布/' + component(title.slice('画布/'.length))
       : title ? 'assets/文件夹/' + component(title) : 'assets'
     let path = base
-    for (let n = 2; used.has(path); n++) path = `${base} (${n})`
-    used.add(path)
+    for (let n = 2; used.has(diskKey(path)); n++) path = `${base} (${n})`
+    used.add(diskKey(path))
     paths.set(id, path)
   }
   return paths

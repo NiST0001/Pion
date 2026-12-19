@@ -1,5 +1,5 @@
 import { objectRecord as record } from './object-record'
-import { isAbsolute, relative, resolve } from 'node:path'
+import { posix, win32 } from 'node:path'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { WireEntry } from '../../../shared/types'
 import type { NativeCapturedFileChange } from '../../../shared/desktop-protocol/native-file-change'
@@ -34,11 +34,14 @@ function capture(cwd: string, userEntryId: string, call: Record<string, unknown>
     || !Array.isArray(result.content) || !result.content.every(part => record(part) && !historyRedacted(part) && !nested(part)
       && part.type === 'text' && typeof part.text === 'string')) return
   const path = args.path
+  const paths = process.platform === 'win32' ? win32 : posix
+  // Preserve the tool's spelling. Only the containment check uses native path rules.
   if (typeof path !== 'string' || !path.trim()
-    || /[\\\r\n\t]|:\/\/|^~|(?:^|\/)\.\.(?:\/|$)/.test(path)
+    || /[\r\n\t]|:\/\/|^~|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(path)
+    || (paths === win32 ? path.replace(/^[a-z]:[\\/]/i, '').includes(':') : path.includes('\\'))
     || sensitivePath.test(path) || unsafeText.test(path) || unsafeText.test(userEntryId)) return
-  const within = relative(cwd, resolve(cwd, path))
-  if (!within || within === '..' || within.startsWith('../') || isAbsolute(within)) return
+  const within = paths.relative(cwd, paths.resolve(cwd, path))
+  if (!within || within === '..' || within.startsWith(`..${paths.sep}`) || paths.isAbsolute(within)) return
   const name = path.split(/[\\/]/).at(-1) ?? ''
   if (!name || (name.includes('.') && nonText.has(name.slice(name.lastIndexOf('.') + 1).toLowerCase()))) return
   const body = kind === 'write' ? args.content : record(details) ? details.diff : undefined

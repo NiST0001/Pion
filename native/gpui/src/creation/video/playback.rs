@@ -79,10 +79,10 @@ enum Movie {
 
 impl Movie {
     fn video(&self, first: i64, rate: f64) -> Result<VideoSource, String> {
-        let ffmpeg = helper("PION_CREATION_FFMPEG", "/usr/bin/ffmpeg");
+        let ffmpeg = helper("ffmpeg")?;
         match self {
             Self::Cached { file, .. } => VideoSource::start_monitor(VideoConfig {
-                path: file.into(), ffmpeg_path: ffmpeg, ffprobe_path: helper("PION_CREATION_FFPROBE", "/usr/bin/ffprobe")
+                path: file.into(), ffmpeg_path: ffmpeg, ffprobe_path: helper("ffprobe")?
             }, seek_seconds(first, rate)),
             Self::Composite { live } => VideoSource::start_composite(ffmpeg, live.video.clone(), live.width, live.height, first - live.start),
         }
@@ -313,8 +313,31 @@ impl Drop for Playback {
     fn drop(&mut self) { self.pause(); }
 }
 
-fn helper(key: &str, default: &str) -> PathBuf {
-    std::env::var_os(key).filter(|v| !v.is_empty()).map_or_else(|| default.into(), PathBuf::from)
+// Match src/main/creation/programs.ts. Resolve before the decoder clears its environment.
+fn helper(tool: &str) -> Result<PathBuf, String> {
+    resolve_helper(tool, |key| std::env::var_os(key), |file| {
+        let Ok(meta) = file.metadata() else { return false; };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 { return false; }
+        }
+        meta.is_file()
+    })
+}
+
+fn resolve_helper(tool: &str, env: impl Fn(&str) -> Option<std::ffi::OsString>,
+    installed: impl Fn(&std::path::Path) -> bool) -> Result<PathBuf, String> {
+    let key = format!("PION_CREATION_{}", tool.to_ascii_uppercase());
+    if let Some(value) = env(&key).filter(|v| !v.is_empty()) { return Ok(value.into()); }
+    if cfg!(target_os = "linux") { return Ok(PathBuf::from("/usr/bin").join(tool)); }
+    let path = env("PATH").unwrap_or_default();
+    let dirs = std::env::split_paths(&path).filter(|dir| !dir.as_os_str().is_empty());
+    #[cfg(target_os = "macos")]
+    let dirs = dirs.chain([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
+    let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
+    dirs.filter_map(|dir| std::path::absolute(dir.join(&file)).ok()).find(|candidate| installed(candidate))
+        .ok_or_else(|| format!("未找到 {tool}，请设置 {key}"))
 }
 
 // Seek between two consecutive CFR timestamps. Rounding -ss to microseconds
@@ -414,11 +437,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn creation_helpers_respect_per_tool_overrides_and_native_search_paths() {
+        let custom = if cfg!(windows) { r"D:\媒体 工具\probe.exe" } else { "/媒体 工具/probe" };
+        let env = |key: &str| match key {
+            "PION_CREATION_FFPROBE" => Some(custom.into()),
+            "PATH" if cfg!(windows) => Some(r#"D:\missing;"C:\Program Files\媒体""#.into()),
+            "PATH" => Some("/usr/bin".into()),
+            _ => None,
+        };
+        assert_eq!(resolve_helper("ffprobe", env, |_| false).unwrap(), PathBuf::from(custom));
+        let expected = if cfg!(windows) { r"C:\Program Files\媒体\ffplay.exe" }
+            else if cfg!(target_os = "macos") { "/opt/homebrew/bin/ffplay" } else { "/usr/bin/ffplay" };
+        let expected = PathBuf::from(expected);
+        assert_eq!(resolve_helper("ffplay", env, |file| file == expected.as_path()).unwrap(), expected);
+        #[cfg(not(target_os = "linux"))]
+        assert!(resolve_helper("ffmpeg", env, |_| false).unwrap_err().contains("PION_CREATION_FFMPEG"));
+    }
+
+    #[test]
     #[ignore = "requires a temporary 96-frame 30000/1001 BT.709 fixture with inter-frame compression"]
     fn creation_monitor_local_seek_matches_linear_decode_and_leaves_background_live() {
         use std::{thread, time::Instant};
         let path = PathBuf::from(std::env::var_os("PION_CREATION_SEEK_FIXTURE").unwrap());
-        let config = || VideoConfig { path: path.clone(), ffmpeg_path: "/usr/bin/ffmpeg".into(), ffprobe_path: "/usr/bin/ffprobe".into() };
+        let config = || VideoConfig { path: path.clone(), ffmpeg_path: helper("ffmpeg").unwrap(), ffprobe_path: helper("ffprobe").unwrap() };
         let mut background = VideoSource::start(config()).unwrap();
         let next = |source: &mut VideoSource, now| {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -455,7 +496,7 @@ mod tests {
             graph: "[0:V:0]fps=30000/1001:start_time=0,trim=start_frame=87,\
                 colorspace=all=bt709:trc=iec61966-2-1:format=yuv444p,format=rgba,setpts=N+87".into(),
         };
-        let mut cut = VideoSource::start_composite("/usr/bin/ffmpeg".into(), live, linear[0].width, linear[0].height, 0).unwrap();
+        let mut cut = VideoSource::start_composite(helper("ffmpeg").unwrap(), live, linear[0].width, linear[0].height, 0).unwrap();
         for (n, expected) in linear[87..].iter().enumerate() {
             let frame = next(&mut cut, Duration::from_secs(n as u64));
             assert_eq!(frame.pts_seconds, expected.pts_seconds);
@@ -627,7 +668,7 @@ mod tests {
             assert!((first - 1) as f64 / rate < seek && seek < pts);
             assert_eq!(seconds_to_frames(&seq, pts), first);
         }
-        let command = audio::audio_command("/project/a b.mp4", 1.001, Some(2.002));
+        let command = audio::audio_command("ffplay".into(), "/project/a b.mp4", 1.001, Some(2.002));
         let args = command.get_args().map(|a| a.to_str().unwrap()).collect::<Vec<_>>();
         assert!(args.contains(&"-nodisp") && args.ends_with(&["-t", "1.001000", "-af", "atrim=start=1.001000:end=2.002000",
             "-ss", "1.001000", "file:/project/a b.mp4"]));

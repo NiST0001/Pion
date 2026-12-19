@@ -84,7 +84,7 @@ CARGO_HOME="$r/cargo" RUSTUP_HOME="$HOME/.rustup" CARGO_TARGET_DIR="$r/target" \
   node scripts/dev-native.mjs --diagnostics
 ```
 
-需要有效的 `WAYLAND_DISPLAY`，相对名称同时需要绝对 `XDG_RUNTIME_DIR`；连接失败直接报告，保持 Wayland-only。仅 `WAYLAND_SOCKET` 的入口与 Windows/macOS 开发运行尚待接入。关闭按钮或正常关闭窗口后，宿主要求 sidecar 的 stopped、stdout EOF、实际进程退出；未知时报告错误，诊断进程失败按其精确 child 终止并等待，失败不自动重启。该策略限于无业务副作用的诊断端点，不适用于未来 Agent/存储 writer。强制终止、合成器丢失及崩溃恢复尚未验收。
+需要有效的 `WAYLAND_DISPLAY`，相对名称同时需要绝对 `XDG_RUNTIME_DIR`；连接失败直接报告，保持 Wayland-only。仅 `WAYLAND_SOCKET` 的 Linux 入口仍待接入。Win32 与 AppKit 跳过 Wayland 预检。关闭按钮或正常关闭窗口后，宿主要求 sidecar 的 stopped、stdout EOF、实际进程退出；未知时报告错误，诊断进程失败按其精确 child 终止并等待，失败不自动重启。该策略限于无业务副作用的诊断端点，不适用于未来 Agent/存储 writer。强制终止、合成器丢失及崩溃恢复尚未验收。
 
 已有本机离线构建、真实管道探针和一次 Wayland 窗口验证：用户确认显示正常并点击关闭，日志观察到 sidecar 实际退出及 stdout 关闭。协议定向测试覆盖半包/粘包、错误版本、重复字段、非法 UTF-8/长度与截断 EOF。这些早期窗口证据覆盖诊断纵切；后续 P2/G2 本机定向交互、GPU 和像素证据见 P2 记录，其他平台继续保留。P1/G1 的纯 Node 业务验收见下节。
 
@@ -215,21 +215,23 @@ npm run test:coverage  # 后端 V8 覆盖率
 
 Pi Durable 的渐进替换提案见 [迁移方案](pi-durable-migration.md)；仅为设计，当前后端尚未替换。
 
-旧 [实施计划](native/migration/gpui-migration-plan.md) 保留 P0–P7 历史；当前入口和未签收范围见 [切换台账](native/gpui-transition-ledger.md)。Linux Wayland 是开发目标；Windows、macOS 与 X11/XWayland 无现行 GPUI 二进制支持声明。
+旧 [实施计划](native/migration/gpui-migration-plan.md) 保留 P0–P7 历史；当前入口和未签收范围见 [切换台账](native/gpui-transition-ledger.md)。Windows 与 macOS 接入开发源码，正式二进制与 X11/XWayland 支持另计。
 
 ### 桌面平台支持矩阵
 
 | 层级 | Linux Wayland | macOS | Windows |
 | --- | --- | --- | --- |
-| GPUI 窗口与启动探针 | 原生入口；窗口要求可连接的 Wayland socket | 入口明确拒绝 | 入口明确拒绝 |
-| 工作区和图形 | Wayland 平台与同帧 WGPU 合成 | 缺 macOS 窗口和同帧合成接线 | 缺 Win32 窗口和同帧合成接线 |
-| 系统功能 | Wayland 剪贴板、`notify-send`、`xdg-open`、GIO | 需适配剪贴板、通知、打开方式及文件操作 | 同左；另核 ConPTY、路径和子进程管道 |
-| 后端检查 | 常规 CI | 手动候选工作流可选 Node 检查 | 常规 CI 有无窗口后端测试，终端服务已有 `ComSpec` 分支 |
-| 本机安装与智能体 | 提供本机安装脚本；已核对的 PostgreSQL、Hindsight 运行包为 Linux x64 | 缺对应运行包、应用包与签名公证流程 | 缺对应运行包、安装入口与签名流程 |
+| 窗口 | Wayland | AppKit / NSView | Win32 / HWND |
+| 同帧 GPUI 和玻璃 | Vulkan，保留 GL | 仅 Metal | 仅 Vulkan |
+| 默认配置 | XDG / oneiron | ~/Library/Application Support/oneiron | %APPDATA%\oneiron |
+| 外链、通知、终端 | xdg-open、notify-send、Bash | open、osascript、zsh | rundll32、WinRT、ComSpec / ConPTY |
+| 本机装配 | install:local | .app / DMG 脚本 | Inno Setup 脚本 |
 
-**核对依据**：[主入口](../native/gpui/src/main.rs)的 `run()` 在 `--probe-only` 分支前检查系统；多个窗口模块仅为 Linux 编译。[桌面依赖](../native/gpui/Cargo.toml)选择 Wayland，[渲染库](../native/raytrace/Cargo.toml)显式选择 Vulkan。移植时需先验证平台窗口、图形设备和 GPUI 绘制是否能共享同一帧，再接 IME、剪贴板、通知、终端与文件操作。更改目标三元组或移除入口判断仍缺这些实现。
+使用 `npm run dev`，Windows 直接走 Node。先按目标准备 Node 依赖、Rust 工具链和 Cargo 缓存（在 `native/gpui` 执行 `cargo fetch --locked --target <目标三元组>`，与启动器共用 CARGO_HOME）。Windows 需要 Vulkan 驱动。`npm run dev -- --probe-only` 只检查诊断管道，跳过窗口与 GPU。默认交互启动读取真实配置，可用 `PION_USER_DATA_DIR` 覆盖。平台接线见 [Win32](../native/gpui-windows/README.md)、[AppKit](../native/gpui-macos/README.md)。
 
-[本机安装](../scripts/install-local.mjs)限 Linux。[候选包检查](../scripts/native-package.mjs)可识别 Mach-O 和 PE 格式，[候选工作流](../.github/workflows/native-candidate.yml)可选择三个系统做 Node 检查，Rust 桌面检查仅覆盖 Linux。[常规工作流](../.github/workflows/quality.yml)中的 Windows 测试针对后端。以上为源码范围，macOS 和 Windows 的编译、启动、实机交互和安装均待独立验证。
+[平台检查](../.github/workflows/desktop-platforms.yml)和[安装包构建](../.github/workflows/desktop-installers.yml)分别手动触发。Linux 上已对 Windows x64（GNU、MSVC）、macOS（Intel、Apple Silicon）及 Linux x64 执行默认版和基础版 Cargo 检查。跨目标检查只覆盖编译阶段。目标机链接、图形、输入、安装和签名仍需在各自系统核验。
+
+Windows 和 macOS 的 Git 目录快照与单文件写入使用主程序私有 `--git-fs-worker`，经原 Git 服务交接目录句柄和提交回执。显式只读历史、草稿、会话文件、附件支持目标系统的路径格式。智能体另需[预备运行资源](../scripts/desktop-runtime/README.md)。参见[本机装配](../scripts/desktop-package/README.md)和[可选签名、公证](../scripts/desktop-sign/README.md)。
 
 ## 本机安装（Linux Wayland）
 

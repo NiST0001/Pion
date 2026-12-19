@@ -169,8 +169,17 @@ fn png_derivation_drops_metadata_and_rejects_animation_before_pixels() {
 #[test]
 fn new_png_path_rejects_relative_non_png_controls_and_dot_aliases() {
     use std::path::Path;
-    // Linux is the sole implemented save target; these are lexical checks only.
-    #[cfg(target_os = "linux")]
+    // Lexical checks only; no file is created.
+    #[cfg(windows)]
+    {
+        for path in [r"out.png", r"D:out.png", r"\out.png", r"D:\x\..\out.png", r"D:\x\.\out.png", "D:/x/./out.png"] {
+            assert!(clipboard_image::output_path(Path::new(path)).is_err(), "{path:?}");
+        }
+        for path in [r"D:\相册\新文件.PNG", r"\\server\share\新文件.png"] {
+            assert!(clipboard_image::output_path(Path::new(path)).is_ok());
+        }
+    }
+    #[cfg(unix)]
     {
         for path in ["out.png", "/out.jpg", "/x/../out.png", "/x/./out.png", "/bad\n.png", "/bad\u{202e}.png", "/"] {
             assert!(clipboard_image::output_path(Path::new(path)).is_err(), "{path:?}");

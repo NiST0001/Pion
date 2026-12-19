@@ -1,0 +1,115 @@
+// Source contracts and synthetic runtime files only. No network, native loads or tool execution.
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { parse } from 'yaml'
+import { loadCiPty, stageCiNode } from '../../scripts/desktop-package/ci-runtime.mjs'
+import { sha256 } from '../../scripts/native-package.mjs'
+
+const source = readFileSync(new URL('../../.github/workflows/desktop-installers.yml', import.meta.url), 'utf8')
+const workflow = parse(source)
+const job = workflow.jobs.installer
+const steps = job.steps
+const action = name => steps.find(step => step.uses?.startsWith(`actions/${name}@`))
+const targets = job.strategy.matrix.include
+
+test('desktop installers require manual approval and only upload unsigned media for the native targets', () => {
+  assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch'])
+  const inputs = workflow.on.workflow_dispatch.inputs
+  assert.equal(inputs.authorize_ci_dependencies.default, false)
+  assert.equal(job.if, 'inputs.authorize_ci_dependencies')
+  assert.deepEqual(workflow.permissions, { contents: 'read', actions: 'read' })
+  assert.deepEqual(action('checkout').with, { ref: '${{ github.sha }}', 'persist-credentials': false })
+  assert.deepEqual(targets.map(({ os, platform, arch, target, installer }) => [os, platform, arch, target, installer]), [
+    ['windows-2025', 'win32', 'x64', 'x86_64-pc-windows-msvc', 'Oneiron-*-windows-x64-setup.exe'],
+    ['macos-15', 'darwin', 'arm64', 'aarch64-apple-darwin', 'Oneiron-*-macos-arm64.dmg'],
+    ['macos-15-intel', 'darwin', 'x64', 'x86_64-apple-darwin', 'Oneiron-*-macos-x64.dmg']
+  ])
+  assert.equal(job['runs-on'], '${{ matrix.os }}')
+  assert.equal(job.env.CARGO_BUILD_TARGET, '${{ matrix.target }}')
+  assert.equal(action('setup-node').with.architecture, '${{ matrix.arch }}')
+  assert.match(action('setup-node').with['node-version'], /^\d+\.\d+\.\d+$/)
+  const commands = steps.filter(step => step.run).map(step => step.run).join('\n')
+  assert.match(commands, /npm ci .*--include=dev .*--include=optional .*--ignore-scripts.*\nnode scripts\/apply-sdk-patches\.mjs\nnode scripts\/desktop-package\/ci-runtime\.mjs/)
+  const fetch = steps.find(step => step.run?.includes('cargo fetch --locked --target ${{ matrix.target }}'))
+  assert.equal(fetch['working-directory'], 'native/gpui')
+  assert.match(commands, /ISCC\.exe/)
+  assert.ok(commands.includes('npm run build\nnode scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --installer'))
+  assert.match(commands, /cargo tree .*--target .*rust-licenses\.txt/s)
+  const probes = steps.filter(step => step.run?.endsWith('--probe-only'))
+  assert.deepEqual(probes.map(step => step.if), ["runner.os == 'Windows'", "runner.os == 'macOS'"])
+  for (const probe of probes) {
+    assert.ok(steps.indexOf(probe) > steps.findIndex(step => step.run?.endsWith('--installer')))
+    assert.ok(steps.indexOf(probe) < steps.indexOf(action('upload-artifact')))
+  }
+  const assets = action('download-artifact')
+  for (const target of targets) assert.equal(inputs[target.runtime_input].default, '')
+  assert.equal(assets.if, "inputs[matrix.runtime_input] != ''")
+  assert.equal(assets.with['run-id'], '${{ inputs[matrix.runtime_input] }}')
+  assert.equal(steps.find(step => step.run?.includes('desktop-runtime/prepare.mjs')).if, assets.if)
+  const upload = action('upload-artifact')
+  assert.equal(upload.with.path, 'out/desktop/${{ matrix.installer }}')
+  assert.equal(upload.with['if-no-files-found'], 'error')
+  assert.doesNotMatch(source, /secrets\.|codesign|signtool|notarytool|gh release|--publish/i)
+})
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop ci '))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+for (const { platform, arch } of targets) test(`${platform}-${arch} stages the probed Node, license and selected PTY prebuild`, async t => {
+  const root = fixture(t)
+  const windows = platform === 'win32'
+  const name = windows ? 'node.exe' : 'bin/node'
+  const runtime = join(root, 'runtime')
+  const executable = join(root, 'dist', name)
+  const bytes = Buffer.alloc(128)
+  if (windows) {
+    bytes.write('MZ'); bytes.writeUInt32LE(64, 60); bytes.write('PE\0\0', 64); bytes.writeUInt16LE(0x8664, 68)
+  } else {
+    bytes.writeUInt32LE(0xfeedfacf); bytes.writeUInt32LE(arch === 'x64' ? 0x01000007 : 0x0100000c, 4)
+  }
+  mkdirSync(dirname(executable), { recursive: true })
+  writeFileSync(executable, bytes)
+  const version = 'v24.1.0'
+  const identity = { platform, arch, version, modules: '137', sha256: sha256(bytes) }
+  const bundled = windows || arch === 'arm64'
+  if (bundled) writeFileSync(join(root, 'dist/LICENSE'), 'bundled license')
+  const node = await stageCiNode({ runtime, platform, arch, executable }, {
+    probe(input) {
+      assert.deepEqual(input, { platform, arch, executable: join(runtime, 'node', name) })
+      assert.deepEqual(readFileSync(input.executable), bytes)
+      return identity
+    },
+    request(url) {
+      assert.equal(bundled, false)
+      assert.equal(url, `https://raw.githubusercontent.com/nodejs/node/${version}/LICENSE`)
+      return new Response('tagged license')
+    }
+  })
+  assert.deepEqual(JSON.parse(readFileSync(join(runtime, 'metadata/node-probe.json'), 'utf8')), identity)
+  assert.equal(readFileSync(join(runtime, 'node/LICENSE'), 'utf8'), bundled ? 'bundled license' : 'tagged license')
+  const dir = join(root, 'prebuilds', `${platform}-${arch}`)
+  for (const file of windows ? ['conpty/conpty.dll', 'conpty/OpenConsole.exe'] : ['spawn-helper']) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true })
+    writeFileSync(join(dir, file), bytes)
+  }
+  const loaded = []
+  loadCiPty(node, root, path => loaded.push(path))
+  const addons = windows ? ['conpty.node', 'conpty_console_list.node'] : ['pty.node']
+  assert.deepEqual(loaded, [...addons.map(name => join(dir, name)), root])
+})
+
+test('a missing Node license fails preparation before writing runtime metadata', async t => {
+  const runtime = fixture(t)
+  const executable = join(runtime, 'fixture.exe')
+  writeFileSync(executable, 'fixture')
+  await assert.rejects(stageCiNode({ runtime, executable, platform: 'win32', arch: 'x64' }, {
+    probe: () => ({ version: 'v24.1.0' }), request: () => new Response(null, { status: 404 })
+  }), /LICENSE: HTTP 404/)
+  assert.equal(existsSync(join(runtime, 'metadata/node-probe.json')), false)
+})

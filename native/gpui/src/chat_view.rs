@@ -1,10 +1,12 @@
 //! Local chat previews and opt-in backend transcript projection. Native layout
 //! measures message glass and status lights; the composer owns the inline status surface.
 
-use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, time::Instant};
+#[cfg(test)]
+use std::time::Duration;
 
 use gpui::{
-    App, Bounds, ClickEvent, Div, ElementId, Entity, MouseDownEvent, Pixels, RenderOnce,
+    App, Bounds, ClickEvent, Div, ElementId, Entity, MouseDownEvent, Pixels,
     ScrollEvent, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, rgb,
 };
 use gpui_base::{Button, Scrollbar, ScrollbarHandle};
@@ -14,6 +16,9 @@ mod glass_frame;
 mod child;
 pub(crate) use child::ChildTranscript;
 mod history_rows;
+mod reading;
+mod sample;
+mod snapshot;
 mod viewport;
 mod scroll_input;
 use scroll_input::{HistoryScrollInput, retire_history_wheel, scroll_region, scroll_region_with_reading};
@@ -29,6 +34,13 @@ pub(crate) use glass_frame::{OverlayGlass, measure_local_glass, overlay_glass_la
 use glass_frame::edges;
 use history_rows::{BackendHistoryRows, BackendScroll, HistoryGeometry, HistoryImageAtlas,
     HistoryRailLayout, MergePlacement, TurnCardStates};
+pub(crate) use reading::{HistoryEdge, HistoryEdgeInput, HistoryPlacement, HistoryReadingGesture,
+    HistoryReadingMeasurement, HistoryReadingPlacementResult, ReadingRelay, ReadingRestore, ReadingRestoreAnchor};
+use reading::{BottomInput, EdgeLatch, EdgeStroke, HistoryJumpMotion, PendingBottomInput, ReadingPlacement,
+    TailLift, extension_distance, history_edge_at, history_edge_near, history_scroll_max};
+use sample::{Sample, SampleTranscriptContent, diagnostic_transcript_heading};
+pub(crate) use snapshot::{BackendHistory, BackendNote, BackendRow, Transcript};
+use snapshot::{MergeRowIndex, MergeRowKey, TranscriptRows, activity_identity, split_backend_activity};
 #[cfg(test)]
 use glass_frame::clipped_surface;
 
@@ -299,348 +311,6 @@ impl RouteView {
     }
 }
 
-/// Availability of the parent-owned history window, independent of runtime activity.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum BackendHistory {
-    #[default]
-    Unloaded,
-    Loading,
-    Ready,
-    Error(String),
-    /// Display notes travel atomically with their scoped history publication.
-    WithNotes(Box<BackendHistory>, HashMap<u64, BackendNote>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct BackendRow {
-    /// Route-local display identity, independent of SDK navigation/persistence.
-    pub render_key: Option<u64>,
-    /// All rows in the projection share the physical window's latest-page flag.
-    pub latest_page: bool,
-    /// Real SDK entry identity. Live rows without an SDK ID still render.
-    pub sdk_id: Option<String>,
-    pub user: bool,
-    pub text: String,
-    pub message_time: Option<String>,
-    pub turn_time: Option<String>,
-    pub turn_files: Option<Rc<turn_file_card::Card>>,
-    pub user_images: Option<history_image_strip::Strip>,
-    pub tool_group: Option<Rc<tool_group_view::Group>>,
-    pub reasoning_summary: Option<reasoning_summary_view::Summary>,
-}
-
-// Keep the publisher's row buffer when freezing the display snapshot.
-/// Structural rows never change during a text stream. Only the last assistant
-/// body is overlaid; each revision still has its own immutable click witness.
-#[derive(Default)]
-pub(crate) struct Transcript {
-    pub(crate) base: Rc<Vec<BackendRow>>,
-    tail: Option<BackendRow>,
-}
-#[derive(Clone, Default)]
-struct TranscriptRows(Rc<Transcript>);
-impl std::ops::Deref for TranscriptRows {
-    type Target = Rc<Transcript>;
-    fn deref(&self) -> &Self::Target { &self.0 }
-}
-impl From<Vec<BackendRow>> for TranscriptRows {
-    fn from(rows: Vec<BackendRow>) -> Self {
-        Self(Rc::new(Transcript { base: Rc::new(rows), tail: None }))
-    }
-}
-impl Transcript {
-    pub(crate) fn len(&self) -> usize { self.base.len() }
-    fn is_empty(&self) -> bool { self.base.is_empty() }
-    fn first(&self) -> Option<&BackendRow> { self.get(0) }
-    fn get(&self, i: usize) -> Option<&BackendRow> {
-        if i + 1 == self.len() && let Some(tail) = &self.tail { return Some(tail); }
-        self.base.get(i)
-    }
-    fn iter(&self) -> impl ExactSizeIterator<Item = &BackendRow> {
-        (0..self.len()).map(|i| &self[i])
-    }
-}
-impl std::ops::Index<usize> for Transcript {
-    type Output = BackendRow;
-    fn index(&self, i: usize) -> &Self::Output { self.get(i).unwrap() }
-}
-
-#[test]
-fn transcript_publication_reuses_row_buffer_without_losing_order_or_turn_timing() {
-    use pion_native_dev::chat_state::{ThinkingSummary, ThinkingSummarySource};
-    let summary = reasoning_summary_view::Summary::new(Rc::new(reasoning_summary_view::Scope {
-        epoch: 1, selection: 2, source: None, leaf: None,
-    }), &ThinkingSummary { source: ThinkingSummarySource::OpenAiResponses, text: "Public".into(), partial: false });
-    assert!(summary.is_some());
-    let row = BackendRow { render_key: Some(1), latest_page: true, sdk_id: Some("user".into()),
-        user: true, text: "prompt".into(), message_time: None, turn_time: None, turn_files: None,
-        user_images: None, tool_group: None, reasoning_summary: None };
-    let activity = |key, time| BackendRow { render_key: Some(key), sdk_id: None, user: false,
-        text: String::new(), reasoning_summary: summary.clone(), turn_time: time, ..row.clone() };
-    let rows = vec![activity(2, None), row.clone(), activity(3, Some("timing".into())),
-        BackendRow { render_key: Some(4), text: "reply".into(), ..activity(4, None) }];
-    let buffer = rows.as_ptr();
-    let mut chat = ChatView::default();
-    chat.set_route(false, "a");
-    assert!(chat.set_backend_chat(false, "a", rows, BackendHistory::Ready, String::new(), false));
-    let backend = chat.backend.as_ref().unwrap();
-    assert_eq!(backend.rows.base.as_ptr(), buffer);
-    assert_eq!(backend.rows[0].turn_time.as_deref(), Some("timing"));
-    assert_eq!(backend.rows.iter().map(|row| row.render_key).collect::<Vec<_>>(), [Some(1), Some(4)]);
-    assert_eq!(backend.activities.iter().map(|row| row.render_key).collect::<Vec<_>>(), [Some(2), Some(3), Some(4)]);
-    assert!(backend.rows.iter().all(|row| row.reasoning_summary.is_none()));
-    let summary = backend.activities[0].reasoning_summary.as_ref().unwrap();
-    let fold = Rc::new(RefCell::new(reasoning_summary_view::Fold::default()));
-    chat.reasoning_summaries.borrow_mut().insert(2, (Rc::new(summary.scope().clone()), fold.clone()));
-    let (mounted, stage) = chat.backend_publication("a").unwrap();
-    assert_eq!(stage, &BackendHistory::Ready);
-    assert!(chat.set_backend_status("a", "正在打开原会话…", true));
-    assert!(!chat.set_backend_status("a", "正在打开原会话…", true));
-    assert!(mounted.ptr_eq(&chat.backend_publication("a").unwrap().0));
-    chat.set_route(false, "b");
-    assert!(chat.backend_publication("a").is_none());
-    assert!(chat.reasoning_summaries.borrow().is_empty());
-    assert!(!chat.set_backend_status("a", "迟到状态", false));
-    chat.set_route(false, "a");
-    let (returned, stage) = chat.backend_publication("a").unwrap();
-    assert!(mounted.ptr_eq(&returned), "switching back must not publish an empty document");
-    assert_eq!(stage, &BackendHistory::Ready);
-    let backend = chat.backend.as_ref().unwrap();
-    assert_eq!(backend.activities.len(), 3);
-    assert!(Rc::ptr_eq(&fold, &chat.reasoning_summaries.borrow()[&2].1));
-    assert!(!backend.busy && backend.status_label.is_empty());
-}
-
-#[test]
-fn returning_to_unchanged_rows_reuses_the_route_layout_before_and_after_publication() {
-    let mut chat = ChatView::default();
-    let row = |text| BackendRow { render_key: Some(1), sdk_id: Some("id".into()), latest_page: true,
-        ..history_rows::content_row(text, false) };
-    let publish = |chat: &mut ChatView, route, text| {
-        chat.set_route(false, route);
-        chat.backend_scroll.entry((false, route.to_owned())).or_default();
-        chat.set_backend_chat(false, route, vec![row(text)], BackendHistory::Ready, String::new(), false);
-        let b = chat.backend.as_ref().unwrap();
-        (b.rows.clone(), b.merge_index.clone())
-    };
-    let (rows, index) = publish(&mut chat, "a", "**first**");
-    let (b, _) = publish(&mut chat, "b", "**second**");
-    assert!(!Rc::ptr_eq(&rows, &b));
-    chat.set_route(true, "a");
-    assert!(chat.backend.is_none());
-    chat.set_route(false, "a");
-    assert!(Rc::ptr_eq(&rows, &chat.backend.as_ref().unwrap().rows));
-    let (returned, keys) = publish(&mut chat, "a", "**first**");
-    assert!(Rc::ptr_eq(&rows, &returned) && Rc::ptr_eq(&index, &keys));
-    publish(&mut chat, "b", "**second**");
-    let (changed, _) = publish(&mut chat, "a", "**first** plus more");
-    assert!(!Rc::ptr_eq(&rows, &changed));
-}
-
-fn activity_identity(row: &BackendRow) -> (Option<(u64, Option<u64>)>, Option<(u64, &reasoning_summary_view::Scope)>) {
-    (row.tool_group.as_ref().map(|group| (group.key, group.user_key())),
-        row.render_key.zip(row.reasoning_summary.as_ref().map(|summary| summary.scope())))
-}
-
-fn split_backend_activity(rows: &mut Vec<BackendRow>, notes: &HashMap<u64, BackendNote>) -> Vec<BackendRow> {
-    let mut activities = Vec::new();
-    let mut kept = 0;
-    for read in 0..rows.len() {
-        let row = &mut rows[read];
-        if row.tool_group.is_some() || row.reasoning_summary.is_some() {
-            let tool_group = row.tool_group.take();
-            // Share the question with the transcript. Disclosure state belongs
-            // only to the drawer's copy, reconciled after this split.
-            row.tool_group = tool_group.as_ref().filter(|g| g.has_questions()).cloned();
-            activities.push(BackendRow { user: false, text: String::new(), latest_page: row.latest_page,
-                render_key: row.render_key, sdk_id: None, message_time: None, turn_time: None,
-                turn_files: None, user_images: None, tool_group,
-                reasoning_summary: row.reasoning_summary.take() });
-            if !row.user && !row.has_body() && row.user_images.is_none()
-                && row.render_key.and_then(|key| notes.get(&key)).is_none()
-            {
-                // Timing and #99 were assigned on the full timeline. Move
-                // their placement only, never their owner or receipt.
-                if kept > 0 {
-                    let (time, files) = (row.turn_time.take(), row.turn_files.take());
-                    let tail = &mut rows[kept - 1];
-                    if time.is_some() { tail.turn_time = time; }
-                    if files.is_some() { tail.turn_files = files; }
-                    continue;
-                }
-                if row.turn_time.is_none() && row.turn_files.is_none() { continue; }
-            }
-        }
-        // The retained prefix stays in display order; swap only after a hole.
-        if kept != read { rows.swap(kept, read); }
-        kept += 1;
-    }
-    rows.truncate(kept);
-    activities
-}
-
-impl BackendRow {
-    // After the activity split, only inline questions retain their group.
-    fn has_body(&self) -> bool { !self.text.is_empty() || self.tool_group.is_some() }
-
-    fn same_body(&self, other: &Self) -> bool {
-        self.user == other.user && self.text == other.text && self.tool_group == other.tool_group
-    }
-
-    fn merge_key(&self) -> Option<MergeRowKey> {
-        self.render_key.map(MergeRowKey::Message)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HistoryEdge { Top, Bottom }
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum HistoryPlacement {
-    Top,
-    Bottom,
-    FollowBottom,
-    Extend { edge: HistoryEdge, previous_max: Pixels },
-    Preserve { entry_id: String, relative_y: Pixels },
-    Jump { entry_id: String },
-    Keyword { row: usize, relative_y: Option<Pixels> },
-    Restore(ReadingRestore),
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) struct ReadingRestore {
-    pub(crate) anchor: Option<ReadingRestoreAnchor>, // None: latest bottom
-    pub(crate) live: Rc<Cell<bool>>,
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) struct ReadingRestoreAnchor {
-    pub(crate) user: String,
-    pub(crate) relative_y: Pixels,
-    pub(crate) legacy: bool,
-    pub(crate) relay: Option<ReadingRelay>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ReadingRelay {
-    pub(crate) entry: String,
-    // This row's top relative to the *desired* reference, not the current scroll.
-    relative_y: Pixels,
-    height: Pixels,
-    viewport: Bounds<Pixels>,
-    clip: Bounds<Pixels>,
-    scale: f32,
-}
-
-/// A one-shot receipt armed by physical input and completed by measured layout.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct HistoryEdgeInput {
-    pub selection: u64,
-    pub edge: HistoryEdge,
-    // Empty/tool-only physical windows still carry measured viewport input.
-    // No SDK row is invented when there is no stable transcript anchor.
-    pub anchor: Option<(String, Pixels)>,
-    scope: u64,
-    direction_generation: u64,
-    viewport: Bounds<Pixels>,
-    offset: gpui::Point<Pixels>,
-    max_y: Pixels,
-}
-
-impl HistoryEdgeInput {
-    pub(crate) fn unanchored_placement(&self) -> HistoryPlacement {
-        HistoryPlacement::Extend { edge: self.edge, previous_max: self.max_y }
-    }
-    pub(crate) fn prefetch_only(&self) -> bool {
-        !history_edge_near(self.offset.y, self.max_y, self.edge,
-            extension_distance(self.viewport.size.height, self.anchor.is_some()))
-    }
-}
-
-#[derive(Clone, Copy)]
-enum EdgeStroke { Wheel(Instant), Touch, Key { repeat: bool } }
-
-#[derive(Default)]
-struct EdgeLatch {
-    last: Option<(HistoryEdge, EdgeStroke)>,
-}
-
-impl EdgeLatch {
-    fn enter(&mut self, edge: HistoryEdge, stroke: EdgeStroke) -> bool {
-        let previous = self.last;
-        let accepted = match (stroke, previous) {
-            (EdgeStroke::Key { repeat }, _) => !repeat,
-            (EdgeStroke::Touch, Some((same, EdgeStroke::Touch))) => same != edge,
-            (EdgeStroke::Wheel(now), Some((same, EdgeStroke::Wheel(last)))) =>
-                same != edge || now.saturating_duration_since(last) >= Duration::from_millis(220),
-            _ => true,
-        };
-        // Rejected wheel packets must not postpone the next physical stroke
-        // forever during continuous scrolling. Host ticks never enter here.
-        if accepted { self.last = Some((edge, stroke)); }
-        accepted
-    }
-}
-
-// Commit while the user still has two screens of measured content to scroll.
-// A window without a visible SDK seam can only advance at the boundary.
-fn extension_distance(height: Pixels, anchored: bool) -> Pixels {
-    if anchored { (height * 2.).max(px(96.)) } else { px(96.) }
-}
-
-fn history_edge_near(offset_y: Pixels, max_y: Pixels, edge: HistoryEdge, distance: Pixels) -> bool {
-    f32::from(offset_y).is_finite() && f32::from(max_y).is_finite() && max_y >= px(0.)
-        && match edge { HistoryEdge::Top => offset_y.abs() <= distance,
-            HistoryEdge::Bottom => (offset_y + max_y).abs() <= distance }
-}
-
-fn history_edge_at(offset_y: Pixels, max_y: Pixels, edge: HistoryEdge) -> bool {
-    f32::from(offset_y).is_finite() && f32::from(max_y).is_finite() && max_y >= px(0.)
-        && match edge { HistoryEdge::Top => offset_y.abs() <= px(0.5),
-            HistoryEdge::Bottom => (offset_y + max_y).abs() <= px(0.5) }
-}
-
-// Match the tracked Div's range rounding for extents not yet admitted by it.
-fn history_scroll_max(content_height: Pixels, viewport_height: Pixels) -> Pixels {
-    px(((f32::from(content_height - viewport_height) * 100.).round() / 100.).max(0.))
-}
-
-/// Compare generations only within the same scope. A route change (including
-/// A→B→A) or host retirement starts a new scope, not a new gesture.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct HistoryReadingGesture {
-    pub scope: u64,
-    pub generation: u64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct HistoryReadingMeasurement {
-    pub anchor: Option<(String, Pixels)>,
-    /// Bottom of the displayed window. The parent checks that it is latest.
-    pub at_bottom: bool,
-    pub following: bool,
-    pub clip: Bounds<Pixels>,
-    pub gesture: HistoryReadingGesture,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum HistoryReadingPlacementResult {
-    Pending,
-    Applied,
-    Extend(HistoryEdge, Vec<ReadingRelay>),
-    Unattainable,
-    Retired,
-}
-
-enum ReadingPlacement {
-    Pending(HistoryPlacement),
-    Prepared(HistoryPlacement, HistoryReadingPlacementResult),
-    Finished(HistoryReadingPlacementResult),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum BackendNote { AssistantError(&'static str), ChildActivity(SharedString) }
-
 // Route-local display only. Input, paint receipts and requests belong to the active selection.
 struct ParkedTranscript {
     document: BackendChat,
@@ -665,134 +335,20 @@ impl BackendChat {
     fn has_latest_tail(&self) -> bool {
         self.history == BackendHistory::Ready && self.rows.first().is_some_and(|row| row.latest_page)
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum MergeRowKey { Message(u64) }
-
-/// Derived from the exact ordered transcript snapshot, including rows that
-/// never receive an Entity. An ambiguous key stays ambiguous after any repeat.
-#[derive(Default, PartialEq, Eq)]
-struct MergeRowIndex {
-    render: HashMap<MergeRowKey, Option<usize>>,
-    sdk: HashMap<String, Option<usize>>,
-    users: Vec<usize>,
-    turn_breaks: Vec<usize>,
-}
-
-impl MergeRowIndex {
-    fn new(rows: &[BackendRow]) -> Self {
-        let mut index = Self::default();
-        for (i, row) in rows.iter().enumerate() {
-            if let Some(key) = row.merge_key() {
-                index.render.entry(key).and_modify(|slot| *slot = None).or_insert(Some(i));
+    fn notice(&self) -> Option<(SharedString, &'static str)> {
+        if !self.rows.is_empty() { return None; }
+        match &self.history {
+            BackendHistory::Ready => Some(("暂无可显示的消息".into(), "从下方输入开始，或在侧栏选择已有会话。")),
+            BackendHistory::Error(detail) => {
+                let title = if detail.is_empty() { "读取对话失败".into() } else { format!("读取对话失败：{detail}").into() };
+                Some((title, "可在下方状态详情中重试读取，已有草稿会保留。"))
             }
-            if let Some(id) = &row.sdk_id {
-                index.sdk.entry(id.clone()).and_modify(|slot| *slot = None).or_insert(Some(i));
-            }
-            if row.user { index.users.push(i); }
-            if row.user || (row.tool_group.is_none() && !row.latest_page && row.sdk_id.is_none()) {
-                index.turn_breaks.push(i);
-            }
+            BackendHistory::Unloaded | BackendHistory::Loading | BackendHistory::WithNotes(..) => None,
         }
-        index
     }
 
-    fn unique(&self, key: MergeRowKey) -> Option<usize> {
-        self.render.get(&key).copied().flatten()
-    }
-
-    // Exact lookup for relay bookkeeping; user/navigation callers apply their own ID gates.
-    fn unique_sdk(&self, id: &str) -> Option<usize> {
-        self.sdk.get(id).copied().flatten()
-    }
-
-    fn unique_render_user(&self, rows: &[BackendRow], key: u64) -> Option<usize> {
-        self.unique(MergeRowKey::Message(key)).filter(|&i| rows[i].user)
-    }
-
-    fn unique_sdk_user(&self, rows: &[BackendRow], id: &str) -> Option<usize> {
-        if id.is_empty() { return None; }
-        self.unique_sdk(id).filter(|&i| rows[i].user)
-    }
-
-    fn users_before(&self, end: usize) -> &[usize] {
-        &self.users[..self.users.partition_point(|&i| i < end)]
-    }
-
-    fn next_turn_break(&self, start: usize) -> Option<usize> {
-        self.turn_breaks.get(self.turn_breaks.partition_point(|&i| i < start)).copied()
-    }
-}
-
-#[derive(Clone, Copy)]
-enum BottomInput {
-    // End explicitly seeks the tail; a stroke at a measured edge can also
-    // keep its intent across output that grows before the next layout.
-    Seek,
-    Confirm(Pixels),
-}
-
-#[derive(Clone, Copy)]
-struct PendingBottomInput {
-    gesture: HistoryReadingGesture,
-    selection: Option<u64>,
-    input: BottomInput,
-}
-
-/// One explicit jump in a measured window. The next pose is a trial until
-/// layout admits it; both visible-row layout and the scroll write use that pose.
-#[derive(Clone, Copy)]
-struct HistoryJumpMotion {
-    started: Instant,
-    duration: f64,
-    progress: f64,
-    expected: gpui::Point<Pixels>,
-    viewport: Bounds<Pixels>,
-    scale: f32,
-}
-
-impl HistoryJumpMotion {
-    fn step(previous: Option<Self>, now: Instant, old: gpui::Point<Pixels>, target: Pixels,
-        viewport: Bounds<Pixels>, scale: f32,
-    ) -> (Pixels, Option<Self>) {
-        if previous.is_some_and(|p| p.expected != old || p.viewport != viewport || p.scale != scale) {
-            return (old.y, None); // External scroll or layout owns the new pose.
-        }
-        let distance = f64::from(f32::from(target - old.y));
-        let mut motion = previous.unwrap_or_else(|| Self {
-            started: now, duration: (0.180 + distance.abs().sqrt() * 0.008).clamp(0.240, 0.480),
-            progress: 0., expected: old, viewport, scale,
-        });
-        let t = (now.saturating_duration_since(motion.started).as_secs_f64() / motion.duration).min(1.);
-        let progress = t * t * (3. - 2. * t);
-        // Incremental easing follows a remeasured target from the displayed pose.
-        if progress >= 1. { return (target, None); }
-        let fraction = (progress - motion.progress).max(0.) / (1. - motion.progress);
-        let y = old.y + px((distance * fraction) as f32);
-        if (target - y).abs() <= px(0.5 / scale) { return (target, None); }
-        motion.progress = progress;
-        motion.expected.y = y;
-        (y, Some(motion))
-    }
-}
-
-// The layout owns the bottom. Only the unconsumed growth of the same
-// streaming reply eases in; changes above it still compensate immediately.
-struct TailLift {
-    key: u64,
-    bytes: usize,
-    height: Pixels,
-    size: gpui::Size<Pixels>,
-    scale: f32,
-    last: Instant,
-    spring: pion_ui::scroll::SmoothScroll,
-}
-
-impl TailLift {
-    fn remaining(&self) -> Pixels {
-        px((self.spring.target() - self.spring.position()) as f32)
-    }
+    fn status_label(&self) -> SharedString { self.status_label.clone() }
 }
 
 #[derive(Default)]
@@ -1170,23 +726,6 @@ impl ChatView {
             && self.backend.as_ref().is_some_and(|backend| backend.history == BackendHistory::Ready
                 && Rc::ptr_eq(&backend.rows, &intent.rows))
     }
-
-}
-
-impl BackendChat {
-    fn notice(&self) -> Option<(SharedString, &'static str)> {
-        if !self.rows.is_empty() { return None; }
-        match &self.history {
-            BackendHistory::Ready => Some(("暂无可显示的消息".into(), "从下方输入开始，或在侧栏选择已有会话。")),
-            BackendHistory::Error(detail) => {
-                let title = if detail.is_empty() { "读取对话失败".into() } else { format!("读取对话失败：{detail}").into() };
-                Some((title, "可在下方状态详情中重试读取，已有草稿会保留。"))
-            }
-            BackendHistory::Unloaded | BackendHistory::Loading | BackendHistory::WithNotes(..) => None,
-        }
-    }
-
-    fn status_label(&self) -> SharedString { self.status_label.clone() }
 }
 
 fn status_strip(header_height: f32) -> Div {
@@ -1211,28 +750,6 @@ fn ink(forced: bool, color: u32) -> gpui::Rgba {
 
 fn transcript_clearance(clearance: Option<&Cell<Pixels>>) -> Pixels {
     clearance.map(Cell::get).filter(|height| f32::from(*height).is_finite() && *height > px(0.)).unwrap_or(px(0.))
-}
-
-#[derive(IntoElement)]
-struct SampleTranscriptContent {
-    messages: Div,
-    clearance: Option<Rc<Cell<Pixels>>>,
-}
-
-impl RenderOnce for SampleTranscriptContent {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        // Keep the existing sample padding even when the composer is inline.
-        self.messages.pb(px(24.) + transcript_clearance(self.clearance.as_deref()))
-    }
-}
-
-
-fn diagnostic_transcript_heading(forced: bool) -> Div {
-    div().flex().flex_col().gap(px(8.)).pb(px(8.))
-        .text_size(px(24.)).line_height(px(34.)).text_color(ink(forced, 0xf2e8dc))
-        .child("诊断预览 · 本地示例")
-        .child(div().text_size(px(15.)).line_height(px(25.)).text_color(ink(forced, MUTED))
-            .child("查看真实 Pi 会话，请使用 ./dev.sh 启动业务工作区。"))
 }
 
 fn bubble_corner(width: f32, height: f32) -> f32 {
@@ -1306,55 +823,6 @@ fn stage_track(labels: &[impl Clone + Into<gpui::SharedString>], active: usize, 
                 .child(label.clone().into())));
     }
     row.child(centers.wave(active, labels.len(), wave, forced, height, label_h * 0.5, lamps, hover, pointer))
-}
-
-#[derive(Clone, Copy)]
-struct Sample {
-    title: &'static str,
-    prompt: &'static str,
-    reply: &'static str,
-    follow_up: &'static str,
-    closing: &'static str,
-    stages: [&'static str; 3],
-}
-
-impl Sample {
-    fn for_route(bot: bool, route: &str) -> Self {
-        // Root supplies the complete identity for state ownership. The known
-        // demo names below select copy only; they never alias scroll state.
-        let name = route.rsplit(['/', ':']).next().unwrap_or_default();
-        let (prompt, reply, stages) = match (bot, name) {
-            (true, "amber") => ("给这段夜景起个名字。", "「灯火入海」——让远处的微光成为画面的落点。",
-                ["例：提取夜景的关键词", "例：围绕远处微光构思", "例：给出一个标题"]),
-            (true, "violet") => ("把这一页变得安静一点。", "留下一处主标题，把次要说明收进留白里。",
-                ["例：观察文字层级", "例：先保留主标题", "例：列出减法建议"]),
-            (true, "mint") => ("给窗边的薄荷写一句便签。", "朝光生长，记得喝水。",
-                ["例：识别薄荷和窗边", "例：选取一句短文案", "例：展示便签文字"]),
-            (true, _) => ("帮我整理一张散步观察卡。", "从光线、声音和脚步开始。每项只留一条最想记下的细节。",
-                ["例：识别散步记录的目标", "例：按光线、声音、脚步归类", "例：整理为一张观察卡"]),
-            (false, "glass") => ("玻璃界面的第一版保留什么？", "保留清晰的轮廓和文字，把背景的变化留给透射与反射。",
-                ["例：读设计要求", "例：优先保证文字与轮廓", "例：整理设计重点"]),
-            (false, "motion" | "sidebar") => ("怎样让切换时更容易辨认当前位置？", "固定选中项的视觉标记，让其余内容在各自的区域内移动。",
-                ["例：定位导航目标", "例：保留选中标记", "例：说明切换规则"]),
-            (false, _) => ("怎么记下一次散步？", "用三句话就够了：走到了哪里、听见了什么、哪一刻想停下来。",
-                ["例：识别问题", "例：提炼三条记录线索", "例：给出简短建议"]),
-        };
-        let (follow_up, closing) = match (bot, name) {
-            (true, "tide" | "") => ("可以留一项空白吗？", "可以。最后一行留空，写下沿路遇到的意外。"),
-            (false, "welcome" | "") => ("想留作日记的开头。", "试试用一个具体的画面开场：「转过街角，风里带着雨后的气味。」"),
-            _ => ("", ""),
-        };
-        let title = match (bot, name) {
-            (true, "amber") => "本地预览 · 夜景",
-            (true, "violet") => "本地预览 · 留白",
-            (true, "mint") => "本地预览 · 薄荷",
-            (true, _) => "本地预览 · 观察卡",
-            (false, "glass") => "本地预览 · 玻璃",
-            (false, "motion" | "sidebar") => "本地预览 · 导航",
-            (false, _) => "本地预览 · 散步",
-        };
-        Self { title, prompt, reply, follow_up, closing, stages }
-    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

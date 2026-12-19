@@ -6,8 +6,49 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { createBotsDomain } from '../../../../src/host/native/business/bots'
 import { BotCollection } from '../../../../src/main/bots/collection'
+import { hindsightLaunch } from '../../../../src/main/memory/hindsight-launch'
+import { assets, botRuntimeAssets, postgresEnvironment, postgresStartArgs } from '../../../../src/main/postgres/assets'
 import { ProviderVisibilityStore } from '../../../../src/main/provider-visibility'
 import type { Bot, BotDraft } from '../../../../src/shared/bots'
+
+it('uses Windows Bot executables and keeps PostgreSQL search paths out of Hindsight', () => {
+  const layout = botRuntimeAssets('D:\\智能体 运行包', 'win32')
+  const stage = 'D:\\智能体 运行包\\runtime-assets\\stage2'
+  expect(layout.initdb).toBe(`${stage}\\postgres\\bin\\initdb.exe`)
+  expect(layout.pg_ctl).toBe(`${stage}\\postgres\\bin\\pg_ctl.exe`)
+  const home = 'E:\\我的 智能体\\postgres'
+  expect(postgresStartArgs(`${home}\\data`, `${home}\\postgres.log`, 50000, layout)).toEqual([
+    '-D', `${home}\\data`, '-l', `${home}\\postgres.log`, '-p', `${stage}\\postgres\\bin\\postgres.exe`, '-w', '-o',
+    '-p 50000 -h 127.0.0.1 -c shared_buffers=32MB -c jit=off', 'start'
+  ])
+  expect(postgresEnvironment(layout, { Path: 'C:\\Tools' })).toEqual({
+    LC_ALL: 'C', Path: `${stage}\\postgres\\bin;${stage}\\postgres\\lib;C:\\Tools`
+  })
+  const bundle = `${stage}\\hindsight-facts-v1-dev4`
+  expect(hindsightLaunch('D:\\Data', layout)).toMatchObject({
+    python: `${bundle}\\python\\python.exe`,
+    args: ['-I', '-S', '-B', '-X', 'utf8', `${bundle}\\desktop\\pion-hindsight.py`],
+    env: { PATH: `${bundle}\\python`, USERPROFILE: 'D:\\Data\\home', TMP: 'D:\\Data\\tmp', TEMP: 'D:\\Data\\tmp' }
+  })
+})
+
+it.each(['linux', 'darwin'] as const)('uses the %s loader for Bot libraries and the bundled Python 3', platform => {
+  const layout = botRuntimeAssets('/app', platform)
+  const stage = '/app/runtime-assets/stage2'
+  expect(layout.initdb).toBe(`${stage}/postgres/bin/initdb`)
+  expect(layout.pg_ctl).toBe(`${stage}/postgres/bin/pg_ctl`)
+  expect(postgresEnvironment(layout, {})).toEqual({
+    LC_ALL: 'C', [platform === 'linux' ? 'LD_LIBRARY_PATH' : 'DYLD_LIBRARY_PATH']: `${stage}/postgres/lib`
+  })
+  const launch = hindsightLaunch('/data', layout)
+  expect(launch.python).toBe(`${stage}/hindsight-facts-v1-dev4/python/bin/python3`)
+  const service = platform === 'darwin' ? 'desktop' : 'service'
+  expect(launch.args).toEqual(['-I', '-S', '-B', `${stage}/hindsight-facts-v1-dev4/${service}/pion-hindsight.py`])
+  const args = postgresStartArgs('/data', '/log', 50000, layout)
+  expect(args.at(-2)).toContain('-h 127.0.0.1 -c unix_socket_directories=')
+  if (platform === 'darwin') expect(args).toContain(`${stage}/postgres/bin/postgres`)
+  expect(launch.env.LC_ALL).toBe(platform === 'linux' ? 'C.UTF-8' : 'en_US.UTF-8')
+})
 
 it('lists local homes and only the external Bot registered in this profile without starting PostgreSQL', async () => {
   const root = await mkdtemp(join(tmpdir(), 'oneiron-bot-list-'))
@@ -25,8 +66,7 @@ it('lists local homes and only the external Bot registered in this profile witho
 })
 
 // Full local service transport, disposable PostgreSQL, synthetic OpenAI-compatible replies.
-it.runIf(process.env.PION_BOT_RUNTIME_ROOT && existsSync(join(process.env.PION_BOT_RUNTIME_ROOT,
-  'runtime-assets/stage2/hindsight-facts-v1-dev4/service/pion-hindsight.py')))('relays ordinary recall through the original Hindsight client', async () => {
+it.runIf(process.env.PION_BOT_RUNTIME_ROOT && existsSync(assets.entry))('relays ordinary recall through the original Hindsight client', async () => {
   const root = await mkdtemp(join(tmpdir(), 'oneiron-ordinary-'))
   const bots = new BotCollection(root, root)
   const visibility = new ProviderVisibilityStore(join(root, 'providers.json'))

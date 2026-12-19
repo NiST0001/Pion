@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { resolve } from 'node:path'
+import { validateNativeDraftKey } from '../../../../src/shared/desktop-protocol/native-drafts'
 import { createNativeP4SessionsDomain, type NativeP4SessionsPorts, type NativeP4SessionSourcePort } from '../../../../src/host/native/business/sessions'
 import { createNativeBusinessService } from '../../../../src/host/native/business/registry'
 import { createNativeSessionRewind } from '../../../../src/host/native/business/session-rewind'
@@ -7,6 +8,14 @@ import { createNativeConversationService } from '../../../../src/host/native/con
 import { isNativeP4RevertTicket, parseNativeP4SessionsArgs, type NativeP4RevertReceipt } from '../../../../src/shared/desktop-protocol/native-p4-sessions'
 import { applySessionOrganizationChange, type SessionOrganization } from '../../../../src/shared/session-organization'
 import type { NativeBusinessContext } from '../../../../src/host/native/business/types'
+
+it.each([String.raw`C:\项目`, String.raw`\\host\share\项目`, '/workspace'])('keeps native paths across draft and migration: %s', cwd => {
+  const key = { cwd, sessionPath: cwd + (cwd.startsWith('/') ? '/' : '\\') + 'session.jsonl', sessionId: 'real-header-id', localDraftId: null }
+  expect(validateNativeDraftKey(key)).toEqual(key)
+  const args = { selectionEpoch: 1, selectionIntent: 1, confirmed: true, destinationCwd: cwd }
+  expect(parseNativeP4SessionsArgs('migrate', args)).toEqual(args)
+  expect(() => validateNativeDraftKey({ ...key, cwd: 'relative' })).toThrow()
+})
 
 const cwd = resolve('/project/linked-worktree')
 const other = resolve('/project/other-worktree')

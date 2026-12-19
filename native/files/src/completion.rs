@@ -1,11 +1,26 @@
 //! Address editing is independent of navigation, selection and the window.
 use super::directory::{Entry, Rows};
-use std::path::PathBuf;
+use std::path::{PathBuf, is_separator};
 
 // Keep the spelling the user typed, including ~/ and ../, even when scan resolves it.
 pub fn parent(address: &str) -> &str {
-    let start = address.rfind('/').map_or(0, |i| i + 1);
+    let start = address.rfind(is_separator).map_or(0, |i| i + 1);
+    #[cfg(windows)]
+    let start = match std::path::Path::new(address).parent() {
+        None => return address, // Drive or UNC root.
+        Some(path) => start.max(path.as_os_str().len()), // D:leaf
+    };
     if address == "~" || &address[start..] == ".." { address } else { &address[..start] }
+}
+
+fn slash(base: &str) -> &'static str {
+    if cfg!(windows) && (base.ends_with(':') || base.rfind(is_separator).is_some_and(|i| base.as_bytes()[i] == b'\\')) { "\\" } else { "/" }
+}
+
+// D:leaf is relative to the drive's working directory; D:\leaf starts at its root.
+fn separator(base: &str, address: &str) -> &'static str {
+    if base.is_empty() || base.ends_with(is_separator)
+        || cfg!(windows) && base.ends_with(':') && base != address { "" } else { slash(base) }
 }
 
 fn name(entry: &Entry) -> Option<&str> {
@@ -35,8 +50,9 @@ impl Preview {
         self.rows.filter(hidden || prefix.starts_with('.'), |entry| {
             entry.search.starts_with(&prefix) && name(entry).is_some()
         });
-        self.common = if !base.is_empty() && !base.ends_with('/') {
-            Some(format!("{base}/"))
+        let separator = separator(base, &self.address);
+        self.common = if !separator.is_empty() {
+            Some(format!("{base}{separator}"))
         } else if self.rows.len() > 1 {
             // Compare actual names, not their lowercased search keys. A shared UTF-8
             // byte prefix may end in the middle of a character.
@@ -55,9 +71,9 @@ impl Preview {
         let entry = self.rows.entry(row);
         let name = name(entry).unwrap();
         let base = parent(&self.address);
-        let separator = if base.is_empty() || base.ends_with('/') { "" } else { "/" };
-        let slash = if entry.folder { "/" } else { "" };
-        format!("{base}{separator}{name}{slash}")
+        let separator = separator(base, &self.address);
+        let suffix = if entry.folder { slash(base) } else { "" };
+        format!("{base}{separator}{name}{suffix}")
     }
 
     pub fn highlighted(&self) -> Option<usize> {

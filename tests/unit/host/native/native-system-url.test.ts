@@ -11,7 +11,7 @@ function harness() {
   const result = new Promise<CommandResult>(resolve => { finish = resolve })
   const runner = { run: vi.fn(() => result), cancel: vi.fn(() => result.then(() => true)) }
   const owner = vi.fn()
-  const opener = new NativeSystemUrlOpener('/usr/bin/xdg-open', owner, runner as unknown as CommandRunner, desktopEnvironment)
+  const opener = new NativeSystemUrlOpener('/usr/bin/xdg-open', owner, runner as unknown as CommandRunner, desktopEnvironment, 'linux')
   return { opener, runner, owner, finish }
 }
 const closed: CommandResult = { exitCode: 0, durationMs: 1, cancelled: false, timedOut: false,
@@ -29,12 +29,12 @@ describe('native owned system URL helper', () => {
     h.finish(closed); await work
     expect(guard).toHaveBeenCalledTimes(3)
   })
-  it.runIf(process.platform === 'linux')('uses standard xdg-open lookup only on explicit activation', async () => {
+  it('uses standard xdg-open lookup only on explicit activation', async () => {
     let finish!: (value: CommandResult) => void
     const runner = { run: vi.fn(() => new Promise<CommandResult>(resolve => { finish = resolve })) }
     const environment = { ...desktopEnvironment }
     const owner = vi.fn(), guard = vi.fn()
-    const opener = new NativeSystemUrlOpener(undefined, owner, runner as unknown as CommandRunner, environment)
+    const opener = new NativeSystemUrlOpener(undefined, owner, runner as unknown as CommandRunner, environment, 'linux')
     expect(runner.run).not.toHaveBeenCalled()
     environment.PATH = '/changed-after-capture'
     const work = opener.openExternal('https://example.com/', guard)
@@ -46,6 +46,22 @@ describe('native owned system URL helper', () => {
     expect(owner).toHaveBeenCalledTimes(3)
     expect(guard).toHaveBeenCalledTimes(3)
     expect(() => new NativeSystemUrlOpener('relative/opener', owner)).toThrow('absolute')
+  })
+  it.each([
+    { platform: 'darwin', cwd: '/', executable: '/usr/bin/open', prefix: [] },
+    { platform: 'win32', cwd: 'D:\\Windows\\System32', executable: 'D:\\Windows\\System32\\rundll32.exe', prefix: ['url.dll,FileProtocolHandler'] },
+    { platform: 'win32', cwd: 'D:\\Windows\\System32', executable: 'C:\\My Helpers\\open.exe', prefix: [], override: 'C:\\My Helpers\\open.exe' }
+  ] as const)('passes a single HTTP URL to $executable on $platform', async entry => {
+    const run = vi.fn<CommandRunner['run']>().mockResolvedValue(closed)
+    const environment = { WINDIR: 'D:\\Windows' }
+    const opener = new NativeSystemUrlOpener('override' in entry ? entry.override : undefined, () => {},
+      { run, cancel: vi.fn() }, environment, entry.platform)
+    expect(run).not.toHaveBeenCalled()
+    await opener.openExternal('https://example.com/登录?state=a%20b&code=中文#done', () => {})
+    const canonical = 'https://example.com/%E7%99%BB%E5%BD%95?state=a%20b&code=%E4%B8%AD%E6%96%87#done'
+    expect(run.mock.calls[0][1]).toEqual({ executable: entry.executable, cwd: entry.cwd, args: [...entry.prefix, canonical],
+      inheritEnv: false, captureOutput: false, env: environment })
+    await opener.shutdown()
   })
   it('checks the original guard immediately before dispatch', async () => {
     const h = harness(); let current = true

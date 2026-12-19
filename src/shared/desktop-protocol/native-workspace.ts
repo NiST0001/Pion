@@ -47,7 +47,7 @@ export interface NativeWorkspaceResponses {
 const fields = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
   && keys.every(key => Object.hasOwn(value, key))
-const cwd = (value: unknown): value is string =>
+export const isNativeAbsolutePath = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && !value.includes('\0')
   && (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\'))
 
@@ -72,7 +72,7 @@ export function validateNativeWorkspaceParams<M extends NativeWorkspaceMethod>(
   if ((!worktrees && method !== 'project.list')
     || !fields(p, worktrees ? ['cwd', 'selectionRevision'] : ['selectionRevision'])
     || typeof p.selectionRevision !== 'number' || !Number.isSafeInteger(p.selectionRevision)
-    || p.selectionRevision < 1 || (worktrees && !cwd(p.cwd))) {
+    || p.selectionRevision < 1 || (worktrees && !isNativeAbsolutePath(p.cwd))) {
     throw new Error('Invalid native workspace parameters')
   }
   return { selectionRevision: p.selectionRevision, ...(worktrees && { cwd: p.cwd }) } as NativeWorkspaceParameters[M]

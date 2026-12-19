@@ -16,7 +16,7 @@
 
 ## 快速开始
 
-目前仅支持使用 **Wayland** 的 Linux 桌面。[macOS 和 Windows 版](docs/development.md#桌面平台支持矩阵)暂未推出。
+Linux 桌面使用 **Wayland**。[Windows（Vulkan）和 macOS（Metal）](docs/development.md#桌面平台支持矩阵)已接入开发源码，安装及实机验证仍在进行。
 
 **首次使用**：从应用菜单打开 **Oneiron**，或在终端运行 `pion`。在设置中选择模型，添加项目文件夹，确认信任该项目后新建会话。可以先用「计划」讨论方案，再切到「构建」修改代码。
 

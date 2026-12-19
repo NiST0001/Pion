@@ -1,3 +1,4 @@
+use super::background::{accept_media_revision, phase_step};
 use super::*;
 
 #[test]

@@ -12,7 +12,7 @@ function permission(): ToolPermissionRequest {
     canRemember: false, createdAt: Date.now(), timeoutAt: Date.now() + 60_000 }
 }
 function setup(options: { assertCurrent?: () => void; assertRequestCurrent?: (request: ToolPermissionRequest) => void;
-  executable?: string; platform?: NodeJS.Platform } = {}) {
+  executable?: string; platform?: NodeJS.Platform; environment?: NodeJS.ProcessEnv } = {}) {
   const run = vi.fn<CommandRunner['run']>().mockResolvedValue(closed())
   const service = new NativeNotificationService({ platform: 'linux', assertCurrent() {},
     environment: { HOME: '/isolated', PATH: '/desktop/bin', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/desktop/bus' },
@@ -37,12 +37,56 @@ describe('NativeNotificationService (injected shared runner only)', () => {
     await service.shutdown()
   })
 
-  it('preserves an explicit absolute helper and keeps relative/invalid/non-Linux configurations unavailable', async () => {
-    const explicit = setup({ executable: '/explicit/notify-send' })
-    await explicit.service.completion(completion)
-    expect(explicit.run.mock.calls[0][1].executable).toBe('/explicit/notify-send')
-    await explicit.service.shutdown()
-    for (const options of [{ executable: 'notify-send' }, { executable: '/x\0y' }, { platform: 'darwin' as const }]) {
+  it('passes plain macOS notice text as independent AppleScript arguments', async () => {
+    const { service, run } = setup({ platform: 'darwin' })
+    expect(service.snapshot().available).toBe(true)
+    expect(run).not.toHaveBeenCalled()
+    await service.completion({ ...completion, cwd: '/Users/名字/开发 项目', summary: `回复 "中文" & '🌅'` })
+    expect(run.mock.calls[0][1]).toMatchObject({ executable: '/usr/bin/osascript', cwd: '/',
+      inheritEnv: false, captureOutput: false, args: ['-e', expect.stringContaining('display notification'), 'Oneiron · 输出完成',
+        expect.stringContaining('会话：<b>A&B</b>')] })
+    const [, script, , body] = run.mock.calls[0][1].args
+    expect(script).not.toContain('A&B')
+    expect(body).toContain('项目/工作树：开发 项目')
+    expect(body).toContain(`回复 "中文" & '🌅'`)
+    await service.shutdown()
+  })
+
+  it('uses a fixed Windows toast command with per-request Unicode data outside the script', async () => {
+    const environment = { SystemRoot: 'D:\\Windows', windir: 'C:\\Windows' }
+    const { service, run } = setup({ platform: 'win32', environment })
+    expect(service.snapshot().available).toBe(true)
+    expect(run).not.toHaveBeenCalled()
+    environment.SystemRoot = 'C:\\changed'
+    await service.completion({ ...completion, cwd: 'D:\\用户\\开发 项目', summary: `回复 '$(value)' <tag> & 🌅` })
+    await service.permission(permission())
+    const [first, second] = run.mock.calls.map(([, spec]) => spec)
+    expect(first).toMatchObject({ executable: 'D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      cwd: 'D:\\Windows\\System32', inheritEnv: false, captureOutput: false,
+      args: ['-NoProfile', '-NonInteractive', '-Command', expect.stringContaining('CreateToastNotifier')],
+      env: { SystemRoot: 'D:\\Windows', PION_NOTIFICATION_TITLE: 'Oneiron · 输出完成',
+        PION_NOTIFICATION_BODY: expect.stringContaining(`回复 '$(value)' <tag> & 🌅`) } })
+    expect(first.env?.PION_NOTIFICATION_BODY).toContain('项目/工作树：开发 项目')
+    expect(first.args.join(' ')).not.toContain('$(value)')
+    expect(first.args[3]).toContain('Oneiron.lnk')
+    expect(first.args[3]).toContain('dev.pion.native')
+    expect(second.args).toEqual(first.args)
+    expect(second.env?.PION_NOTIFICATION_BODY).toContain('echo <hello>')
+    expect(second.env?.PION_NOTIFICATION_BODY).not.toContain('点击')
+    await service.shutdown()
+  })
+
+  it.each(['linux', 'darwin', 'win32'] as const)('keeps the explicit helper argument contract on %s', async platform => {
+    const executable = platform === 'win32' ? 'C:\\My Helpers\\notify.exe' : '/explicit/notify-send'
+    const { service, run } = setup({ platform, executable })
+    await service.completion(completion)
+    expect(run.mock.calls[0][1]).toMatchObject({ executable,
+      args: ['--app-name=Oneiron', '--', 'Oneiron · 输出完成', expect.stringContaining('&lt;b&gt;A&amp;B&lt;/b&gt;')] })
+    await service.shutdown()
+  })
+
+  it('keeps relative, invalid and unsupported configurations unavailable', async () => {
+    for (const options of [{ executable: 'notify-send' }, { executable: '/x\0y' }, { platform: 'freebsd' as const }]) {
       const { service, run } = setup(options)
       expect(service.snapshot().available).toBe(false)
       await expect(service.completion(completion)).rejects.toThrow('Native notification helper request failed')

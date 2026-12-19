@@ -1,10 +1,11 @@
 //! Explicit headless HistoryBrowser -> real G1 pipe -> read-only history reader probe.
 //! All data/clocks are synthetic fixtures. No GUI, SDK client, auth, model or tools.
-//! This source/probe is independent of GUI/G3 acceptance; execution needs approval.
+//! The original P3 run covered Linux only. Other hosts use the same synthetic
+//! sidecar scenario with native paths. Execution needs separate approval.
+mod p3_probe;
+use p3_probe::{absolute, canonical, create_dir, root_identity, write_new, Identity};
 use std::{
-    fs::{self, OpenOptions}, io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
-    path::{Component, Path, PathBuf},
+    fs, path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use pion_native_dev::{
@@ -31,14 +32,7 @@ fn arguments() -> ProbeResult<(PathBuf, PathBuf, PathBuf)> {
     if args.len() != 6 || args[0] != "--node" || args[2] != "--entry" || args[4] != "--root" {
         return Err("explicit --node ABS --entry ABS_BUNDLE --root ABS_FRESH_ROOT required");
     }
-    let paths = [PathBuf::from(&args[1]), PathBuf::from(&args[3]), PathBuf::from(&args[5])];
-    for path in &paths {
-        require(path.is_absolute() && path.to_str().is_some()
-            && !path.as_os_str().as_encoded_bytes().contains(&0)
-            && path.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_))),
-            "absolute normalized UTF-8 paths required")?;
-    }
-    let [node, entry, root] = paths;
+    let (node, entry, root) = (absolute(&args[1])?, absolute(&args[3])?, absolute(&args[5])?);
     // Fresh root creation below is exclusive; never reuse any existing root/marker.
     match fs::symlink_metadata(&root) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
@@ -47,13 +41,13 @@ fn arguments() -> ProbeResult<(PathBuf, PathBuf, PathBuf)> {
     require(fs::metadata(&node).is_ok_and(|m| m.is_file())
         && fs::metadata(&entry).is_ok_and(|m| m.is_file()), "regular node and bundle required")?;
     let parent = root.parent().ok_or("fresh root parent required")?;
-    require(fs::canonicalize(parent).is_ok_and(|p| p == parent), "canonical existing root parent required")?;
+    require(canonical(parent).is_ok_and(|p| p == parent), "canonical existing root parent required")?;
     Ok((node, entry, root))
 }
-fn write_new(path: &Path, bytes: &[u8]) -> ProbeResult<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)
-        .map_err(|_| "fixture create failed")?;
-    file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|_| "fixture write failed")
+// Match sessionDiscoveryDirectory: remove just one leading separator, including on UNC.
+fn bucket_name(cwd: &str) -> String {
+    let encoded = cwd.strip_prefix(['/', '\\']).unwrap_or(cwd).replace(['/', '\\', ':'], "-");
+    format!("--{encoded}--")
 }
 fn entry_id(n: u64) -> String { format!("synthetic-p3-entry-{n:03}") }
 fn body(n: u64) -> String {
@@ -62,23 +56,19 @@ fn body(n: u64) -> String {
 }
 struct Fixture {
     target: HistoryTarget, bytes: Vec<u8>, auth: PathBuf,
-    root_identity: (u64, u64),
+    root_identity: Identity,
 }
 fn fixture(root: &Path) -> ProbeResult<Fixture> {
-    fs::DirBuilder::new().mode(0o700).create(root).map_err(|_| "exclusive fresh root create failed")?;
+    create_dir(root).map_err(|_| "exclusive fresh root create failed")?;
     // Any failure from this point preserves the newly owned root for inspection.
-    let metadata = fs::symlink_metadata(root).map_err(|_| "fresh root identity failed")?;
-    let root_identity = (metadata.dev(), metadata.ino());
+    let root_identity = root_identity(root).map_err(|_| "fresh root identity failed")?;
     let sdk = root.join("sdk");
     let project = root.join("project");
     for directory in [root.join("profile"), sdk.clone(), project.clone()] {
         fs::create_dir(directory).map_err(|_| "fixture directory create failed")?;
     }
     let cwd = project.to_str().ok_or("fixture cwd encoding failed")?.to_owned();
-    // Mirrors the documented SDK v3 bucket shape; no SDK/session constructor runs.
-    let encoded: String = cwd.trim_start_matches('/').chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c }).collect();
-    let bucket = sdk.join("sessions").join(format!("--{encoded}--"));
+    let bucket = sdk.join("sessions").join(bucket_name(&cwd));
     fs::create_dir_all(&bucket).map_err(|_| "fixture bucket create failed")?;
     let session_path = bucket.join("synthetic-history.jsonl");
     let mut lines = vec![json!({"type":"session","version":3,"id":SESSION_ID,
@@ -242,8 +232,8 @@ fn verify_preserved(root: &Path, fixture: &Fixture) -> ProbeResult<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
         _ => return Err("profile marker release unverified"),
     }
-    let metadata = fs::symlink_metadata(root).map_err(|_| "root identity unavailable")?;
-    require(metadata.is_dir() && (metadata.dev(), metadata.ino()) == fixture.root_identity,
+    let current = root_identity(root).map_err(|_| "root identity unavailable")?;
+    require(current == fixture.root_identity,
         "fresh root identity changed")
 }
 fn run() -> ProbeResult<()> {
@@ -274,6 +264,21 @@ fn run() -> ProbeResult<()> {
     eprintln!("[p3-history] success fresh root removed; GUI G3 remains separate");
     Ok(())
 }
+#[cfg(windows)]
+#[test]
+fn windows_fixture_and_canonical_paths_have_the_same_spelling() {
+    assert_eq!(absolute(r"\\?\C:\work\项目").unwrap().as_os_str(), r"C:\work\项目");
+    assert_eq!(absolute(r"\\?\UNC\server\share\项目").unwrap().as_os_str(), r"\\server\share\项目");
+    assert_eq!(absolute("//server/share/project").unwrap().as_os_str(), r"\\server\share\project");
+}
+
+#[test]
+fn sdk_bucket_preserves_the_drive_and_unc_share() {
+    assert_eq!(bucket_name("/private/tmp/project"), "--private-tmp-project--");
+    assert_eq!(bucket_name(r"C:\work space\项目"), "--C--work space-项目--");
+    assert_eq!(bucket_name(r"\\server\share\project"), "---server-share-project--");
+}
+
 fn main() {
     if let Err(code) = run() {
         // All codes are fixed literals: never print paths, bodies, sidecar stderr/auth.

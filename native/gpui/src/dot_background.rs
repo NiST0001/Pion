@@ -1,5 +1,5 @@
 //! Procedural wallpapers and explicitly selected local SVG.
-use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::{Path, PathBuf}, sync::Arc};
+use std::{fs::OpenOptions, io::Read, path::{Path, PathBuf}, sync::Arc};
 use gpui::{DevicePixels, SvgRenderer, SvgSize, size};
 use pion_native_dev::svg_source::validate_svg;
 pub(crate) use pion_raytrace_lab::landscape::Landscape;
@@ -116,8 +116,10 @@ pub(crate) fn prepare_background(settings: &WallpaperSettings, svg_renderer: imp
 }
 
 fn prepare_svg(path: &Path, svg_renderer: impl FnOnce() -> SvgRenderer) -> Result<PreparedBackground, String> {
-    let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK)
-        .open(path).map_err(|e| format!("读取 SVG：{e}"))?;
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let mut file = options.read(true).open(path).map_err(|e| format!("读取 SVG：{e}"))?;
     let metadata = file.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() { return Err("SVG 须为普通文件".into()); }
     let mut bytes = Vec::new();

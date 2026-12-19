@@ -1,5 +1,9 @@
 //! Local directory snapshots, ordering and selection in display order.
 use crate::watch::Watch;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
+#[cfg(target_os = "macos")]
+use std::os::macos::fs::MetadataExt;
 use std::{cmp::Ordering, collections::HashSet, sync::atomic::{AtomicBool, Ordering::Relaxed}, time::SystemTime};
 use std::{collections::BTreeSet, fs, io, path::{Component, Path, PathBuf}, sync::Arc};
 
@@ -141,13 +145,18 @@ pub fn scan(path: PathBuf, mode: Mode) -> io::Result<Listing> {
 }
 
 pub fn scan_tree(mut path: PathBuf, mode: Mode, recursive: bool, watch: Option<Watch>, cancel: &AtomicBool) -> io::Result<Listing> {
+    #[cfg(windows)]
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        path = std::path::absolute(path)?;
+    }
+    #[cfg(unix)]
     if path.components().any(|c| c == Component::ParentDir) {
         path = fs::canonicalize(path)?;
     }
     let mut target = None;
     let dir = match fs::read_dir(&path) {
         Ok(dir) => dir,
-        Err(error) if mode != Mode::Directory && error.kind() == io::ErrorKind::NotADirectory && path.is_file() => {
+        Err(error) if mode != Mode::Directory && (cfg!(windows) || error.kind() == io::ErrorKind::NotADirectory) && path.is_file() => {
             target = Some(path.clone());
             path.pop();
             fs::read_dir(&path)?
@@ -172,6 +181,10 @@ pub fn scan_tree(mut path: PathBuf, mode: Mode, recursive: bool, watch: Option<W
             let folder = meta.is_dir() || link && file.is_dir();
             let search = child.file_name().to_string_lossy().to_lowercase();
             let hidden = parent_hidden || search.starts_with('.');
+            #[cfg(windows)]
+            let hidden = hidden || meta.file_attributes() & 0x02 != 0; // FILE_ATTRIBUTE_HIDDEN
+            #[cfg(target_os = "macos")]
+            let hidden = hidden || meta.st_flags() & libc::UF_HIDDEN != 0;
             if recursive && folder && !link { pending.push((file.clone(), hidden)); }
             if !folder && (mode == Mode::Directory || !meta.is_file() && !(link && file.is_file())) { continue; }
             let kind = if folder { "文件夹".into() } else {
@@ -179,6 +192,14 @@ pub fn scan_tree(mut path: PathBuf, mode: Mode, recursive: bool, watch: Option<W
             };
             entries.push(Entry { path: file, folder, search, kind, link, hidden,
                 bytes: meta.len(), modified: meta.modified().ok() });
+        }
+    }
+    // A typed file can resolve on a case-insensitive volume with different spelling.
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(file) = &mut target && !entries.iter().any(|e| e.path == *file) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        if let Some(e) = entries.iter().find(|e| !e.folder && e.search == name && e.path.parent() == Some(&path)) {
+            *file = e.path.clone();
         }
     }
     entries.sort_unstable_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.search.cmp(&b.search))
@@ -228,7 +249,7 @@ impl Directory {
         self.watch = listing.watch;
         self.rows.entries = listing.entries;
         let target = listing.target;
-        if let Some(file) = &target && file.file_name().is_some_and(|s| s.as_encoded_bytes().starts_with(b".")) {
+        if let Some(file) = &target && self.rows.entries.iter().any(|e| e.hidden && e.path == *file) {
             self.hidden = true;
         }
         self.filter(query);

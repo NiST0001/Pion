@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { extname } from 'node:path'
 import type { Caption, Sequence } from '../../shared/creation'
+import { windowsRoot } from './programs'
 
 function milliseconds(code: string): number {
   const parts = /^(?:(\d+):)?([0-5]\d):([0-5]\d)[.,](\d{1,3})$/.exec(code)
@@ -75,8 +77,18 @@ function literal(text: string): string {
   return `'${text.replaceAll("'", "'\\''")}'`.replace(/[\\'[\],;]/g, '\\$&')
 }
 
+// Desktop FFmpeg builds can include drawtext without Fontconfig. Pass a system font file directly.
+function captionFont() {
+  const candidates = process.platform === 'win32'
+    ? ['msyh.ttc', 'simhei.ttf', 'arial.ttf'].map(file => `${windowsRoot().replaceAll('\\', '/')}/Fonts/${file}`)
+    : process.platform === 'darwin' ? ['/System/Library/Fonts/PingFang.ttc', '/System/Library/Fonts/STHeiti Light.ttc'] : []
+  const file = candidates.find(path => existsSync(path))
+  return file ? `fontfile=${literal(file)}` : 'font=Noto Sans CJK SC'
+}
+
 export function captionFilters(sequence: Sequence, frame?: number, first = 0): string[] {
   const filters: string[] = []
+  let font: string | undefined
   let active: { end: number; bottom: number; top: number }[] = []
   for (const cue of (sequence.captions ?? []).toSorted((a, b) => a.start - b.start)) {
     const { start, duration, text, color = '#FFFFFF', size = Math.max(1, Math.round(sequence.height / 20)) } = cue
@@ -95,7 +107,8 @@ export function captionFilters(sequence: Sequence, frame?: number, first = 0): s
     active.splice(i, 0, { end, bottom, top: bottom + height })
     if ((frame ?? first) >= end) continue
     const enable = frame === undefined ? `:enable='between(n,${start - first},${end - 1 - first})'` : ''
-    filters.push(`drawtext=font=Noto Sans CJK SC:expansion=none:text=${literal(text)}:fontsize=${size}:fontcolor=${color}` +
+    font ??= captionFont()
+    filters.push(`drawtext=${font}:expansion=none:text=${literal(text)}:fontsize=${size}:fontcolor=${color}` +
       `:borderw=${Math.max(1, Math.round(size / 16))}:bordercolor=black:x=(w-text_w)/2:y=h*0.93-text_h-${bottom}${enable}`)
   }
   return filters

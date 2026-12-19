@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { jimengArgs } from '../../../../src/main/creation/providers/jimeng'
 import { previewGeneration, runGeneration } from '../../../../src/main/creation/generation'
@@ -16,6 +17,7 @@ vi.mock('../../../../src/main/creation/assets', async original => ({
   }
 }))
 
+const picture = (id: string) => resolve('/fixture/assets', `${id}.png`)
 const rain = { entityId: 'actor', variantId: 'rain' }
 const sun = { entityId: 'actor', variantId: 'sun' }
 
@@ -91,7 +93,7 @@ it('不同镜头用 ID 指定同名角色的同名变体，提交保留两套造
   const { job, files } = await submit(project)
   expect(job.input.entities).toEqual([other, rain])
   expect(job.input.prompt).toMatch(/站位：小满·雨衣靠右\n镜头 2 .*小满·雨衣回头\n小满·雨衣：绿衣\n小满·雨衣：红衣$/)
-  expect(files).toEqual(['/fixture/assets/sun.png', '/fixture/assets/rain.png'])
+  expect(files).toEqual([picture('sun'), picture('rain')])
   delete project.sequences[0].tracks[0].shots![0].entities
   await expect(prepare(project)).rejects.toThrow('重名')
 })
@@ -106,7 +108,7 @@ it('关键帧按本镜选角解释裸名，显式变体优先；镜内引用沿�
   const { job, files } = await submit(project)
   expect(job.input.prompt).toContain('小满·雨衣出门')
   expect(job.input.prompt).toContain('小满·夏装回头；回忆：小满·雨衣')
-  expect(files).toEqual(['/fixture/assets/rain.png', '/fixture/assets/sun.png'])
+  expect(files).toEqual([picture('rain'), picture('sun')])
 })
 
 it('切点处换主图后取消勾选，同一帧原有的辅助引用只保留其他素材', async () => {
@@ -119,15 +121,15 @@ it('切点处换主图后取消勾选，同一帧原有的辅助引用只保留�
   const { job, files } = await submit(project)
   expect(job.input.prompt).toMatch(/镜头 2 .*雨停\n  关键帧 .*回头/)
   expect(job.input.assetIds).toEqual(['sun'])
-  expect(files).toEqual(['/fixture/assets/sun.png'])
+  expect(files).toEqual([picture('sun')])
   const track = project.sequences[0].tracks[0]
   expect(previewFrame(track, 150)?.assetId).toBe('rain')
   track.director = { prompt: '', assetIds: ['rain'], entities: [{ entityId: 'actor' }] }
-  expect((await submit(project)).files).toEqual(['/fixture/assets/rain.png', '/fixture/assets/sun.png'])
+  expect((await submit(project)).files).toEqual([picture('rain'), picture('sun')])
   track.mode = 'animatic'
   track.frames!.push({ id: 'b', at: 300, assetId: 'base', submit: true, prompt: '' })
   expect(storyboardFrames(track).filter(frame => frame.assetId)).toEqual([{ start: 300, duration: 150, assetId: 'base' }])
-  expect((await submit(project)).files).toEqual(['/fixture/animatic.mp4'])
+  expect((await submit(project)).files).toEqual([resolve('/fixture/animatic.mp4')])
 })
 
 it('仅预演的主图与同帧辅助图、实体封面重合时，自动补图保留其他原件，手选仍优先', async () => {
@@ -139,9 +141,9 @@ it('仅预演的主图与同帧辅助图、实体封面重合时，自动补图�
   project.entities[0].assetIds.push('sun')
   const { job, files } = await submit(project)
   expect(job.input.prompt).toContain('小满：常服')
-  expect(files).toEqual(['/fixture/assets/sun.png'])
+  expect(files).toEqual([picture('sun')])
   project.sequences[0].tracks[0].director = { prompt: '', assetIds: ['base'] }
-  expect((await submit(project)).files).toEqual(['/fixture/assets/base.png'])
+  expect((await submit(project)).files).toEqual([picture('base')])
 })
 
 it('配音逐条优先指定音色，空音色回退到整轨角色，本地草案保留按序台词和有效音色', async () => {

@@ -331,16 +331,23 @@ impl BackendChat {
     /// Metadata only. Use a single coordinator/ticket allocator per owner,
     /// including for project discovery and parent requests.
     pub fn new(owner: Rc<RefCell<ReadOnlyOwner>>, cwd: String) -> Result<Self, &'static str> {
-        let target = ConversationTarget::new_session(cwd.clone());
-        if !target.valid() || !Path::new(&cwd).is_absolute() { return Err("invalid workspace cwd"); }
+        let cwd = pion_native_dev::native_paths::normalize_cwd(&cwd).ok_or("invalid workspace directory")?;
+        let mut chat = Self::discovering(owner)?;
+        chat.cwd = cwd;
+        chat.startup_project = false;
+        Ok(chat)
+    }
+
+    /// The host supplies the initial project via Status. No provisional path owns a workspace.
+    pub fn discovering(owner: Rc<RefCell<ReadOnlyOwner>>) -> Result<Self, &'static str> {
         let (epoch, interactive) = {
             let owner = owner.borrow();
             (owner.connection_epoch(), owner.mode() == AgentMode::Interactive)
         };
         if epoch == 0 || (interactive && epoch > SAFE_INTEGER) { return Err("invalid workspace epoch"); }
         Ok(Self { owner, #[cfg(test)] history_test_wire: None,
-            tickets: Rc::new(Cell::new(0)), epoch, cwd, interactive,
-            active: true, startup_project: false, explicit_open: None, catalog_open: None, catalog_only: None,
+            tickets: Rc::new(Cell::new(0)), epoch, cwd: String::new(), interactive,
+            active: true, startup_project: true, explicit_open: None, catalog_open: None, catalog_only: None,
             closing: false, visibility: 0, revision: 0, selected: None,
             hold_host_selection: false, deferred_host_selection: false, catalog: CatalogReader::default(),
             listed: false, list_failed: false, list_revisions: BTreeMap::new(),

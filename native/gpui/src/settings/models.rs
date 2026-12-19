@@ -234,7 +234,7 @@ impl ModelsPanel {
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         if self.state.scope() != &scope {
             let old = self.state.scope();
-            let changed_owner = old.epoch != scope.epoch || old.selection != scope.selection || old.target != scope.target;
+            let changed_owner = !old.same_selection(&scope);
             self.stamp = Rc::new(()); self.picker.retire();
             if changed_owner {
                 self.fresh = false;

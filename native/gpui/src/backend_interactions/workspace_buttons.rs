@@ -1,6 +1,78 @@
 //! One frame's activation identities for eagerly drawn controls and deferred model rows.
 use super::*;
 
+// Match the status drawer's scroll aperture: keep the
+// layout slot, but omit clipped buttons from paint, hit testing and Tab order.
+pub(super) struct DrawerButton {
+    pub(super) child: AnyElement,
+    visible: Rc<Cell<bool>>,
+    panel: gpui::WeakEntity<InteractionPanel>,
+    hover_key: HoverKey,
+    action: WorkspaceAction,
+    command_generation: Option<u64>,
+    needs_retire: bool,
+}
+
+impl DrawerButton {
+    pub(super) fn track_press(&mut self, key: Option<(Activation, WorkspaceAction, KeyboardButton)>, picker: Option<WorkspaceAction>) {
+        self.needs_retire |= key.is_some_and(|(activation, action, _)| activation == self.hover_key.1 && action == self.action)
+            || picker == Some(self.action);
+    }
+}
+
+impl IntoElement for DrawerButton {
+    type Element = Self;
+    fn into_element(self) -> Self { self }
+}
+
+impl Element for DrawerButton {
+    type RequestLayoutState = ();
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> bool {
+        let visible = !window.content_mask().bounds.intersect(&bounds).is_empty();
+        let was_visible = self.visible.replace(visible);
+        let needs_retire = std::mem::take(&mut self.needs_retire);
+        if visible {
+            self.child.prepaint(window, cx);
+        } else if was_visible || needs_retire {
+            let panel = self.panel.clone();
+            let key = self.hover_key.clone();
+            let action = self.action;
+            let command_generation = self.command_generation;
+            cx.defer(move |cx| {
+                let _ = panel.update(cx, |view, cx| {
+                    if command_generation.is_some_and(|generation| generation != view.gesture_generation(action)) { return; }
+                    if view.picker_press.as_ref().is_some_and(|(target, _)| target.request.action == action
+                        && target.request.revision == key.1.incarnation) {
+                        view.picker_press = None;
+                    }
+                    if view.workspace_key_press.is_some_and(|(activation, pressed, _)| activation == key.1 && pressed == action) {
+                        view.workspace_key_press = None;
+                    }
+                    let hover = if command_generation.is_some() { &mut view.command_hover } else { &mut view.queue_hover };
+                    if hover.get(&key).is_some_and(Hover::is_lit) {
+                        hover.remove(&key);
+                        cx.notify();
+                    }
+                });
+            });
+        }
+        visible
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), visible: &mut bool, window: &mut Window, cx: &mut App) {
+        if *visible { self.child.paint(window, cx); }
+    }
+}
+
 pub(super) struct WorkspaceButtons {
     pub(super) key: Key,
     pub(super) model_search: Option<ModelSearch>,
@@ -215,8 +287,7 @@ impl WorkspaceButtons {
             buttons.current.insert(key, light);
             row.child(command_drawer::keyboard_ring(palette, selected, gain))
         });
-        let needs_retire = buttons.current.get(&hover_key)
-            .is_some_and(|hover| hover.hovered || hover.observed.get() || hover.displayed > 0.);
+        let needs_retire = buttons.current.get(&hover_key).is_some_and(Hover::is_lit);
         DrawerButton {
             child: Projected(child).into_any_element(), visible, panel: cx.weak_entity(), hover_key,
             action: *action, command_generation, needs_retire,

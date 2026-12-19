@@ -92,7 +92,9 @@ impl Browser {
             cx.stop_propagation();
             if let Some(files) = drag.files.get() {
                 let sources = files.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>();
-                this.drop_files(&sources, &target, !window.modifiers().control, window, cx);
+                let mods = window.modifiers();
+                let copy = mods.control || cfg!(target_os = "macos") && mods.alt;
+                this.drop_files(&sources, &target, !copy, window, cx);
             }
         })).on_drop(cx.listener(move |this, files: &ExternalPaths, window, cx| {
             cx.stop_propagation();

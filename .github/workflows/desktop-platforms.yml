@@ -1,0 +1,79 @@
+name: Desktop platform checks (manual, headless)
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorize_ci_dependencies:
+        description: Allow toolchain and dependency downloads on CI runners only
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    if: inputs.authorize_ci_dependencies
+    name: Rust / ${{ matrix.target }}
+    strategy: &platforms
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        # Use native/gpui/rust-toolchain.toml for both independent Cargo roots.
+        working-directory: native/gpui
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare Linux desktop headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libfontconfig1-dev libasound2-dev libssl-dev libzstd-dev
+      - name: Prepare the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Test the file library on the native host
+        run: cargo test --locked --manifest-path ../files/Cargo.toml --lib --target ${{ matrix.target }}
+      - name: Check the GPUI desktop application
+        run: cargo check --locked --lib --bins --target ${{ matrix.target }}
+      - name: Check the desktop application without Creation
+        run: cargo check --locked --bin pion-native-dev --no-default-features --target ${{ matrix.target }}
+
+  node:
+    if: inputs.authorize_ci_dependencies
+    name: Node / ${{ matrix.target }}
+    strategy: *platforms
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/apply-sdk-patches.mjs
+      - run: npm run typecheck
+      - name: Test desktop launch and profile selection with fixtures
+        run: node --test tests/native/dev-launcher.test.mjs tests/native/native-dev-runtime.test.mjs
+      - name: Test package and runtime assembly with Linux fixtures
+        if: runner.os == 'Linux'
+        run: node --test tests/native/desktop-package.test.mjs tests/native/desktop-runtime.test.mjs tests/native/desktop-ci.test.mjs tests/native/desktop-sign.test.mjs
+      - name: Test notification and URL helpers with mock runners
+        run: npm run test:backend -- tests/unit/host/native/native-notifications.test.ts tests/unit/host/native/native-system-url.test.ts
+      - name: Build the Node sidecars without launching Oneiron
+        run: npm run build -- --node-only

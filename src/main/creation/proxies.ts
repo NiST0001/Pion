@@ -2,11 +2,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import type { Asset, OpenProject } from '../../shared/creation'
-import { CommandRunner } from '../command-runner'
+import { runMedia } from './programs'
 import { applyAssetEdit, mediaBatch, type ItemProgress } from './assets'
 import { alphaTagged, colorProbeFields, decoderArgs, videoDecoder, type ColorStream } from './color'
 
-const runner = new CommandRunner()
 const folder = 'Cache/Proxies'
 const hash = (...values: unknown[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex')
 // Relinking retains the ID but changes the original's path. Undo can use the earlier proxy again.
@@ -52,12 +51,11 @@ async function alphaInput(root: string, source: string, asset: Asset) {
   if (asset.videoDecoder) return { alpha: true, decoder: asset.videoDecoder }
   if (asset.color) return { alpha: false }
   let output = ''
-  const result = await runner.run(randomUUID(), {
-    executable: process.env.PION_CREATION_FFPROBE || '/usr/bin/ffprobe', cwd: root, inheritEnv: false, env: { LC_ALL: 'C' },
-    args: ['-v', 'error', '-protocol_whitelist', 'file', '-i', source, '-select_streams', 'V:0', '-of', 'json',
-      '-show_entries', `stream=${colorProbeFields}:pixel_format=name:pixel_format_flags=alpha`]
-  }, chunk => { if (chunk.stream === 'stdout') output += chunk.text })
-  if (result.exitCode !== 0) return { alpha: false }
+  const result = await runMedia('ffprobe', root, [
+    '-v', 'error', '-protocol_whitelist', 'file', '-i', source, '-select_streams', 'V:0', '-of', 'json',
+    '-show_entries', `stream=${colorProbeFields}:pixel_format=name:pixel_format_flags=alpha`
+  ], chunk => { if (chunk.stream === 'stdout') output += chunk.text })
+  if (result?.exitCode !== 0) return { alpha: false }
   const { streams, pixel_formats }: {
     streams: ColorStream[]; pixel_formats: { name: string; flags: { alpha: number } }[]
   } = JSON.parse(output)
@@ -79,14 +77,13 @@ async function build(root: string, asset: Asset, target: string) {
   await mkdir(cache, { recursive: true })
   const temp = resolve(cache, `${randomUUID()}.tmp`)
   try {
-    const result = await runner.run(randomUUID(), {
-      executable: process.env.PION_CREATION_FFMPEG || '/usr/bin/ffmpeg', cwd: root, inheritEnv: false, env: { LC_ALL: 'C' },
-      args: ['-nostdin', '-v', 'error', '-protocol_whitelist', 'file', ...decoderArgs(decoder), '-i', source,
-        '-map', '0:V:0', '-map', '0:a?', '-vf', scale, '-fps_mode', 'passthrough', '-enc_time_base:v', 'demux', ...video,
-        // Start every AAC track at the common origin so the muxer can trim its encoder padding, even on late tracks.
-        '-af', 'aresample=first_pts=0:min_comp=0', '-c:a', 'aac', '-abort_on', 'empty_output', '-f', container, `file:${temp}`]
-    }, () => {})
-    if (result.spawnNotExecuted) throw new Error('生成代理需要本机 FFmpeg')
+    const result = await runMedia('ffmpeg', root, [
+      '-nostdin', '-v', 'error', '-protocol_whitelist', 'file', ...decoderArgs(decoder), '-i', source,
+      '-map', '0:V:0', '-map', '0:a?', '-vf', scale, '-fps_mode', 'passthrough', '-enc_time_base:v', 'demux', ...video,
+      // Start every AAC track at the common origin so the muxer can trim its encoder padding, even on late tracks.
+      '-af', 'aresample=first_pts=0:min_comp=0', '-c:a', 'aac', '-abort_on', 'empty_output', '-f', container, `file:${temp}`
+    ])
+    if (!result || result.spawnNotExecuted) throw new Error('生成代理需要本机 FFmpeg')
     if (result.spawnError || result.exitCode !== 0) throw new Error(`生成代理失败：${asset.name}`)
     await rename(temp, resolve(root, `${target}.${container}`))
   } catch (error) {

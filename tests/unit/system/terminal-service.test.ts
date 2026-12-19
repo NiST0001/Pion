@@ -10,7 +10,11 @@ vi.mock('node:fs/promises', () => ({
   realpath: vi.fn(async (path: string) => path),
   stat: vi.fn(async () => ({ isDirectory: () => true }))
 }))
-afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); vi.unstubAllEnvs() })
+afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); vi.unstubAllGlobals() })
+
+function desktop(platform: NodeJS.Platform, env: NodeJS.ProcessEnv) {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: platform }, env: { value: env } }))
+}
 
 function setup() {
   const processes: Array<{ data?: (data: string) => void; exit?: (event: { exitCode: number }) => void; write: ReturnType<typeof vi.fn>; resize: ReturnType<typeof vi.fn>; kill: ReturnType<typeof vi.fn>; disposeData: ReturnType<typeof vi.fn>; disposeExit: ReturnType<typeof vi.fn> }> = []
@@ -211,9 +215,45 @@ it('scopes an opening to its resolved worktree while project admission is pendin
   await expect(opening).resolves.toMatchObject({ cwd: directory })
 })
 
-it.skipIf(process.platform === 'win32')('uses the Oneiron prompt and session history independently of caller shell settings', async () => {
-  for (const key of ['SHELL', 'PS1', 'PROMPT_COMMAND', 'BASH_ENV', 'ENV', 'BASH_FUNC_ls%%', 'INPUTRC',
-    'SHELLOPTS', 'HISTFILE', 'LS_COLORS', 'COLUMNS', 'LINES']) vi.stubEnv(key, 'external')
+it.each(['ComSpec', 'COMSPEC', undefined])('requests Windows ConPTY with %s or the default cmd and no AutoRun', async key => {
+  const shell = key ? String.raw`C:\System Tools\cmd.exe` : 'cmd.exe'
+  desktop('win32', { ...(key && { [key]: shell }), Path: 'C:\\Tools', Prompt: 'old', Term: 'old' })
+  const { service, processes } = setup()
+  const cwd = resolve('/project')
+  const terminal = await service.open(1, cwd, 100, 32)
+  expect(terminal.shell).toBe(shell)
+  const options = mock.spawn.mock.calls[0][2]
+  expect(mock.spawn).toHaveBeenCalledWith(shell, ['/d'], expect.objectContaining({ cwd, cols: 100, rows: 32, useConpty: true }))
+  expect(options.env).toMatchObject({ Path: 'C:\\Tools', PROMPT: 'Oneiron $P $G ', TERM: 'xterm-256color' })
+  expect(options.env).not.toHaveProperty('Prompt')
+  expect(options.env).not.toHaveProperty('Term')
+  service.close(1, terminal.id)
+  expect(processes[0].kill).toHaveBeenCalledWith()
+  processes[0].exit?.({ exitCode: 0 })
+})
+
+it('starts interactive macOS zsh without user rc files, inherited prompts or disk history', async () => {
+  desktop('darwin', { SHELL: '/bin/bash', PATH: '/opt/homebrew/bin', LANG: 'zh_CN.UTF-8', PROMPT: 'old', RPROMPT: 'old',
+    PS1: 'old', HISTFILE: '/home/old', SAVEHIST: '500' })
+  const { service } = setup()
+  const terminal = await service.open(1, resolve('/project'), 80, 24)
+  const [shell, args, options] = mock.spawn.mock.calls[0]
+  expect(terminal.shell).toBe('/bin/zsh')
+  expect(shell).toBe(terminal.shell)
+  expect(args).toEqual(['-f', '-i'])
+  expect(options).not.toHaveProperty('useConpty')
+  expect(options.env).toMatchObject({ SHELL: shell, PATH: '/opt/homebrew/bin', LANG: 'zh_CN.UTF-8', HISTFILE: '/dev/null',
+    HISTSIZE: '1000', SAVEHIST: '0', PS1: expect.stringContaining('Oneiron') })
+  expect(options.env.PS1).toContain('%3~')
+  expect(options.env).not.toHaveProperty('PROMPT')
+  expect(options.env).not.toHaveProperty('RPROMPT')
+  expect(process.env.SHELL).toBe('/bin/bash')
+})
+
+it('uses the Linux Oneiron prompt and session history independently of caller shell settings', async () => {
+  const settings = ['SHELL', 'PS1', 'PROMPT_COMMAND', 'BASH_ENV', 'ENV', 'BASH_FUNC_ls%%', 'INPUTRC',
+    'SHELLOPTS', 'HISTFILE', 'LS_COLORS', 'COLUMNS', 'LINES']
+  desktop('linux', { PATH: '/usr/bin', ...Object.fromEntries(settings.map(key => [key, 'external'])) })
   const { service } = setup()
   const terminal = await service.open(1, resolve('/project'), 80, 24)
   const [shell, args, { env }] = mock.spawn.mock.calls[0]

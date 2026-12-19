@@ -653,8 +653,7 @@ fn verification_params(p: &Value) -> bool {
     }
 }
 fn saved_rewind_target(t: &Value) -> bool {
-    conversation_target(t, false) && text(&t["sessionId"])
-        && ["cwd", "sessionPath"].into_iter().all(|k| t[k].as_str().is_some_and(|s| s.starts_with('/')))
+    conversation_target(t, false) && project_path(&t["cwd"]) && project_path(&t["sessionPath"])
 }
 pub(crate) fn conversation_target(t: &Value, new_allowed: bool) -> bool {
     exact(t, &["cwd", "sessionPath", "sessionId", "selectionRevision"]) && text(&t["cwd"]) && id(&t["selectionRevision"]).is_ok()
@@ -691,11 +690,13 @@ pub fn rename_folder_name(name: &str, branch: bool) -> Option<String> {
 }
 
 fn project_path(value: &Value) -> bool {
-    text(value) && value.as_str().is_some_and(|cwd| std::path::Path::new(cwd).is_absolute())
+    value.as_str().is_some_and(crate::native_paths::is_absolute)
 }
 fn reference_path(value: &Value) -> bool {
-    value.as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0') && !s.starts_with('/')
-        && s.split('/').all(|part| !part.is_empty() && part != "." && part != ".."))
+    use std::path::{Component, Path, is_separator};
+    value.as_str().is_some_and(|s| !s.contains('\0')
+        && matches!(Path::new(s).components().next(), Some(Component::Normal(_)))
+        && s.split(is_separator).all(|part| !matches!(part, "" | "." | "..")))
 }
 fn reference_ids(value: &Value) -> bool { opaque_ids(value, "reference-") }
 fn attachment_ids(value: &Value) -> bool { opaque_ids(value, "attachment-") }

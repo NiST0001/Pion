@@ -9,7 +9,7 @@ const target = '/fixture/project/.pion-worktrees/topic'
 const sha = 'a'.repeat(40)
 const request = (operation: 'renameBranch' | 'createWorktree'): Parameters<NativeWorktreeLifecyclePort['run']>[0] => ({
   operation, args: { root, cwd: operation === 'renameBranch' ? root : null, branch: 'topic', newBranch: 'renamed',
-    snapshotId: 'snapshot', stamp: 'stamp', revision: 'revision', confirmed: true, sideEffectsConfirmed: true },
+    confirmed: true, sideEffectsConfirmed: true },
   ownerId: 1, mainRoot: root, expectedHead: sha,
   registry: [{ cwd: root, name: 'topic', gitBranch: 'topic', isMain: true }],
   beforeFirstWrite: async () => {}, assertCurrent() {}

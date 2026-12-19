@@ -1,12 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { constants, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   readMessageRevertTarget, readNativeMessageRevert, revertSessionMessage, type MessageRevertTarget
 } from '../../../src/main/agent/message-revert'
 import type { ImageContent } from '../../../src/shared/types'
+
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return { ...actual, openSync: vi.fn(actual.openSync) }
+})
 
 const roots: string[] = []
 const images: ImageContent[] = [
@@ -15,7 +20,7 @@ const images: ImageContent[] = [
 ]
 
 function createSession(metadata = false) {
-  const root = mkdtempSync(join(tmpdir(), 'pion-message-revert-'))
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pion-message-revert-')))
   roots.push(root)
   const project = join(root, 'project')
   mkdirSync(project)
@@ -63,6 +68,7 @@ function damageEntries(source: string, mutate: (entries: Record<string, unknown>
 
 describe('SDK-only message revert', () => {
   afterEach(() => {
+    vi.unstubAllGlobals()
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
   })
 
@@ -150,6 +156,25 @@ describe('SDK-only message revert', () => {
     const after = readFileSync(target.sessionPath)
     expect(after.subarray(0, before.length)).toEqual(before)
     expect(JSON.parse(after.subarray(before.length).toString())).toMatchObject({ id: result.leafId, parentId: null })
+  })
+
+  it('uses read-only Windows previews and a writable existing FD to flush the exact new marker', () => {
+    const { manager, project: cwd } = createSession()
+    const selected = user(manager)
+    assistant(manager)
+    const target = { ...targetFor(manager, selected), cwd }
+    const before = readFileSync(target.sessionPath)
+    const live = JSON.parse(before.toString().split('\n')[1])
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+    const prepared = readNativeMessageRevert(target, live)
+    const result = revertSessionMessage(target, { cwd, prepared, beforeAppend() {} })
+    expect(vi.mocked(openSync).mock.calls.filter(([path]) => path === target.sessionPath).map(([, flags]) => flags))
+      .toEqual([constants.O_RDONLY, constants.O_RDONLY, constants.O_RDWR])
+    const after = readFileSync(target.sessionPath)
+    expect(after.subarray(0, before.length)).toEqual(before)
+    expect(JSON.parse(after.subarray(before.length).toString())).toMatchObject({ id: result.leafId, parentId: null })
+    linkSync(target.sessionPath, `${target.sessionPath}.linked`)
+    expect(() => readNativeMessageRevert({ ...target, expectedLeafId: result.leafId }, live)).toThrow('Rewind source identity changed')
   })
 
   it('keeps native rewind tied to exact preview bytes, even for changes outside the selected message', () => {
