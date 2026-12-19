@@ -218,6 +218,14 @@ impl CreationPanel {
         } else if matches!(op, "settings" | "configure") {
             self.settings = payload["settings"].take();
             if !self.available() { self.release(cx); }
+        } else if op == "deleteProject" {
+            let manager = self.form["projectsOpen"] == true;
+            self.share_reply(&payload, cx);
+            self.form["projectsOpen"] = json!(manager);
+            self.form["homeProject"] = Value::Null;
+            self.form["homeAction"] = Value::Null;
+            self.data["deletion"] = Value::Null;
+            self.notice = payload["notice"].as_str().map(str::to_owned);
         } else if op == "people" {
             self.people = payload["people"].take().as_array_mut().map(std::mem::take).unwrap_or_default();
         } else {

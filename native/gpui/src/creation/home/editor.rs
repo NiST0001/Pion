@@ -3,7 +3,7 @@ use gpui::ExternalPaths;
 use std::path::Path;
 
 pub(super) const START: &[(&str, &str)] = &[("create", "新建工程"), ("import", "导入工程"), ("unpack", "解包工程")];
-const MANAGE: &[(&str, &str)] = &[("rename", "重命名"), ("copy", "复制工程"), ("relocate", "重定位"), ("pack", "打包工程")];
+const MANAGE: &[(&str, &str)] = &[("rename", "重命名"), ("copy", "复制工程"), ("relocate", "重定位"), ("pack", "打包工程"), ("deleteProject", "删除工程…")];
 
 // Rendering and submission use exactly the same fields, independent of earlier actions.
 type Field = (&'static str, &'static str, &'static str);
@@ -44,7 +44,10 @@ impl CreationPanel {
             let project = id.to_owned();
             actions = actions.child(self.project_button(format!("home-{op}-{id}"), title, option, window, cx, move |this, _, cx| {
                 this.edit_project(Some(&project), Some(op));
-                if op != "relocate" { this.open_project(&project, CreationPage::Home, "", cx); }
+                if op == "deleteProject" {
+                    this.data["deletion"] = Value::Null;
+                    this.send("deletePreview", json!({"projectId":project}), cx);
+                } else if op != "relocate" { this.open_project(&project, CreationPage::Home, "", cx); }
             }));
         }
         if entry["openedAt"].as_u64().unwrap_or_default() > 0 {
@@ -78,6 +81,18 @@ impl CreationPanel {
             body = body.child(studio::heading(&name).w_full().truncate())
                 .child(studio::caption(label(&entry["file"]), p).w_full().whitespace_normal());
             if op.is_empty() { return body.child(self.manage_project(entry, option, window, cx)).child(footer); }
+            if op == "deleteProject" {
+                let plan = &self.data["deletion"];
+                if plan["projectId"] != id || plan["file"] != entry["file"] { return body.child(footer); }
+                let args = plan.clone();
+                let confirm = self.project_button("home-delete-confirm", "永久删除工程", option, window, cx,
+                    move |this, _, cx| this.send("deleteProject", args.clone(), cx));
+                return body.child(div().w_full().whitespace_normal().child(format!(
+                    "永久删除工程文件、{} 个视频项目、{} 项库内素材、任务引用的工程原件及编辑历史？",
+                    plan["videos"], plan["assets"])))
+                    .child(studio::caption("外部源文件保留。此操作无法撤销，也不会取消服务商已受理的任务。", p))
+                    .child(footer.child(studio::accent(confirm, p, window, cx)));
+            }
             // A failed initial read leaves no form; a failed save keeps the current inputs.
             let read_failed = self.error.is_some() && inputs(&op).iter().all(|&(key, _, _)| !self.fields.contains_key(key));
             if op != "relocate" && (self.opening.is_some() || self.data["project"]["id"] != id || read_failed) {

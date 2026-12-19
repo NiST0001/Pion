@@ -38,6 +38,25 @@ async function assetRoot(entry: OpenProject['entry'], paths: string[]) {
   return root
 }
 
+// Delete registered originals and pinned uploads, leaving unrelated files in imported directories alone.
+export async function removeProjectMedia({ entry, project }: OpenProject) {
+  const media = [...project.assets, ...project.jobs.flatMap(job => job.references ?? [])]
+  const paths = new Set(media.map(a => a.path).filter(path => path.startsWith('assets/')))
+  for (const path of paths) {
+    try {
+      const root = await assetRoot(entry, [path])
+      await unlink(join(root, path))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  const dirs = new Set([...assetDirectories(project).values(), ...Array.from(paths, dirname)])
+  for (const dir of [...dirs]) {
+    for (let parent = dirname(dir); parent.startsWith('assets/'); parent = dirname(parent)) dirs.add(parent)
+  }
+  for (const dir of [...dirs].sort().reverse()) await rmdir(join(dirname(entry.file), dir)).catch(() => {})
+}
+
 // Only unlink entries in this project's own assets tree. A package may
 // contain multiple library entries sharing one physical original.
 export async function deleteAssets({ entry, project }: OpenProject, ids: unknown) {

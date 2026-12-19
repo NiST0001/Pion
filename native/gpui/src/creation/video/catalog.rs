@@ -328,7 +328,7 @@ impl CreationPanel {
             .when(active, |d| d.underline()).when(selected, |d| d.child("✓"))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()));
         let card = style::Projected(button.relative().children(option.as_ref().map(|layer| layer(15., lift))))
-            .child(preview).child(title.map(|d| if canvas { d.pr(px(56.)) } else { d.mt_2().text_size(px(21.)).line_height(px(30.)) }))
+            .child(preview).child(title.pr(px(66.)).when(!canvas, |d| d.mt_2().text_size(px(21.)).line_height(px(30.))))
             .child(studio::caption(&caption, p).w_full().truncate().when(!canvas, |d| d.text_size(px(16.)).line_height(px(24.))))
             .on_click(cx.listener(move |this, event, window, cx| {
                 if primary_activation(event) {
@@ -336,11 +336,12 @@ impl CreationPanel {
                     cx.stop_propagation();
                 }
             })).with_images().into_any_element();
-        if !canvas { return card; }
         let key = id(item).to_owned();
-        let manage = self.project_button(format!("canvas-manage-{key}"), "管理", option, window, cx,
-            move |this, window, cx| this.edit_canvas(Some(CanvasEdit::Manage(key.clone())), window, cx))
-            .px_2().h(px(30.)).text_size(px(15.)).accessibility_label(format!("管理画布 {name}"));
+        let (action, hint, edit) = if canvas { ("管理", "管理画布", CanvasEdit::Manage(key.clone())) }
+            else { ("删除…", "删除视频项目", CanvasEdit::Remove(key.clone())) };
+        let manage = self.project_button(format!("{prefix}-manage-{key}"), action, option, window, cx,
+            move |this, window, cx| this.edit_canvas(Some(edit.clone()), window, cx))
+            .px_2().h(px(30.)).text_size(px(15.)).accessibility_label(format!("{hint} {name}"));
         div().relative().w(px(width)).h_full().flex_none().child(card)
             .child(div().absolute().right(px(8.)).bottom(px(29.)).occlude().child(manage)).into_any_element()
     }

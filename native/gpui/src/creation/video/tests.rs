@@ -497,6 +497,12 @@ fn studio_wraps_without_squeezing_the_preview_and_mounts_one_tool_at_a_time() {
                     assert!(pair[0].bottom() < pair[1].top());
                 }
                 assert!(pair.iter().all(|r| r.top() >= px(0.) && r.bottom() <= px(height)), "{pair:?}");
+                click(gpui::point(pair[0].right() - px(35.), pair[0].bottom() - px(44.)), window, cx);
+                draw(window, cx);
+                assert!(!gpui::Focusable::focus_handle(&panel.read(cx).fields["video-catalog-search"], cx).is_focused(window));
+                press("escape", window, cx);
+                draw(window, cx);
+                assert!(panel.read(cx).video.catalog.is_some());
                 press("escape", window, cx);
 
                 // Opening at the end of a long catalog mounts the last rows, never all the cards.

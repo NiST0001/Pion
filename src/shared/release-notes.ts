@@ -8,6 +8,13 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    version: '0.2.7',
+    changes: [
+      '创作工作台支持永久删除工程。确认前可核对路径、视频和素材数量。删除会清除工程文件和工程内的素材原件，保留外部源文件。',
+      '视频选择卡片支持删除单个视频项目，可用工程撤销恢复。素材和生成任务保留。'
+    ]
+  },
+  {
     version: '0.2.6',
     changes: [
       '默认配置目录改为 oneiron。可在「设置 → 通用」确认迁移旧配置，重启后生效，保留旧目录和替换前的备份。',

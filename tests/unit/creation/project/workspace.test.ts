@@ -31,6 +31,45 @@ async function moveProject(file: string, directory: string) {
   return join(directory, basename(file))
 }
 
+it('确认删除工程只移除所选工程和工程内原件，外部文件、无关文件与其他工程保留', async () => {
+  const { root, a, b, send, open, restart } = await fixture()
+  const source = join(root, '风.png')
+  await writeFile(source, '风')
+  const { project, entry } = await send<OpenProject>('assets.import', { ...target(a), paths: [source] })
+  const inside = join(dirname(entry.file), project.assets[0].path)
+  const other = join(dirname(entry.file), '备注.txt')
+  await writeFile(other, '保留')
+  const { deletion } = await send<{ deletion: Record<string, unknown> }>('deletePreview', { projectId: a.id })
+  expect(deletion).toMatchObject({ ...target(project), file: entry.file, assets: 1 })
+  await expect(send('deleteProject', { ...deletion, revision: a.revision })).rejects.toThrow('版本')
+  await expect(send('deleteProject', { ...deletion, file: source })).rejects.toThrow('路径')
+  expect(await readFile(inside, 'utf8')).toBe('风')
+  const reply = await send<{ entries: { id: string }[] }>('deleteProject', deletion)
+  expect(reply.entries.map(e => e.id)).toEqual([b.id])
+  for (const file of [entry.file, inside]) await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readFile(other, 'utf8')).toBe('保留')
+  expect(await readFile(source, 'utf8')).toBe('风')
+  await restart()
+  await expect(open(a.id)).rejects.toThrow('找不到')
+  expect((await open(b.id)).id).toBe(b.id)
+})
+
+it('确认删除视频项目保留库内原件并可撤销', async () => {
+  const { root, a, send } = await fixture()
+  const sequence = { id: 'film', name: '风', width: 1280, height: 720, fps: 24, fpsDen: 1, sampleRate: 48000 }
+  const saved = await send<OpenProject>('sequences.save', { ...target(a), sequence })
+  const source = join(root, '风.png')
+  await writeFile(source, '风')
+  const { project } = await send<OpenProject>('assets.import', { ...target(saved.project), paths: [source], folderId: 'video:film' })
+  const removed = await send<OpenProject>('sequences.remove', { ...target(project), sequenceId: 'film' })
+  expect(removed.project.sequences).toEqual([])
+  expect(removed.project.assets[0].id).toBe(project.assets[0].id)
+  expect(await readFile(join(dirname(removed.entry.file), removed.project.assets[0].path), 'utf8')).toBe('风')
+  const restored = await send<OpenProject>('undo', target(removed.project))
+  expect(restored.project.sequences[0]).toMatchObject(sequence)
+  expect(restored.project.assets[0].folderId).toBe('video:film')
+})
+
 async function withCast() {
   const host = await fixture()
   await host.grant(host.a, 'session', 'bot')

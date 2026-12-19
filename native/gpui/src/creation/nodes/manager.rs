@@ -44,6 +44,10 @@ impl CreationPanel {
         let name = value.trim();
         if !self.ready() || name.is_empty() && !matches!(edit, CanvasEdit::Remove(_)) { return; }
         self.close_catalog(editor, true, window, cx);
+        if self.page == CreationPage::Video && let CanvasEdit::Remove(key) = edit {
+            self.send("sequences.remove", json!({"sequenceId":key}), cx);
+            return;
+        }
         let change = match edit {
             CanvasEdit::New | CanvasEdit::Copy(_) => {
                 let key = uid();
@@ -67,8 +71,10 @@ impl CreationPanel {
         let size = window.viewport_size();
         let width = (size.width - px(32.)).clamp(px(1.), px(486.));
         let (shell, option) = studio::floating("canvas-management", p, window, cx);
-        let mut body = shell.w(width).role(gpui::Role::Dialog).aria_label(edit.title())
-            .child(studio::heading(edit.title()))
+        let video = self.page == CreationPage::Video;
+        let title = if video { "删除视频项目" } else { edit.title() };
+        let mut body = shell.w(width).role(gpui::Role::Dialog).aria_label(title)
+            .child(studio::heading(title))
             .on_mouse_down_out(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                 if !this.settings_composing(window, cx) { this.close_catalog(editor, true, window, cx); }
                 window.prevent_default();
@@ -76,12 +82,16 @@ impl CreationPanel {
             }));
         let mut actions = style::actions().gap_2().justify_end().child(self.project_button("canvas-back", "返回", &option,
             window, cx, |this, window, cx| this.edit_canvas(None, window, cx)));
-        if matches!(edit, CanvasEdit::Remove(_)) {
+        if let CanvasEdit::Remove(key) = &edit {
             let focus = window.use_keyed_state("remove-canvas", cx, |_, cx| cx.focus_handle()).read(cx).clone();
             if !focus.contains_focused(window, cx) { window.focus(&focus, cx); }
-            let name = edit.name(&self.data["project"]);
-            body = body.track_focus(&focus).child(div().w_full().whitespace_normal()
-                .child(format!("删除「{name}」及其中的节点、连线和文件夹？")))
+            let question = if video {
+                let name = label(&find(&self.data["project"]["sequences"], key).unwrap_or(&Value::Null)["name"]);
+                format!("删除视频「{name}」及其时间线、分镜和剪辑？")
+            } else {
+                format!("删除「{}」及其中的节点、连线和文件夹？", edit.name(&self.data["project"]))
+            };
+            body = body.track_focus(&focus).child(div().w_full().whitespace_normal().child(question))
                 .child(studio::caption("素材和生成任务会保留。删除后可在工程中撤销。", p));
         } else {
             body = body.child(crate::glass_window::session_dialog::name_field(&self.fields[CanvasEdit::FIELD], p));

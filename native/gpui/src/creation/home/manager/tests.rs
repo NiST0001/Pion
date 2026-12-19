@@ -157,6 +157,19 @@ fn floating_cards_keep_home_in_place_and_route_open_and_manage_separately() {
                     click(retry.options.last().unwrap().center(), cx);
                     assert_eq!(reply("rename", json!({"project":{"id":"p26","revision":13,"name":"雨停了"}}), cx), args);
                     assert_eq!(cards(&draw(cx)), tiles);
+                    click(manage.center(), cx);
+                    let detail = draw(cx);
+                    click(detail.options[6].center(), cx);
+                    let plan = json!({"projectId":"p26","revision":13,"file":"/film/26/project.oneironproj","videos":2,"assets":3});
+                    assert_eq!(reply("deletePreview", json!({"deletion":plan}), cx)["projectId"], "p26");
+                    let confirm = draw(cx);
+                    assert!(requests.borrow().is_empty());
+                    click(confirm.options.last().unwrap().center(), cx);
+                    let mut entries = panel.read(cx).data["entries"].clone();
+                    entries.as_array_mut().unwrap().retain(|e| e["id"] != "p26");
+                    assert_eq!(reply("deleteProject", json!({"deletedProject":"p26","entries":entries,"recent":[]}), cx), plan);
+                    assert!(!panel.read(cx).has_project());
+                    draw(cx);
                 }
                 win.update(cx, |_, window, cx| {
                     let search = panel.read(cx).fields[SEARCH].clone();

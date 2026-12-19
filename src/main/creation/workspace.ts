@@ -126,6 +126,11 @@ export class CreationWorkspace {
     const caller = permission(id)
     const origin = caller ? `${caller.kind === 'bot' ? '智能体' : '会话'} · ${caller.name}` : 'window'
     guard()
+    if (!actor && op === 'deletePreview') {
+      const { project } = await projects.readEntry(entry)
+      return { deletion: { projectId: id, file: entry.file, revision: project.revision,
+        videos: project.sequences.length, assets: project.assets.length } }
+    }
     if (op === 'open') return present(await projects.open(id, !actor))
     if (op === 'grants.set') {
       const updated = { ...grants, [id]: args.grants as CreationActor[] }
@@ -141,6 +146,17 @@ export class CreationWorkspace {
     }
     if (op === 'assets.createFolder' && !actor) {
       return present(await projects.edit(id, revision, origin, project => createAssetFolder(project, String(args.name ?? '')), guard))
+    }
+    if (op === 'sequences.remove' && !actor) {
+      const updated = await projects.edit(id, revision, origin, project => {
+        const index = project.sequences.findIndex(s => s.id === args.sequenceId)
+        if (index < 0) throw new Error('找不到要删除的视频')
+        const parent = project.sequences.find(s => s.compositions?.some(part =>
+          part.angles.some(angle => angle.sequenceId === args.sequenceId)))
+        if (parent) throw new Error(`请先在「${parent.name}」中移除此视频的机位引用`)
+        project.sequences.splice(index, 1)
+      }, guard)
+      return { ...await present(updated), ...await libraryHome(projects) }
     }
     if (op === 'nodes.edit' && !actor) {
       return present(await projects.edit(id, revision, origin, project => editNodes(project, args.edits), guard))
@@ -161,6 +177,13 @@ export class CreationWorkspace {
     if (open.project.revision !== revision) throw new Error('工程版本已更新，请刷新后再操作')
     guard()
     switch (op) {
+      case 'deleteProject': {
+        if (actor || args.projectId !== id || args.file !== entry.file) throw new Error('请在创作窗口重新确认工程路径')
+        await projects.deleteProject(open)
+        delete grants[id]
+        await writeAtomicJson(this.grantsFile, grants)
+        return { ...await libraryHome(projects), deletedProject: id, deletion: null }
+      }
       case 'assets.delete': {
         if (actor) throw new Error('请在创作窗口删除素材')
         const notice = await deleteAssets(open, args.ids)

@@ -53,7 +53,10 @@ impl CreationPanel {
     }
 
     pub(crate) fn share_reply(&mut self, payload: &Value, cx: &mut Context<Self>) {
-        if let Some(settings) = payload.get("settings") {
+        if let Some(deleted) = payload.get("deletedProject") {
+            if self.data["project"]["id"] == *deleted { self.release(cx); }
+            self.copy_project(payload);
+        } else if let Some(settings) = payload.get("settings") {
             self.settings = settings.clone();
             if !self.available() { self.release(cx); }
         } else if let Some(project) = payload.get("project") {

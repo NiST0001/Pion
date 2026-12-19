@@ -56,7 +56,7 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
     if (timers.has(key)) return
     const guard = () => {
       active()
-      if (workspace !== owner) throw new Error('创作已关闭')
+      if (workspace !== owner || timers.get(key) !== timer) throw new Error('创作已关闭')
     }
     const poll = async () => {
       if (!enabled() || workspace !== owner) return
@@ -99,7 +99,7 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
   const active = () => { if (retired) throw new Error('创作连接已关闭') }
   const tools: readonly string[] = CREATION_TOOL_OPERATIONS
   const operations = ['settings', 'configure', 'people', 'grants.set', 'create', 'import', 'copy', 'unpack', 'relocate',
-    'forgetRecent', 'assets.createFolder', 'assets.delete', 'assets.copy', 'assets.move', 'nodes.edit', 'nodes.audio', 'generate.preview', 'generate.confirm', 'generate.cancel', 'generate.attach', 'preview', 'hover', 'playback', 'playback.live', 'recording.take', 'save', ...tools]
+    'forgetRecent', 'deletePreview', 'deleteProject', 'sequences.remove', 'assets.createFolder', 'assets.delete', 'assets.copy', 'assets.move', 'nodes.edit', 'nodes.audio', 'generate.preview', 'generate.confirm', 'generate.cancel', 'generate.attach', 'preview', 'hover', 'playback', 'playback.live', 'recording.take', 'save', ...tools]
 
   async function execute({ op, args }: CreationCommand, guard: CreationGuard, actor?: CreationActor, ticket?: number) {
     guard()
@@ -124,6 +124,13 @@ export function createCreationDomain(options: Options): NativeBusinessDomain & {
       }
       const result = await workspace.run({ op, args }, guard, actor, !actor && ticket !== undefined && options.progress
         ? (frame, total) => { if (!retired) options.progress?.({ ticket, frame, total }) } : undefined)
+      if ('deletedProject' in result) {
+        for (const [key, timer] of timers) {
+          if (JSON.parse(key)[0] !== result.deletedProject) continue
+          clearTimeout(timer)
+          timers.delete(key)
+        }
+      }
       if (!actor && 'project' in result && 'entry' in result && result.entry && (op === 'open' || op === 'relocate'
         || op === 'generate.confirm' || op === 'generate.status')) {
         for (const job of result.project.jobs) watch(result.entry, job)

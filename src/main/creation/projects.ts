@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { cp, mkdir, readFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, rm, rmdir, unlink } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { PROJECT_EXT, type CreationGuard, type CreationProject, type OpenProject, type ProjectEntry, type Sequence } from '../../shared/creation'
 import { writeAtomicJson } from '../atomic-json-file'
-import { copyContents, createDirectories, syncAssetTree, withAssetRenames, type AssetRename } from './assets'
+import { copyContents, createDirectories, removeProjectMedia, syncAssetTree, withAssetRenames, type AssetRename } from './assets'
 import { assetDirectories, defaultCanvas, reconcileFolders } from './folders'
 import { builtinTypes } from './entities'
 import { lanes, subject } from './lanes'
@@ -158,6 +158,26 @@ export class CreationProjects {
       throw new Error('创作工程列表格式无效')
     }
     return entries
+  }
+
+  async deleteProject(open: OpenProject) {
+    const { id, file } = open.entry
+    const entries = await this.list()
+    const history = dirname(this.stepFile(id, ''))
+    const prefix = encodeURIComponent(id) + '-'
+    const steps = await readdir(history).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+      return [] as string[]
+    })
+    await removeProjectMedia(open)
+    await unlink(file)
+    this.cursors.delete(id)
+    await writeAtomicJson(this.registry, entries.filter(entry => entry.id !== id))
+    await rm(this.positionFile(id), { force: true })
+    for (const step of steps) {
+      if (step.startsWith(prefix) && /^\d+-\d+\.json$/.test(step.slice(prefix.length))) await unlink(join(history, step))
+    }
+    await rmdir(dirname(file)).catch(() => {})
   }
 
   async forgetRecent(id: string): Promise<void> {
