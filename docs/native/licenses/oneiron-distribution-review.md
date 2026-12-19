@@ -28,6 +28,14 @@
 - Linux 的 `gpui-linux/src/linux/wayland/{client,window}.rs` 实际引用 KDE blur 绑定，需审查 XML 和生成代码的 LGPL 范围。Windows 核对 ConPTY、OpenConsole、DLL 和字体依赖；macOS 分 ARM64 与 Intel 核对 SDK 派生文件、链接库和 PTY 辅助程序。
 - [手动构建](../../../.github/workflows/desktop-installers.yml)只上传 CI 产物。待各目标解包复核、安装与卸载、GPU、输入法、终端、数据恢复、性能和 G4–G7 验收。macOS 编译未要求 Apple 账号；Developer ID 签名、公证及正式发布另行处理。
 
+## 0.2.11 正式发行复核
+
+- [安装包构建](https://github.com/NiST0001/Oneiron/actions/runs/50502313559)对应 `abd880ff`。以下新增材料需随新构建交付，原草稿的安装包保持原内容。
+- Node：锁定的三个 AWS 包与 [v3.1188.0 的 packages-internal](https://github.com/aws/aws-sdk-js-v3/tree/1142402824e09af52408273fe3c9bd1d90f5ab24/packages-internal) 版本逐一相符，根 LICENSE 与 T03 正文一致。`nested-clients` 的 npm 目录字段沿用旧路径。按 [npm 来源记录](https://registry.npmjs.org/-/npm/v1/attestations/proxy-agent-negotiate@1.1.0) 定位的上游提交在根及 negotiate 目录均缺独立版权行，T63 明列作者和 MIT 标准条款。是否需维护者补充声明仍待确认。
+- Linux：`wayland-protocols-plasma` 0.3.12 的 crate 与 Cargo.lock 校验值相符，COPYING.LIB 与随附文本逐字节一致。已补入 [blur.xml 原文](../../../native/licenses/assets/wayland-plasma-blur.xml)。GPUI 的 Wayland client 和 window 实际使用生成的绑定。LGPL 对生成代码的范围及相应源码、重链接义务仍待审查。
+- [四目标运行包](https://github.com/NiST0001/Oneiron/actions/runs/50500135983)：下载归档 SHA-256 与 Actions 一致，逐份核对 PostgreSQL、pgvector、CPython、Hindsight 和 Oneiron 许可路径。四份安装记录的 71 项名称和版本与 [清单](../../../native/licenses/memory-current.md) 一致。69 项带独立许可或通知路径，另两项补入对应上游文本。已下载并校验三个 [MPL 源码归档](../../../native/licenses/SOURCE-OFFER.md#python-packages)。仍需核对各目标内嵌原生库、源码对应性及最终安装内容；有文件只证明材料存在。
+- 正式发布前还需 G4–G7 验收，包括实际平台交互、安装卸载和数据恢复。草稿保留正式版配置。
+
 ## 发布前优先级
 
 1. 分别列出源码包、基础版和完整版实际交付文件，包括嵌套依赖、动态库与运行包。按交付版本刷新清单，核对许可证、版权、NOTICE、修改声明和需要交付的源码。

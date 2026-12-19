@@ -3369,9 +3369,11 @@ support library is itself covered by the above license.
 
 === T63 ===
 
-MIT License
-
-Copyright (c) <year> <copyright holders>
+proxy-agent-negotiate 1.1.0
+Author (package.json): Nathan Rajlich <nathan@tootallnate.net> (http://n8.io/)
+Source: https://github.com/TooTallNate/proxy-agents/tree/b7e5f7ccce1a3ac5b339cc4c587974e8989cbc16/packages/negotiate
+Declared license: MIT. Standard terms reproduced below. The published package
+and its source directory supply no separate copyright line.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 associated documentation files (the "Software"), to deal in the Software without restriction, including

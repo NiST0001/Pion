@@ -1,8 +1,16 @@
-# Hindsight dev4 · optional Linux x64 runtime
+# Hindsight dev4 · Windows x64, macOS arm64/x64 and Linux x64
+
+The four [CI runtime archives](https://github.com/NiST0001/Oneiron/actions/runs/50500135983) have the same 71 package names and versions as the Linux inventory below. See each runtime’s `licenses/wheels.json` for its specific wheel URLs and hashes. The original counts below exclude these supplemental texts:
+
+- obstore 0.8.2: [MIT · Copyright (c) 2024 Development Seed](memory/obstore-MIT.txt) · [upstream py-v0.8.2](https://github.com/developmentseed/obstore/blob/fbaeb7fa772f21e9b8f54b7eeb1f19a3f5b07336/LICENSE).
+- opentelemetry-util-http 0.65b0: [Apache-2.0](memory/opentelemetry-Apache.txt) · [upstream v0.65b0](https://github.com/open-telemetry/opentelemetry-python-contrib/tree/a5470c666947acddc24fd4064ec7c1b169dfe8b6). The repository’s additional [BSD-3-Clause notice](memory/opentelemetry-BSD3.txt) is retained separately.
+- [MPL source downloads and SHA-256](SOURCE-OFFER.md#python-packages).
+
+## Original Linux x64 inventory
 
 Input: `dependency-notices.json` · SHA-256 `27ac57f91c2ada7a74e9b1b9eda2bdca37956ca4ccacc759e1d1829e6a7109ab`. Source inventory, not a linked binary SBOM or a grant of rights.
 
-Values are package declarations (first line or classifiers), not conclusions. The last column counts entries in `noticePaths`; see `licenses/supplemental/` for additional material. All 71 `licenseConcluded` entries in the source remain `NOASSERTION`.
+Values are package declarations (first line or classifiers), not conclusions. The last column counts entries in `noticePaths` in the original Linux inventory. All 71 `licenseConcluded` entries in the source remain `NOASSERTION`.
 
 | Wheel | Version | Metadata field | Value | Bundled notice paths |
 |---|---|---|---|---|

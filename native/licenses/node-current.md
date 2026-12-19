@@ -8,10 +8,10 @@ Input: `package-lock.json` · SHA-256 `9e114549c876cfcb7c634d8f2cba02a4bf90a0736
 | `node_modules/@aws-sdk/client-bedrock-runtime` | 3.1127.0 | Apache-2.0 | [T02](node-notices.txt) LICENSE |
 | `node_modules/@aws-sdk/core` | 3.981.4 | Apache-2.0 | [T03](node-notices.txt) LICENSE |
 | `node_modules/@aws-sdk/credential-provider-env` | 3.972.88 | Apache-2.0 | [T04](node-notices.txt) LICENSE |
-| `node_modules/@aws-sdk/credential-provider-http` | 3.972.91 | Apache-2.0 | [T03](node-notices.txt) Apache reference from @aws-sdk/core; attribution pending |
+| `node_modules/@aws-sdk/credential-provider-http` | 3.972.91 | Apache-2.0 | [T03](node-notices.txt) · [AWS SDK v3.1188.0 root LICENSE](https://github.com/aws/aws-sdk-js-v3/blob/1142402824e09af52408273fe3c9bd1d90f5ab24/LICENSE) |
 | `node_modules/@aws-sdk/credential-provider-http/node_modules/@smithy/node-http-handler` | 4.14.2 | Apache-2.0 | [T04](node-notices.txt) LICENSE |
 | `node_modules/@aws-sdk/credential-provider-ini` | 3.973.35 | Apache-2.0 | [T04](node-notices.txt) LICENSE |
-| `node_modules/@aws-sdk/credential-provider-login` | 3.972.96 | Apache-2.0 | [T03](node-notices.txt) Apache reference from @aws-sdk/core; attribution pending |
+| `node_modules/@aws-sdk/credential-provider-login` | 3.972.96 | Apache-2.0 | [T03](node-notices.txt) · [AWS SDK v3.1188.0 root LICENSE](https://github.com/aws/aws-sdk-js-v3/blob/1142402824e09af52408273fe3c9bd1d90f5ab24/LICENSE) |
 | `node_modules/@aws-sdk/credential-provider-node` | 3.972.82 | Apache-2.0 | [T04](node-notices.txt) LICENSE |
 | `node_modules/@aws-sdk/credential-provider-process` | 3.972.88 | Apache-2.0 | [T05](node-notices.txt) LICENSE |
 | `node_modules/@aws-sdk/credential-provider-sso` | 3.973.32 | Apache-2.0 | [T05](node-notices.txt) LICENSE |
@@ -20,7 +20,7 @@ Input: `package-lock.json` · SHA-256 `9e114549c876cfcb7c634d8f2cba02a4bf90a0736
 | `node_modules/@aws-sdk/eventstream-handler-node` | 3.972.44 | Apache-2.0 | [T05](node-notices.txt) LICENSE |
 | `node_modules/@aws-sdk/middleware-eventstream` | 3.972.40 | Apache-2.0 | [T04](node-notices.txt) LICENSE |
 | `node_modules/@aws-sdk/middleware-websocket` | 3.972.70 | Apache-2.0 | [T05](node-notices.txt) LICENSE |
-| `node_modules/@aws-sdk/nested-clients` | 3.998.7 | Apache-2.0 | [T03](node-notices.txt) Apache reference from @aws-sdk/core; attribution pending |
+| `node_modules/@aws-sdk/nested-clients` | 3.998.7 | Apache-2.0 | [T03](node-notices.txt) · [AWS SDK v3.1188.0 root LICENSE](https://github.com/aws/aws-sdk-js-v3/blob/1142402824e09af52408273fe3c9bd1d90f5ab24/LICENSE) |
 | `node_modules/@aws-sdk/nested-clients/node_modules/@smithy/node-http-handler` | 4.14.2 | Apache-2.0 | [T04](node-notices.txt) LICENSE |
 | `node_modules/@aws-sdk/signature-v4-multi-region` | 3.996.53 | Apache-2.0 | [T05](node-notices.txt) LICENSE |
 | `node_modules/@aws-sdk/token-providers` | 3.1127.0 | Apache-2.0 | [T04](node-notices.txt) LICENSE |
@@ -121,7 +121,7 @@ Input: `package-lock.json` · SHA-256 `9e114549c876cfcb7c634d8f2cba02a4bf90a0736
 | `node_modules/proper-lockfile` | 4.1.2 | MIT | [T26](node-notices.txt) LICENSE |
 | `node_modules/proper-lockfile/node_modules/retry` | 0.12.0 | MIT | [T61](node-notices.txt) License |
 | `node_modules/protobufjs` | 7.6.6 | BSD-3-Clause | [T62](node-notices.txt) LICENSE |
-| `node_modules/proxy-agent-negotiate` | 1.1.0 | MIT | [T63](node-notices.txt) MIT template only; author: Nathan Rajlich; copyright notice pending |
+| `node_modules/proxy-agent-negotiate` | 1.1.0 | MIT | [T63](node-notices.txt) [Package author and MIT declaration](https://github.com/TooTallNate/proxy-agents/blob/b7e5f7ccce1a3ac5b339cc4c587974e8989cbc16/packages/negotiate/package.json); no separate upstream copyright notice found |
 | `node_modules/quickjs-wasi` | 3.6.2 | MIT | [T64](node-notices.txt) LICENSE |
 | `node_modules/retry` | 0.13.1 | MIT | [T61](node-notices.txt) License |
 | `node_modules/safe-buffer` | 5.2.1 | MIT | [T65](node-notices.txt) LICENSE |
