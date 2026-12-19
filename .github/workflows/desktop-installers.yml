@@ -7,20 +7,8 @@ on:
         description: Allow CI downloads, native addon loading, builds and unsigned workflow artifacts
         type: boolean
         default: false
-      windows_runtime_run_id:
-        description: Optional run ID for oneiron-runtime-win32-x64 (runtime.tar) in this repository
-        type: string
-        default: ''
-      macos_arm64_runtime_run_id:
-        description: Optional run ID for oneiron-runtime-darwin-arm64 (runtime.tar) in this repository
-        type: string
-        default: ''
-      macos_x64_runtime_run_id:
-        description: Optional run ID for oneiron-runtime-darwin-x64 (runtime.tar) in this repository
-        type: string
-        default: ''
-      linux_runtime_run_id:
-        description: Optional run ID for oneiron-runtime-linux-x64 (runtime.tar) in this repository
+      runtime_run_id:
+        description: Reuse all four agent runtimes from a verified run (blank builds them here)
         type: string
         default: ''
 
@@ -29,8 +17,13 @@ permissions:
   actions: read
 
 jobs:
+  dependencies:
+    if: inputs.authorize_ci_dependencies && inputs.runtime_run_id == ''
+    uses: ./.github/workflows/desktop-runtime.yml
+
   installer:
-    if: inputs.authorize_ci_dependencies
+    needs: dependencies
+    if: &approved ${{ !cancelled() && inputs.authorize_ci_dependencies && (needs.dependencies.result == 'success' || inputs.runtime_run_id != '') }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,19 +32,16 @@ jobs:
             platform: win32
             arch: x64
             target: x86_64-pc-windows-msvc
-            runtime_input: windows_runtime_run_id
             installer: Oneiron-*-windows-x64-setup.exe
           - os: macos-15
             platform: darwin
             arch: arm64
             target: aarch64-apple-darwin
-            runtime_input: macos_arm64_runtime_run_id
             installer: Oneiron-*-creation-macos-arm64.dmg
           - os: macos-15-intel
             platform: darwin
             arch: x64
             target: x86_64-apple-darwin
-            runtime_input: macos_x64_runtime_run_id
             installer: Oneiron-*-creation-macos-x64.dmg
     runs-on: ${{ matrix.os }}
     env:
@@ -74,37 +64,18 @@ jobs:
         run: node scripts/desktop-package/ci-runtime.mjs --runtime out/desktop-runtime --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
       # A tar member preserves macOS executable bits and relative symlinks across artifact storage.
-      - name: Get the selected target's prepared PostgreSQL and optional Hindsight
-        if: inputs[matrix.runtime_input] != ''
+      - name: Get the target PostgreSQL and Hindsight runtime
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs[matrix.runtime_input] }}
+          run-id: ${{ inputs.runtime_run_id || github.run_id }}
           name: oneiron-runtime-${{ matrix.platform }}-${{ matrix.arch }}
           path: out/desktop-assets
       - name: Collect the supplied runtime without starting it
-        if: inputs[matrix.runtime_input] != ''
         shell: bash
         run: |
           tar -xf out/desktop-assets/runtime.tar -C out/desktop-assets
-          args=(--runtime out/desktop-runtime --postgres out/desktop-assets/postgres)
-          dev4=out/desktop-assets/hindsight-facts-v1-dev4
-          if [[ -d "$dev4" ]]; then args+=(--hindsight "$dev4"); fi
-          node scripts/desktop-runtime/prepare.mjs "${args[@]}"
-
-      - name: Check which macOS editions can be assembled
-        if: runner.os == 'macOS'
-        id: mac
-        run: |
-          if [[ -d out/desktop-runtime/runtime-assets/stage2/hindsight-facts-v1-dev4 ]]; then
-            echo "bundled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "macOS ${{ matrix.arch }}: Lite and Creation only; no complete agent runtime supplied." >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Record optional runtime availability
-        if: runner.os == 'Windows' && inputs[matrix.runtime_input] == ''
-        run: echo "No agent runtime supplied for ${{ matrix.target }}. Application only." >> "$GITHUB_STEP_SUMMARY"
-        shell: bash
+          node scripts/desktop-runtime/prepare.mjs --runtime out/desktop-runtime --postgres out/desktop-assets/postgres --hindsight out/desktop-assets/hindsight-facts-v1-dev4
       - name: Locate Inno Setup 6 or install it on the CI runner
         if: runner.os == 'Windows'
         shell: pwsh
@@ -152,6 +123,24 @@ jobs:
       - name: Create Creation and optional Full DMGs
         if: runner.os == 'macOS'
         run: node scripts/desktop-package/package.mjs --runtime out/desktop-runtime --output out/desktop --edition creation --installer
+      - name: Check all four Windows installer selections in fresh runner directories
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-Item out/desktop/*-setup.exe).FullName
+          foreach ($edition in 'lite','creation','agent','full') {
+            $dest = Join-Path $env:RUNNER_TEMP "Oneiron-$edition"
+            $tasks = @{lite='';creation='creation';agent='bots';full='creation,bots'}[$edition]
+            $install = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dest`"","/TASKS=$tasks" -Wait -PassThru
+            if ($install.ExitCode) { throw "$edition install: $($install.ExitCode)" }
+            $source = if ($tasks.Contains('creation')) { 'out/desktop/oneiron' } else { 'out/lite/oneiron' }
+            foreach ($file in 'bin/oneiron.exe','service/agent-sidecar.mjs') {
+              if ((Get-FileHash "$source/$file").Hash -ne (Get-FileHash "$dest/$file").Hash) { throw "$edition mismatch: $file" }
+            }
+            if ((Test-Path "$dest/runtime-assets") -ne $tasks.Contains('bots')) { throw "$edition runtime selection" }
+            & "$dest/oneiron.cmd" --probe-only
+            if ($LASTEXITCODE) { throw "$edition probe failed" }
+          }
       - name: Probe the assembled Windows diagnostic sidecar without opening a window
         if: runner.os == 'Windows'
         shell: cmd
@@ -171,14 +160,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - uses: actions/upload-artifact@v4
-        if: steps.mac.outputs.bundled == 'true'
+        if: runner.os == 'macOS'
         with:
           name: Oneiron-agent-${{ matrix.target }}
           path: out/lite/Oneiron-*-agent-macos-*.dmg
           if-no-files-found: error
           compression-level: 0
       - uses: actions/upload-artifact@v4
-        if: steps.mac.outputs.bundled == 'true'
+        if: runner.os == 'macOS'
         with:
           name: Oneiron-full-${{ matrix.target }}
           path: out/desktop/Oneiron-*-full-macos-*.dmg
@@ -192,7 +181,8 @@ jobs:
           compression-level: 0
 
   linux:
-    if: inputs.authorize_ci_dependencies
+    needs: dependencies
+    if: *approved
     strategy:
       fail-fast: false
       matrix:
@@ -229,11 +219,10 @@ jobs:
           cargo tree --locked --offline --target x86_64-unknown-linux-gnu -e normal --prefix none --format '{p}|{l}' |
             sed -E 's/ \(.*\)\|/|/;s/ \(\*\)$//' | LC_ALL=C sort -u > "$RUNNER_TEMP/target-rust.txt"
       - name: Collect the optional Linux runtime
-        if: inputs.linux_runtime_run_id != ''
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.linux_runtime_run_id }}
+          run-id: ${{ inputs.runtime_run_id || github.run_id }}
           name: oneiron-runtime-linux-x64
           path: out/desktop-assets
       - name: Stage the Linux installation and archive the relocatable application
@@ -259,26 +248,18 @@ jobs:
           chmod +x "$app/oneiron"
           tar -czf "Oneiron-$version-${{ matrix.edition }}-linux-x64.tar.gz" -C "$stage" Oneiron
       - name: Bundle the complete agent runtime with the same application
-        id: linux
         shell: bash
         run: |
           stage="$RUNNER_TEMP/oneiron-home"
           assets="$stage/Oneiron/runtime-assets/stage2"
-          if [[ -f out/desktop-assets/runtime.tar ]]; then
-            mkdir -p out/runtime
-            tar -xf out/desktop-assets/runtime.tar -C out/runtime
-          fi
-          pg=out/runtime/postgres
-          memory=out/runtime/hindsight-facts-v1-dev4
-          if [[ -x "$pg/bin/initdb" && -f "$pg/lib/vector.so" && -x "$memory/python/bin/python3" && -f "$memory/service/pion-hindsight.py" && -d "$memory/python-packages/hindsight_api" ]]; then
-            mkdir -p "$assets"
-            mv "$pg" "$memory" "$assets/"
-            version=$(node -p "require('./package.json').version")
-            tar -czf "Oneiron-$version-${{ matrix.bundled }}-linux-x64.tar.gz" -C "$stage" Oneiron
-            echo "bundled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Linux: skipped ${{ matrix.bundled }}; no complete agent runtime supplied." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          mkdir -p "$assets"
+          tar -xf out/desktop-assets/runtime.tar -C "$assets" postgres hindsight-facts-v1-dev4
+          test -x "$assets/postgres/bin/initdb"
+          test -f "$assets/postgres/lib/vector.so"
+          test -x "$assets/hindsight-facts-v1-dev4/python/bin/python3"
+          test -f "$assets/hindsight-facts-v1-dev4/service/pion-hindsight.py"
+          version=$(node -p "require('./package.json').version")
+          tar -czf "Oneiron-$version-${{ matrix.bundled }}-linux-x64.tar.gz" -C "$stage" Oneiron
       - name: Probe each extracted archive without opening a window
         shell: bash
         run: |
@@ -288,7 +269,6 @@ jobs:
             (cd "$dir/Oneiron" && ./oneiron --version && ./oneiron --probe-only && ./node/bin/node -e "require('./service/node_modules/node-pty')")
           done
       - uses: actions/upload-artifact@v4
-        if: steps.linux.outputs.bundled == 'true'
         with:
           name: Oneiron-${{ matrix.bundled }}-x86_64-unknown-linux-gnu
           path: Oneiron-*-${{ matrix.bundled }}-linux-x64.tar.gz

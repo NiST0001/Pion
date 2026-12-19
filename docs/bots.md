@@ -4,7 +4,7 @@ Oneiron 交互工作区的「智能体」管理长期对话。每个智能体拥
 
 ## 运行条件
 
-普通项目对话无需长期智能体依赖。Windows 安装时勾选「智能体运行环境」，只有数据库时选项标明「仅心智模式」。macOS 和 Linux 选择 Agent 或 Full，已包含 PostgreSQL、pgvector、Hindsight 和独立 Python。Lite 和 Creation 省去这些依赖。缺少对应架构的完整资源时，构建仅提供 Lite 和 Creation。
+普通项目对话无需长期智能体依赖。Windows 安装时勾选「智能体运行环境」，只有数据库时选项标明「仅心智模式」。macOS 和 Linux 选择 Agent 或 Full，已包含 PostgreSQL、pgvector、Hindsight 和独立 Python。Lite 和 Creation 省去这些依赖。桌面工作流自动准备各架构依赖，安装后仍需自行配置模型。
 
 Windows 和 macOS 使用[目标架构运行包](../scripts/desktop-runtime/README.md)。心智模式需要 PostgreSQL 和 pgvector。普通模式另需 dev4 和相应扩展；装配脚本从原 `service/` 生成 `desktop/`，处理专用管道及平台差异。以下布局和本机安装命令为 Linux 示例。
 

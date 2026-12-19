@@ -19,7 +19,9 @@ test('desktop installers require manual approval and only upload unsigned media 
   assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch'])
   const inputs = workflow.on.workflow_dispatch.inputs
   assert.equal(inputs.authorize_ci_dependencies.default, false)
-  assert.equal(job.if, 'inputs.authorize_ci_dependencies')
+  assert.equal(workflow.jobs.dependencies.uses, './.github/workflows/desktop-runtime.yml')
+  assert.equal(job.needs, 'dependencies')
+  assert.match(job.if, /inputs.authorize_ci_dependencies.*needs.dependencies.result == 'success'/)
   assert.deepEqual(workflow.permissions, { contents: 'read', actions: 'read' })
   assert.deepEqual(action('checkout').with, { ref: '${{ github.sha }}', 'persist-credentials': false })
   assert.deepEqual(targets.map(({ os, platform, arch, target, installer }) => [os, platform, arch, target, installer]), [
@@ -36,7 +38,7 @@ test('desktop installers require manual approval and only upload unsigned media 
   const fetch = steps.find(step => step.run?.includes('cargo fetch --locked --target ${{ matrix.target }}'))
   assert.equal(fetch['working-directory'], 'native/gpui')
   assert.match(commands, /ISCC\.exe/)
-  assert.match(commands, /npm run build -- --without-creation.*--output out\/lite.*npm run build\n.*--output out\/desktop --lite out\/lite\/pion --installer/s)
+  assert.match(commands, /npm run build -- --without-creation.*--output out\/lite.*npm run build\n.*--output out\/desktop --lite out\/lite\/oneiron --installer/s)
   assert.match(commands, /cargo tree .*--target .*rust-licenses\.txt/s)
   const probes = steps.filter(step => step.run?.endsWith('--probe-only'))
   assert.deepEqual(probes.map(step => step.if), [...Array(2)].flatMap(() => ["runner.os == 'Windows'", "runner.os == 'macOS'"]))
@@ -47,16 +49,15 @@ test('desktop installers require manual approval and only upload unsigned media 
     assert.ok(steps.indexOf(probe) < steps.findIndex(step => step.uses?.startsWith('actions/upload-artifact@')))
   }
   const assets = action('download-artifact')
-  for (const target of targets) assert.equal(inputs[target.runtime_input].default, '')
-  assert.equal(assets.if, "inputs[matrix.runtime_input] != ''")
-  assert.equal(assets.with['run-id'], '${{ inputs[matrix.runtime_input] }}')
-  assert.equal(steps.find(step => step.run?.includes('desktop-runtime/prepare.mjs')).if, assets.if)
+  assert.equal(inputs.runtime_run_id.default, '')
+  assert.equal(assets.with['run-id'], '${{ inputs.runtime_run_id || github.run_id }}')
+  assert.match(commands, /desktop-runtime\/prepare.mjs .*--hindsight /)
   const [lite, agent, full] = steps.filter(step => step.uses?.startsWith('actions/upload-artifact@'))
   assert.equal(lite.if, "runner.os == 'macOS'")
   assert.equal(lite.with.path, 'out/lite/Oneiron-*-lite-macos-*.dmg')
   assert.equal(agent.with.path, 'out/lite/Oneiron-*-agent-macos-*.dmg')
   assert.equal(full.with.path, 'out/desktop/Oneiron-*-full-macos-*.dmg')
-  assert.equal(agent.if, "steps.mac.outputs.bundled == 'true'")
+  assert.equal(agent.if, "runner.os == 'macOS'")
   assert.equal(full.if, agent.if)
   assert.match(commands, /--output out\/lite --edition lite --installer/)
   assert.match(commands, /--output out\/desktop --edition creation --installer/)
@@ -71,24 +72,25 @@ test('desktop workflows build Windows, macOS and Linux; Linux probes the unpacke
   for (const check of Object.values(checks.jobs)) {
     assert.deepEqual(check.strategy.matrix.include.map(row => row.os), ['ubuntu-24.04', 'windows-2025', 'macos-15', 'macos-15-intel'])
   }
-  assert.deepEqual(Object.keys(workflow.jobs), ['installer', 'linux'])
+  assert.deepEqual(Object.keys(workflow.jobs), ['dependencies', 'installer', 'linux'])
   const linux = workflow.jobs.linux
   assert.equal(linux.if, job.if)
   assert.equal(linux['runs-on'], 'ubuntu-24.04')
-  assert.equal(workflow.on.workflow_dispatch.inputs.linux_runtime_run_id.default, '')
+  assert.equal(linux.needs, 'dependencies')
+  assert.equal(linux.steps.find(step => step.uses?.startsWith('actions/download-artifact@')).with['run-id'], action('download-artifact').with['run-id'])
   assert.deepEqual(linux.strategy.matrix.include, [
     { edition: 'lite', bundled: 'agent', flag: '--without-creation' },
     { edition: 'creation', bundled: 'full', flag: '--with-creation' }
   ])
   const commands = linux.steps.map(step => step.run).join('\n')
-  assert.match(commands, /npm rebuild node-pty.*install-local\.sh \$\{\{ matrix\.flag \}\}.*tar -czf.*tar -xzf.*\.\/pion --probe-only.*require\('.*node-pty'\)/s)
+  assert.match(commands, /npm rebuild node-pty.*install-local\.sh \$\{\{ matrix\.flag \}\}.*tar -czf.*tar -xzf.*\.\/oneiron --probe-only.*require\('.*node-pty'\)/s)
   const upload = linux.steps.at(-1)
   assert.match(upload.uses, /^actions\/upload-artifact@/)
   assert.ok(upload.with.name.includes('${{ matrix.edition }}'))
   assert.equal(upload.with.path, 'Oneiron-*-${{ matrix.edition }}-linux-x64.tar.gz')
   const bundled = linux.steps.find(step => step.with?.path === 'Oneiron-*-${{ matrix.bundled }}-linux-x64.tar.gz')
-  assert.equal(bundled.if, "steps.linux.outputs.bundled == 'true'")
-  assert.match(commands, /tar -czf .*matrix\.edition.*mv "\$pg" "\$memory" "\$assets\/".*tar -czf .*matrix\.bundled/s)
+  assert.equal(bundled.with['if-no-files-found'], 'error')
+  assert.match(commands, /tar -czf .*matrix\.edition.*tar -xf .*postgres hindsight-facts-v1-dev4.*tar -czf .*matrix\.bundled/s)
   assert.doesNotMatch(source, /Oneiron-bots-|bots-.*\.tar\.gz/)
 })
 

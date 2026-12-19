@@ -1,4 +1,10 @@
-# 离线准备智能体运行包
+# 智能体运行依赖
+
+[桌面安装工作流](../../.github/workflows/desktop-installers.yml)默认调用[依赖工作流](../../.github/workflows/desktop-runtime.yml)。在 Linux、Windows 和两种 macOS 原生环境中，`build.py` 构建 PostgreSQL 18.6、pgvector 0.8.7，从 python-build-standalone 取 CPython 3.11.18，安装 `native/hindsight/requirements.txt` 指定的目标 wheel，按 `vendor-patches.json` 取 Hindsight 并应用项目适配。原有 dev4 Python 入口与补丁来自项目智能体开发工作树，保留原许可证。构建资源仅含软件文件，不读取已有实例。
+
+`smoke.py` 在移动后的目录检查 Python 导入、迁移文件及临时数据库的 vector、pg_trgm 和 btree_gin，结束关闭数据库。实际模型、长期记忆读写及最终分发许可另验。构建输出 `runtime.tar` 是内部中间件，应用用户选 Agent 或 Full 即可。
+
+## 离线装配已有资源
 
 在源码仓库用 Node 22.19+，向 [desktop-package](../desktop-package/package.mjs) 的目标根目录加入已备好的程序。目标系统与架构沿 `TARGET_ROOT/metadata/node-probe.json`，输入路径按当前主机填写。
 
