@@ -21,6 +21,13 @@
 | 智能体运行包 | [安装脚本](../../../scripts/install-local.mjs)可复制 PostgreSQL、pgvector 与 Hindsight 运行包。本机可见 PostgreSQL、pgvector 的许可、Hindsight MIT、Python 通知和补充源码。 | Hindsight 的 `licenses/dependency-notices.json` 中 71 个 wheel 的 `licenseConcluded` 均为 `NOASSERTION`，表示该字段未下结论。[wheel 元数据清单](../../../native/licenses/memory-current.md)单列发行包声明；需联查 `supplemental/LICENSE-REVIEW.json`、原生库和对应源码。核心项目的 MIT 仅覆盖相应代码。 |
 | 字体、截图、媒体 | [Noto Color Emoji](../../../native/gpui/fonts/OFL.txt) 为 OFL-1.1。本次四张截图来自隔离的真实 GPUI 窗口，背景沿[像素场景源码](../../../native/raytrace/src/landscape/)，对话为手写虚构示例。 | 字体再发行附版权及 OFL 原文；系统字体仅在本机渲染。保留界面素材来源记录，旧图片另行核权。系统 FFmpeg、编解码器、用户导入的影音及人物肖像分别核权。 |
 
+## 0.2.8 三平台构建前复核
+
+- `package-lock.json`、`native/gpui/Cargo.lock` 的 SHA-256 与当前清单一致。Linux 本机安装中的两份清单、第三方声明、字体许可与源码树一致。`native/licenses/sources/` 的 dwrote 0.11.5 和 option-ext 0.2.0 源码包与锁文件校验值相符。仍需对照每个产物的目标依赖、源码获取说明和本地修改，区分 cbindgen 等构建工具。
+- Node 清单仍标有四处待核：`@aws-sdk/credential-provider-http`、`@aws-sdk/credential-provider-login`、`@aws-sdk/nested-clients` 和 `proxy-agent-negotiate`。本机 Hindsight 运行包仍有 71 项 `licenseConcluded: NOASSERTION`。仅在装入对应资源时核对该目标的原生库、wheel 与补充源码。
+- Linux 的 `gpui-linux/src/linux/wayland/{client,window}.rs` 实际引用 KDE blur 绑定，需审查 XML 和生成代码的 LGPL 范围。Windows 核对 ConPTY、OpenConsole、DLL 和字体依赖；macOS 分 ARM64 与 Intel 核对 SDK 派生文件、链接库和 PTY 辅助程序。
+- [手动构建](../../../.github/workflows/desktop-installers.yml)只上传 CI 产物。待各目标解包复核、安装与卸载、GPU、输入法、终端、数据恢复、性能和 G4–G7 验收。macOS 编译未要求 Apple 账号；Developer ID 签名、公证及正式发布另行处理。
+
 ## 发布前优先级
 
 1. 分别列出源码包、基础版和完整版实际交付文件，包括嵌套依赖、动态库与运行包。按交付版本刷新清单，核对许可证、版权、NOTICE、修改声明和需要交付的源码。

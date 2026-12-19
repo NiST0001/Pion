@@ -55,6 +55,24 @@ test('desktop installers require manual approval and only upload unsigned media 
   assert.doesNotMatch(source, /secrets\.|codesign|signtool|notarytool|gh release|--publish/i)
 })
 
+test('desktop workflows build Windows, macOS and Linux; Linux probes the unpacked archive before upload', () => {
+  const checks = parse(readFileSync(new URL('../../.github/workflows/desktop-platforms.yml', import.meta.url), 'utf8'))
+  for (const check of Object.values(checks.jobs)) {
+    assert.deepEqual(check.strategy.matrix.include.map(row => row.os), ['ubuntu-24.04', 'windows-2025', 'macos-15', 'macos-15-intel'])
+  }
+  assert.deepEqual(Object.keys(workflow.jobs), ['installer', 'linux'])
+  const linux = workflow.jobs.linux
+  assert.equal(linux.if, job.if)
+  assert.equal(linux['runs-on'], 'ubuntu-24.04')
+  assert.equal(workflow.on.workflow_dispatch.inputs.linux_runtime_run_id.default, '')
+  const commands = linux.steps.map(step => step.run).join('\n')
+  assert.match(commands, /npm rebuild node-pty.*install-local\.sh --with-creation.*tar -czf.*tar -xzf.*\.\/pion --probe-only.*require\('.*node-pty'\)/s)
+  const upload = linux.steps.at(-1)
+  assert.match(upload.uses, /^actions\/upload-artifact@/)
+  assert.equal(upload.with.path, 'Oneiron-*-linux-x64.tar.gz')
+  assert.equal(upload.with['if-no-files-found'], 'error')
+})
+
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'desktop ci '))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

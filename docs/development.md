@@ -229,7 +229,7 @@ Pi Durable 的渐进替换提案见 [迁移方案](pi-durable-migration.md)；�
 
 使用 `npm run dev`，Windows 直接走 Node。先按目标准备 Node 依赖、Rust 工具链和 Cargo 缓存（在 `native/gpui` 执行 `cargo fetch --locked --target <目标三元组>`，与启动器共用 CARGO_HOME）。Windows 需要 Vulkan 驱动。`npm run dev -- --probe-only` 只检查诊断管道，跳过窗口与 GPU。默认交互启动读取真实配置，可用 `PION_USER_DATA_DIR` 覆盖。平台接线见 [Win32](../native/gpui-windows/README.md)、[AppKit](../native/gpui-macos/README.md)。
 
-[平台检查](../.github/workflows/desktop-platforms.yml)和[安装包构建](../.github/workflows/desktop-installers.yml)分别手动触发。Linux 上已对 Windows x64（GNU、MSVC）、macOS（Intel、Apple Silicon）及 Linux x64 执行默认版和基础版 Cargo 检查。跨目标检查只覆盖编译阶段。目标机链接、图形、输入、安装和签名仍需在各自系统核验。
+[平台检查](../.github/workflows/desktop-platforms.yml)和[安装包构建](../.github/workflows/desktop-installers.yml)分别手动触发，覆盖 Windows x64、macOS ARM64／x64 和 Linux x64。产物为未签名 EXE、DMG 和 Wayland 应用压缩包，下载与可选智能体资源见[装配说明](../scripts/desktop-package/README.md)。Linux 上已对 Windows x64（GNU、MSVC）、macOS（Intel、Apple Silicon）及 Linux x64 执行默认版和基础版 Cargo 检查。跨目标检查只覆盖编译阶段。目标机链接、图形、输入、安装和签名仍需在各自系统核验。
 
 Windows 和 macOS 的 Git 目录快照与单文件写入使用主程序私有 `--git-fs-worker`，经原 Git 服务交接目录句柄和提交回执。显式只读历史、草稿、会话文件、附件支持目标系统的路径格式。智能体另需[预备运行资源](../scripts/desktop-runtime/README.md)。参见[本机装配](../scripts/desktop-package/README.md)和[可选签名、公证](../scripts/desktop-sign/README.md)。
 

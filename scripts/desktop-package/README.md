@@ -1,16 +1,19 @@
-# Oneiron 本地装配（Windows / macOS）
+# Oneiron 桌面装配
 
-## 通过工作流一次构建三个目标
+## 通过工作流构建 Windows、macOS 和 Linux
 
 在 GitHub Actions 手动运行 [Desktop installers](../../.github/workflows/desktop-installers.yml)，勾选 `authorize_ci_dependencies`。选择已包含本次源码的分支。每个目标分别构建、装配并通过 `--probe-only` 检查诊断管道，产物从该次运行的 Artifacts 下载：
 
 | 目标 | Artifact | 内容 |
 | --- | --- | --- |
 | Windows x64 | `Oneiron-unsigned-x86_64-pc-windows-msvc` | Inno Setup EXE |
-| macOS Apple Silicon | `Oneiron-unsigned-aarch64-apple-darwin` | 含 `.app` 的 DMG |
-| macOS Intel | `Oneiron-unsigned-x86_64-apple-darwin` | 含 `.app` 的 DMG |
+| macOS Apple Silicon | `Oneiron-unsigned-aarch64-apple-darwin` | 含 `.app` 的未签名 DMG |
+| macOS Intel | `Oneiron-unsigned-x86_64-apple-darwin` | 含 `.app` 的未签名 DMG |
+| Linux x64 | `Oneiron-unsigned-x86_64-unknown-linux-gnu` | Wayland 应用 tar.gz，解压后执行 `./Oneiron/pion` |
 
-智能体资源按目标指定同仓库已有的 `windows_runtime_run_id`、`macos_arm64_runtime_run_id`、`macos_x64_runtime_run_id`。对应 artifact 名分别为 `oneiron-runtime-win32-x64`、`oneiron-runtime-darwin-arm64`、`oneiron-runtime-darwin-x64`。其 `runtime.tar` 根目录放 `postgres/` 和可选的 `hindsight-facts-v1-dev4/` 原件，保留符号链接及可执行权限。留空时省去对应目标的智能体资源。该工作流仅构建未签名介质，诊断探针跳过 GPU 与业务。
+Linux 在 Ubuntu 24.04 上编译 node-pty，复用临时用户目录内的本机安装，再从解压目录核对启动和 PTY 加载。桌面菜单和本机绝对路径启动器留在临时目录。macOS 使用 GitHub 托管的 Mac 构建，无需提供 Apple 账号。Developer ID 签名与公证另见[签名说明](../desktop-sign/README.md)。
+
+智能体资源按目标指定同仓库已有的 `windows_runtime_run_id`、`linux_runtime_run_id`、`macos_arm64_runtime_run_id`、`macos_x64_runtime_run_id`，对应 artifact 名为 `oneiron-runtime-win32-x64`、`oneiron-runtime-linux-x64`、`oneiron-runtime-darwin-arm64`、`oneiron-runtime-darwin-x64`。其 `runtime.tar` 根目录放 `postgres/` 和可选的 `hindsight-facts-v1-dev4/` 原件，保留符号链接及可执行权限。留空时省去对应目标的智能体资源。该工作流仅构建未签名介质，诊断探针跳过 GPU 与业务。
 
 ## 本机装配
 

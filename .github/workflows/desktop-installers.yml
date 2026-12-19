@@ -19,6 +19,10 @@ on:
         description: Optional run ID for oneiron-runtime-darwin-x64 (runtime.tar) in this repository
         type: string
         default: ''
+      linux_runtime_run_id:
+        description: Optional run ID for oneiron-runtime-linux-x64 (runtime.tar) in this repository
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -131,5 +135,80 @@ jobs:
         with:
           name: Oneiron-unsigned-${{ matrix.target }}
           path: out/desktop/${{ matrix.installer }}
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    if: inputs.authorize_ci_dependencies
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.24.0'
+          cache: npm
+      - name: Prepare Wayland headers and the Linux PTY addon
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libfontconfig1-dev libasound2-dev libssl-dev libzstd-dev
+          npm ci --include=dev --include=optional --ignore-scripts --no-audit --no-fund
+          node scripts/apply-sdk-patches.mjs
+          npm rebuild node-pty --nodedir="$(dirname "$(dirname "$(command -v node)")")"
+      - name: Prepare locked Rust sources and target inventory
+        working-directory: native/gpui
+        shell: bash
+        run: |
+          rustup toolchain install --no-self-update
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+          cargo tree --locked --offline --target x86_64-unknown-linux-gnu -e normal --prefix none --format '{p}|{l}' |
+            sed -E 's/ \(.*\)\|/|/;s/ \(\*\)$//' | LC_ALL=C sort -u > "$RUNNER_TEMP/target-rust.txt"
+      - name: Collect optional Linux runtime
+        if: inputs.linux_runtime_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.linux_runtime_run_id }}
+          name: oneiron-runtime-linux-x64
+          path: runtime-assets/stage2
+      - name: Unpack prepared PostgreSQL and optional Hindsight
+        if: inputs.linux_runtime_run_id != ''
+        working-directory: runtime-assets/stage2
+        run: tar -xf runtime.tar && test -x postgres/bin/initdb
+      - name: Stage the Linux installation and archive the relocatable application
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          stage="$RUNNER_TEMP/oneiron-home"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          HOME="$stage" XDG_DATA_HOME="$stage/.local/share" bash scripts/install-local.sh --with-creation
+          app="$stage/Oneiron"
+          mv "$stage/.local/share/pion/versions/$version" "$app"
+          mkdir -p "$app/native/licenses/gpui-linux"
+          cp native/gpui-linux/{NOTICE,LICENSE-APACHE} "$app/native/licenses/gpui-linux/"
+          cp "$RUNNER_TEMP/target-rust.txt" "$app/native/licenses/"
+          test -s "$app/node/LICENSE"
+          cd "$app/service/node_modules/node-pty"
+          mv build/Release/pty.node ../pty.node
+          rm -rf build prebuilds
+          mkdir -p build/Release
+          mv ../pty.node build/Release/
+          cd "$GITHUB_WORKSPACE"
+          cp scripts/desktop-package/linux-launch.sh "$app/pion"
+          chmod +x "$app/pion"
+          tar -czf "Oneiron-$version-linux-x64.tar.gz" -C "$stage" Oneiron
+      - name: Probe the extracted archive without opening a window
+        run: |
+          tar -xzf Oneiron-*-linux-x64.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/Oneiron"
+          ./pion --version
+          ./pion --probe-only
+          ./node/bin/node -e "require('./service/node_modules/node-pty')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Oneiron-unsigned-x86_64-unknown-linux-gnu
+          path: Oneiron-*-linux-x64.tar.gz
           if-no-files-found: error
           compression-level: 0
